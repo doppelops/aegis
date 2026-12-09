@@ -1003,7 +1003,7 @@ func buildPublicHandlers(cfg config.Config, eng *engine.Engine, idExt *identity.
 	var fa *forwardauth.Handler
 	var err error
 	if cfg.Server.Mode == "proxy" || cfg.Server.Mode == "both" {
-		opts := proxy.Options{DialTimeout: cfg.Server.Proxy.DialTimeout.Duration(), ResponseHeaderTimeout: cfg.Server.Proxy.ResponseHeaderTimeout.Duration(), EventBus: bus, Challenger: chal, Recorder: rec, OnOriginLatency: onLatency}
+		opts := proxy.Options{DialTimeout: cfg.Server.Proxy.DialTimeout.Duration(), ResponseHeaderTimeout: cfg.Server.Proxy.ResponseHeaderTimeout.Duration(), EventBus: bus, Challenger: chal, Recorder: rec, OnOriginLatency: onLatency, AccessLog: cfg.Server.AccessLog}
 		px, err = proxy.New(eng, idExt, metrics, logger, opts)
 		if err == nil {
 			err = px.Reload(snap)

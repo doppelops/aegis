@@ -598,6 +598,10 @@
       "additionalProperties": false,
       "description": "HTTP listeners, timeouts, TLS, proxy routes, and admin settings.",
       "properties": {
+        "access_log": {
+          "description": "Proxy mode: log one line per request to stdout (client IP, country, method, host, path without query, User-Agent, status, action, score, reason). Off by default; restart-only.",
+          "type": "boolean"
+        },
         "admin": {
           "additionalProperties": false,
           "description": "Control API transport, token, mTLS, and event ring buffer settings.",

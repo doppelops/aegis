@@ -82,8 +82,10 @@ func newSlice1Harness(t *testing.T) slice1Harness {
 func TestSlice1WalkingSkeleton(t *testing.T) {
 	h := newSlice1Harness(t)
 
-	t.Run("clean GET passes through proxy preserving Host and stripping spoofed XFF", func(t *testing.T) {
-		verifyProxyPassthrough(t, h.proxyURL)
+	t.Run("clean GET passes through proxy preserving Host and forwarding the trusted-proxy client", func(t *testing.T) {
+		// The default identity trusts loopback, so this loopback client's X-Forwarded-For is the client
+		// Aegis scores, and the origin is told the same client.
+		verifyProxyPassthrough(t, h.proxyURL, "203.0.113.99")
 	})
 
 	t.Run("healthz, readyz, and metrics on admin server", func(t *testing.T) {
@@ -110,7 +112,7 @@ func TestSlice1WalkingSkeleton(t *testing.T) {
 	})
 }
 
-func verifyProxyPassthrough(t *testing.T, proxyURL string) {
+func verifyProxyPassthrough(t *testing.T, proxyURL, wantXFF string) {
 	t.Helper()
 	req, err := http.NewRequest(http.MethodGet, proxyURL+"/hello", nil)
 	if err != nil {
@@ -126,8 +128,8 @@ func verifyProxyPassthrough(t *testing.T, proxyURL string) {
 	if got := hdr.Get("X-Origin-Host"); got != "app.example.test" {
 		t.Fatalf("origin saw Host %q, want %q", got, "app.example.test")
 	}
-	if got := hdr.Get("X-Origin-XFF"); got != "127.0.0.1" {
-		t.Fatalf("origin saw X-Forwarded-For %q, want %q", got, "127.0.0.1")
+	if got := hdr.Get("X-Origin-XFF"); got != wantXFF {
+		t.Fatalf("origin saw X-Forwarded-For %q, want %q", got, wantXFF)
 	}
 
 	apiBody, apiHdr := mustGet(t, proxyURL+"/api/items", http.StatusOK)
@@ -160,4 +162,35 @@ func mustDo(t *testing.T, req *http.Request, want int) (string, http.Header) {
 		t.Fatalf("read body %s: %v", req.URL, err)
 	}
 	return string(body), resp.Header
+}
+
+// TestSpoofedXFFFromUntrustedPeerIsStripped checks that a peer outside identity.trusted_proxies cannot
+// name a client to the origin: the origin sees the connecting address.
+func TestSpoofedXFFFromUntrustedPeerIsStripped(t *testing.T) {
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Origin-XFF", r.Header.Get("X-Forwarded-For"))
+		w.Header().Set("X-Origin-Real-IP", r.Header.Get("X-Real-IP"))
+	}))
+	t.Cleanup(origin.Close)
+	idCfg := config.Default().Identity
+	idCfg.TrustedProxies = config.StringList{"192.0.2.0/24"}
+	px, err := proxy.New(engine.New(nil, nil), mustIdentity(t, idCfg), telemetry.NewMetrics(), nil, proxy.Options{})
+	if err != nil {
+		t.Fatalf("proxy.New: %v", err)
+	}
+	if err := px.Reload(engine.RuntimeSnapshot{Routes: []engine.Route{{Name: "default", Paths: []string{"/*"}, Upstream: origin.URL}}}); err != nil {
+		t.Fatalf("Reload: %v", err)
+	}
+	srv := httptest.NewServer(px)
+	t.Cleanup(srv.Close)
+	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/", nil)
+	req.Header.Set("X-Forwarded-For", "203.0.113.99")
+	req.Header.Set("X-Real-IP", "203.0.113.99")
+	_, hdr := mustDo(t, req, http.StatusOK)
+	if got := hdr.Get("X-Origin-XFF"); got != "127.0.0.1" {
+		t.Fatalf("origin saw X-Forwarded-For %q, want %q", got, "127.0.0.1")
+	}
+	if got := hdr.Get("X-Origin-Real-IP"); got != "127.0.0.1" {
+		t.Fatalf("origin saw X-Real-IP %q, want %q", got, "127.0.0.1")
+	}
 }

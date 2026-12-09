@@ -102,6 +102,7 @@ export interface AegisConfig {
     drain_delay?: string;
     shutdown_timeout?: string;
     log_format?: string;
+    access_log?: boolean;
     watch_reload?: boolean;
     watch_interval?: string;
     admin?: Record<string, unknown>;

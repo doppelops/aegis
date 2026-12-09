@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"net/netip"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -77,6 +78,7 @@ type Handler struct {
 	rec       engine.OutcomeRecorder
 	clock     engine.Clock
 	onLatency func(time.Duration)
+	accessLog bool
 	routes    atomic.Pointer[[]compiledRoute]
 }
 
@@ -90,6 +92,7 @@ type Options struct {
 	Challenger            engine.Challenger      // nil disables challenge delivery (challenge tiers forward); cmd/aegis always wires one
 	Recorder              engine.OutcomeRecorder // nil disables inline origin-status and challenge-outcome recording
 	OnOriginLatency       func(time.Duration)    // nil disables origin TTFB latency reporting
+	AccessLog             bool                   // log one line per request (server.access_log)
 }
 
 // New constructs a reverse-proxy Handler with bounded transport timeouts.
@@ -118,7 +121,7 @@ func New(eng *engine.Engine, extractor engine.IdentityExtractor, metrics *teleme
 		IdleConnTimeout:       90 * time.Second,
 		MaxIdleConnsPerHost:   64,
 	}
-	h := &Handler{eng: eng, extractor: extractor, metrics: metrics, logger: logger, transport: tr, bus: opt.EventBus, chal: opt.Challenger, rec: opt.Recorder, clock: opt.Clock, onLatency: opt.OnOriginLatency}
+	h := &Handler{eng: eng, extractor: extractor, metrics: metrics, logger: logger, transport: tr, bus: opt.EventBus, chal: opt.Challenger, rec: opt.Recorder, clock: opt.Clock, onLatency: opt.OnOriginLatency, accessLog: opt.AccessLog}
 	empty := make([]compiledRoute, 0)
 	h.routes.Store(&empty)
 	return h, nil
@@ -157,6 +160,7 @@ func (h *Handler) PrepareReload(snap engine.RuntimeSnapshot) (func(), error) {
 					pr.Out.Host = pr.In.Host
 				}
 				pr.SetXForwarded()
+				forwardClient(pr)
 				for _, name := range strip {
 					pr.Out.Header.Del(name)
 				}
@@ -180,7 +184,26 @@ func (h *Handler) PrepareReload(snap engine.RuntimeSnapshot) (func(), error) {
 	return func() { h.routes.Store(&compiled) }, nil
 }
 
+// accessEntry collects what serve learned about a request for the access log.
+type accessEntry struct {
+	meta      engine.RequestMeta
+	dec       engine.Decision
+	extracted bool
+}
+
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if !h.accessLog {
+		h.serve(w, r, nil)
+		return
+	}
+	start := h.clock.Now()
+	rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+	var e accessEntry
+	h.serve(rec, r, &e)
+	h.logAccess(r, rec.status, h.clock.Now().Sub(start), &e)
+}
+
+func (h *Handler) serve(w http.ResponseWriter, r *http.Request, e *accessEntry) {
 	if r.Method == http.MethodConnect {
 		http.Error(w, http.StatusText(http.StatusMethodNotAllowed), http.StatusMethodNotAllowed)
 		h.metrics.ObserveRequest("none", http.StatusMethodNotAllowed)
@@ -198,6 +221,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	meta.IsTLS = meta.IsTLS || ingress.IsTrustedHTTPS(meta, r.Header)
+	if e != nil {
+		e.meta, e.extracted = meta, true
+	}
 	if h.chal != nil && meta.Path == h.chal.VerifyPath() {
 		ingress.HandleVerify(w, r, meta, h.eng.Enforcement(), h.chal, h.rec, h.bus, h.metrics)
 		return
@@ -210,9 +236,15 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	meta.Route, meta.Profile = rt.name, rt.prof
+	if e != nil {
+		e.meta = meta
+	}
 	pass, passStatus, replayed := ingress.CheckPass(w, r, &meta, h.chal, h.rec, h.metrics)
 	dec := ingress.Evaluate(r.Context(), h.eng, h.clock, h.metrics, meta)
 	ingress.RecordDecision(h.metrics, h.logger, rt.name, rt.prof, dec)
+	if e != nil {
+		e.dec = dec
+	}
 	if passStatus == engine.TokenBindingMismatch {
 		ingress.PublishEvent(h.bus, engine.EventTokenBindingMismatch, meta, dec, pass.TokenID)
 	}
@@ -231,7 +263,73 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	defer h.observeUpstream(dec.Action, meta, rec)
+	if meta.ClientIP.IsValid() {
+		fc := forwardedClient{ip: meta.ClientIP, viaTrusted: len(meta.TrustedProxyChain) > 0, tls: meta.IsTLS}
+		r = r.WithContext(context.WithValue(r.Context(), clientKey{}, fc))
+	}
 	rt.proxy.ServeHTTP(rec, r)
+}
+
+// clientKey carries the client identity resolved through trusted proxies into the Rewrite hook.
+type clientKey struct{}
+
+type forwardedClient struct {
+	ip         netip.Addr
+	viaTrusted bool
+	tls        bool
+}
+
+// forwardClient tells the origin which client Aegis evaluated. X-Real-IP is always overwritten so a
+// client cannot supply its own. Behind a trusted proxy (such as a platform's edge), X-Forwarded-For
+// is replaced too: SetXForwarded wrote the proxy's address, not the visitor's.
+func forwardClient(pr *httputil.ProxyRequest) {
+	fc, ok := pr.In.Context().Value(clientKey{}).(forwardedClient)
+	if !ok {
+		pr.Out.Header.Del("X-Real-IP")
+		return
+	}
+	ip := fc.ip.Unmap().String()
+	pr.Out.Header.Set("X-Real-IP", ip)
+	if !fc.viaTrusted {
+		return
+	}
+	pr.Out.Header.Set("X-Forwarded-For", ip)
+	if fc.tls {
+		pr.Out.Header.Set("X-Forwarded-Proto", "https")
+	}
+}
+
+const maxLoggedUA = 256
+
+// logAccess writes one structured line per request. It logs the path without the query string,
+// which can carry tokens.
+func (h *Handler) logAccess(r *http.Request, status int, d time.Duration, e *accessEntry) {
+	attrs := make([]slog.Attr, 0, 16)
+	attrs = append(attrs, slog.String("method", r.Method), slog.Int("status", status), slog.Int64("duration_ms", d.Milliseconds()))
+	if !e.extracted {
+		attrs = append(attrs, slog.String("path", r.URL.Path), slog.String("remote_addr", r.RemoteAddr))
+		h.logger.LogAttrs(r.Context(), slog.LevelInfo, "request", attrs...)
+		return
+	}
+	m := e.meta
+	ua := m.UserAgent
+	if len(ua) > maxLoggedUA {
+		ua = ua[:maxLoggedUA]
+	}
+	attrs = append(attrs, slog.String("host", m.Host), slog.String("path", m.Path), slog.String("client_ip", m.ClientIP.String()), slog.String("ua", ua))
+	if m.Country != "" {
+		attrs = append(attrs, slog.String("country", m.Country))
+	}
+	if m.ASN != 0 {
+		attrs = append(attrs, slog.Uint64("asn", uint64(m.ASN)))
+	}
+	if m.Route != "" {
+		attrs = append(attrs, slog.String("route", m.Route))
+	}
+	if e.dec.Action != "" {
+		attrs = append(attrs, slog.String("action", string(e.dec.Action)), slog.String("mode", string(e.dec.Mode)), slog.Int("score", e.dec.Score), slog.String("reason", e.dec.Reason))
+	}
+	h.logger.LogAttrs(r.Context(), slog.LevelInfo, "request", attrs...)
 }
 
 func (h *Handler) observeUpstream(action engine.Action, meta engine.RequestMeta, rec *statusRecorder) {

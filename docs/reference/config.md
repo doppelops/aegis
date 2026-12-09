@@ -15,6 +15,7 @@ Generated from `internal/config.Config` and `config.Default()`. Unknown keys are
 | `server.drain_delay` | `duration` | `"0s"` | Pause after /readyz flips to 503 before draining. |
 | `server.shutdown_timeout` | `duration` | `"15s"` | Graceful HTTP shutdown deadline. |
 | `server.log_format` | `string` | `"json"` | Structured stdout log format: json or text. |
+| `server.access_log` | `bool` | `false` | Proxy mode: log one line per request to stdout (client IP, country, method, host, path without query, User-Agent, status, action, score, reason). Off by default; restart-only. |
 | `server.watch_reload` | `bool` | `false` | Poll mounted config, key, cert, and feed files (including K8s symlinks) and hot-reload on change. |
 | `server.watch_interval` | `duration` | `"5s"` | Poll interval for server.watch_reload [1s,5m] (default 5s). |
 | `server.admin` | `object` | — | Control API transport, token, mTLS, and event ring buffer settings. |

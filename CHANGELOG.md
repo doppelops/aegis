@@ -6,9 +6,11 @@ All notable changes to Aegis are documented in this file. Format follows [Keep a
 
 ### Added
 - **Per-route request header stripping:** `server.proxy.routes[].strip_request_headers` lists header names removed before proxying to that route's upstream (`Host` is rejected; use `rewrite_host`). Also in the Web Console Routes editor.
+- **Access log:** `server.access_log: true` (proxy mode, off by default, restart-only) logs one line per request to stdout: client IP, country, ASN, method, host, path (without the query string), User-Agent (first 256 bytes), status, route, action, score, reason and duration. Platforms where the admin API is unreachable, such as Render, can now see each decision in their logs.
 
 ### Fixed
-- **`rewrite_host` routes to Cloudflare-fronted upstreams (Render and others):** these routes now drop `CF-Connecting-IP`, `CF-Connecting-IPv6` and `True-Client-IP` before proxying. Cloudflare refused requests that arrived already carrying `CF-Connecting-IP` (error 1000, "DNS points to prohibited IP"), so every request from Aegis on Render to another Render service failed. The origin still receives the client address in `X-Forwarded-For`.
+- **`rewrite_host` routes to Cloudflare-fronted upstreams (Render and others):** these routes now drop `CF-Connecting-IP`, `CF-Connecting-IPv6` and `True-Client-IP` before proxying. Cloudflare refused requests that arrived already carrying `CF-Connecting-IP` (error 1000, "DNS points to prohibited IP"), so every request from Aegis on Render to another Render service failed. The origin still receives the client address in `X-Forwarded-For` (see below).
+- **Origins now see the client Aegis evaluated:** behind a trusted proxy, Aegis sent the proxy's own address (for example `::1` on Render) as `X-Forwarded-For`. It now sends the client it resolved from that proxy's headers in `X-Forwarded-For` and `X-Real-IP`, and `X-Forwarded-Proto: https` when the proxy reported HTTPS. `X-Real-IP` is always overwritten, so a client outside `identity.trusted_proxies` can no longer pass its own value to the origin; such clients are still forwarded as the connecting address.
 
 ## [0.3.1] - 2026-12-09
 

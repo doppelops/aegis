@@ -103,6 +103,7 @@ type ServerConfig struct {
 	DrainDelay      Duration `yaml:"drain_delay" json:"drain_delay" doc:"Pause after /readyz flips to 503 before draining."`
 	ShutdownTimeout Duration `yaml:"shutdown_timeout" json:"shutdown_timeout" doc:"Graceful HTTP shutdown deadline."`
 	LogFormat       string   `yaml:"log_format" json:"log_format" doc:"Structured stdout log format: json or text."`
+	AccessLog       bool     `yaml:"access_log" json:"access_log" doc:"Proxy mode: log one line per request to stdout (client IP, country, method, host, path without query, User-Agent, status, action, score, reason). Off by default; restart-only."`
 	WatchReload     bool     `yaml:"watch_reload" json:"watch_reload" doc:"Poll mounted config, key, cert, and feed files (including K8s symlinks) and hot-reload on change."`
 	WatchInterval   Duration `yaml:"watch_interval" json:"watch_interval" doc:"Poll interval for server.watch_reload [1s,5m] (default 5s)."`
 	Admin           struct {
@@ -611,6 +612,7 @@ func DiffRestartRequired(prev, next Config) []string {
 		{"server.admin.max_recent_events", prev.Server.Admin.MaxRecentEvents != next.Server.Admin.MaxRecentEvents},
 		{"server.tls.enabled", prev.Server.TLS.Enabled != next.Server.TLS.Enabled},
 		{"server.log_format", prev.Server.LogFormat != next.Server.LogFormat},
+		{"server.access_log", prev.Server.AccessLog != next.Server.AccessLog},
 		{"server.proxy.dial_timeout", prev.Server.Proxy.DialTimeout != next.Server.Proxy.DialTimeout},
 		{"server.proxy.response_header_timeout", prev.Server.Proxy.ResponseHeaderTimeout != next.Server.Proxy.ResponseHeaderTimeout},
 		{"store.backend", prev.Store.Backend != next.Store.Backend},
