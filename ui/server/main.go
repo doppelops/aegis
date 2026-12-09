@@ -294,6 +294,7 @@ func resolvePEMSource(filePath, rawPEM, label string) ([]byte, error) {
 	}
 }
 
+// decodePEMValue mirrors internal/config/pem.go DecodePEMValue (separate Go module); keep both in sync.
 func decodePEMValue(raw, label string) ([]byte, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {

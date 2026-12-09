@@ -1,4 +1,12 @@
-# Cross-server / PaaS Aegis configuration with remote TLS 1.3 mTLS Control API.
+# Separate-host / private-network Aegis configuration with remote TLS 1.3 mTLS Control API.
+#
+# Network requirement: remote admin mTLS needs a direct TCP path to admin_listen --
+# Render's private network on paid services, or platforms that pass raw TCP (Fly,
+# Railway TCP proxy). It does NOT work through Render's public HTTPS edge (Render
+# terminates TLS at its edge and exposes one public port per service, so client
+# certificates never reach Aegis), and does NOT work on Render's free plan (free
+# web services cannot receive private network traffic, per render.com/docs/private-network).
+#
 # Generate secrets and a P-384 mTLS bundle in one command:
 #   aegis keygen --out keys.json
 #   aegis keygen --admin-token --out admin.tokens
@@ -32,16 +40,22 @@ server:
         rewrite_host: true
         profile: "default"
 
+# On Render every request reaches the app from an in-service proxy on ::1 and
+# Render always sets CF-Connecting-IP (verified 2026-12-09 with a whoami echo);
+# a fallback to X-Real-IP lets clients spoof their IP wherever CF-Connecting-IP is absent.
 identity:
-  trusted_proxies: ["127.0.0.1/32", "::1/128", "10.0.0.0/8", "172.16.0.0/12"]
-  client_ip_headers: ["CF-Connecting-IP", "X-Real-IP"]
+  trusted_proxies: ["127.0.0.1/32", "::1/128"]
+  client_ip_headers: ["CF-Connecting-IP"]
+  country_header: "CF-IPCountry"
 
+# On Render's free plan the filesystem is ephemeral, so bbolt bans are lost on restart.
 store:
   backend: "bbolt"
   path: "/var/lib/aegis/state.db"
 
 challenge:
   token:
+    # Render secret files are mounted under /etc/secrets/ (so this would be /etc/secrets/keys.json there).
     signing_keys_file: "/etc/aegis/keys.json"
     ttl: "6h"
     bind_fields: ["ip_prefix", "ua"]

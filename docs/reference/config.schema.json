@@ -742,7 +742,7 @@
                     "type": "string"
                   },
                   "rewrite_host": {
-                    "description": "Rewrite outbound Host header to the upstream URL host (required for Render, Fly, Cloud Run, and SNI-routed HTTPS upstreams).",
+                    "description": "Rewrite outbound Host header to the upstream URL host; required for Host-routed platforms (Render, Fly, Cloud Run).",
                     "type": "boolean"
                   },
                   "upstream": {

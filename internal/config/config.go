@@ -143,7 +143,7 @@ type RouteConfig struct {
 	Paths       StringList `yaml:"paths" json:"paths" doc:"Path match patterns (exact or /prefix/*)."`
 	Upstream    string     `yaml:"upstream" json:"upstream" doc:"Upstream http(s) origin URL (no userinfo)."`
 	Profile     string     `yaml:"profile" json:"profile" doc:"Named policy profile attached to this route."`
-	RewriteHost bool       `yaml:"rewrite_host,omitempty" json:"rewrite_host,omitempty" doc:"Rewrite outbound Host header to the upstream URL host (required for Render, Fly, Cloud Run, and SNI-routed HTTPS upstreams)."`
+	RewriteHost bool       `yaml:"rewrite_host,omitempty" json:"rewrite_host,omitempty" doc:"Rewrite outbound Host header to the upstream URL host; required for Host-routed platforms (Render, Fly, Cloud Run)."`
 }
 
 // IdentityConfig defines trusted proxy boundaries and client metadata extraction.

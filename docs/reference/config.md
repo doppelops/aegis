@@ -43,7 +43,7 @@ Generated from `internal/config.Config` and `config.Default()`. Unknown keys are
 | `server.proxy.routes[].paths` | `[]string` | — | Path match patterns (exact or /prefix/*). |
 | `server.proxy.routes[].upstream` | `string` | — | Upstream http(s) origin URL (no userinfo). |
 | `server.proxy.routes[].profile` | `string` | — | Named policy profile attached to this route. |
-| `server.proxy.routes[].rewrite_host` | `bool` | — | Rewrite outbound Host header to the upstream URL host (required for Render, Fly, Cloud Run, and SNI-routed HTTPS upstreams). |
+| `server.proxy.routes[].rewrite_host` | `bool` | — | Rewrite outbound Host header to the upstream URL host; required for Host-routed platforms (Render, Fly, Cloud Run). |
 | `server.forward_auth` | `object` | — | Forward-auth endpoint path and redirect challenge settings. |
 | `server.forward_auth.auth_path` | `string` | `"/_aegis/auth"` | Forward-auth verification path. |
 | `server.forward_auth.challenge_base_url` | `string` | `""` | Public base URL (https:// or loopback http://) for forward-auth challenge redirects. |

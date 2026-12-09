@@ -477,7 +477,7 @@ export function RoutesPage({ cfg, canApply, saving, onSave, onValidate }: Props)
             />
             <Switch
               label="Rewrite outbound Host header to upstream host"
-              description="Required when proxying to Render, Fly, Cloud Run, or SNI-routed HTTPS upstreams"
+              description="Required when proxying to Host-routed platforms (Render, Fly, Cloud Run)"
               checked={rRewriteHost}
               onChange={(e) => setRRewriteHost(e.currentTarget.checked)}
             />
