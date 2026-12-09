@@ -119,6 +119,8 @@ Generated from `internal/config.Config` and `config.Default()`. Unknown keys are
 | `feeds[].refresh_interval` | `duration` | — | Poll interval for remote http feeds (default 1h, or 12h for presets; range [1m,24h]). |
 | `feeds[].allow_insecure_http` | `bool` | — | Allow plaintext http:// URLs for local/LAN remote feeds. |
 | `feeds[].cidrs` | `[]string` | — | Inline CIDR entries. |
+| `feeds[].impersonation_check` | `string` | — | Crawler User-Agent impersonation check for built-in feed presets: score (default for safelist presets) or off. |
+| `feeds[].impersonation_score` | `int` | — | Score delta added when a request claims this preset crawler's User-Agent from an IP outside its loaded feed (default 50; range [1,100]). |
 | `web_bot_auth` | `object` | — | Web Bot Auth (RFC 9421 + Ed25519 JWK directory verification synced off the hot path). |
 | `web_bot_auth.enabled` | `bool` | `false` | Enable Web Bot Auth signature verification (default false). |
 | `web_bot_auth.max_clock_skew` | `duration` | `"1m0s"` | Allowed clock skew on created/expires timestamps [0s,5m] (default 60s). |

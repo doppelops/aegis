@@ -5,6 +5,7 @@ All notable changes to Aegis are documented in this file. Format follows [Keep a
 ## [Unreleased]
 
 ### Added
+- **Verified-crawler User-Agent impersonation scoring:** Built-in verified-crawler feed presets (`googlebot`, `bingbot`, `applebot`, `openai-searchbot`, `openai-chatgpt-user`, `openai-gptbot`) now add a `+50` risk score (reaching the default PoW threshold of `40`) with tag and reason `crawler_impersonation:<preset>` when a request claims that crawler's `User-Agent` from an IP outside its loaded feed. Fails open when a feed is not configured, failed to load, or is empty; configurable per feed via `feeds[].impersonation_check` (`score` or `off`) and `feeds[].impersonation_score` (`[1,100]`).
 - **Per-route request header stripping:** `server.proxy.routes[].strip_request_headers` lists header names removed before proxying to that route's upstream (`Host` is rejected; use `rewrite_host`). Also in the Web Console Routes editor.
 
 ### Fixed

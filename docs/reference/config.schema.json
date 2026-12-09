@@ -335,6 +335,14 @@
             "description": "Payload format for file/http feeds: cidr (default) or json.",
             "type": "string"
           },
+          "impersonation_check": {
+            "description": "Crawler User-Agent impersonation check for built-in feed presets: score (default for safelist presets) or off.",
+            "type": "string"
+          },
+          "impersonation_score": {
+            "description": "Score delta added when a request claims this preset crawler's User-Agent from an IP outside its loaded feed (default 50; range [1,100]).",
+            "type": "integer"
+          },
           "kind": {
             "description": "Feed kind: safelist (short-circuits ahead of policies/behavior), blocklist, challengelist, or datacenter.",
             "type": "string"

@@ -80,18 +80,18 @@ func (u *Uint32List) UnmarshalYAML(value *yaml.Node) error {
 
 // Config is the root v0.1 aegis.yaml schema accepted under KnownFields(true).
 type Config struct {
-	Version   int             `yaml:"version" json:"version" doc:"Schema version (must be 1)."`
-	Server    ServerConfig    `yaml:"server" json:"server" doc:"HTTP listeners, timeouts, TLS, proxy routes, and admin settings."`
-	Identity  IdentityConfig  `yaml:"identity" json:"identity" doc:"Trusted proxy boundaries, client IP headers, and subnet aggregation."`
-	Scoring   ScoringConfig   `yaml:"scoring" json:"scoring" doc:"Risk action thresholds and PoW difficulty bounds."`
-	Challenge ChallengeConfig `yaml:"challenge" json:"challenge" doc:"Challenge delivery, non-browser fallback, and pass-token settings."`
-	Store     StoreConfig     `yaml:"store" json:"store" doc:"Decision StateStore backend (memory, bbolt, or redis)."`
+	Version    int              `yaml:"version" json:"version" doc:"Schema version (must be 1)."`
+	Server     ServerConfig     `yaml:"server" json:"server" doc:"HTTP listeners, timeouts, TLS, proxy routes, and admin settings."`
+	Identity   IdentityConfig   `yaml:"identity" json:"identity" doc:"Trusted proxy boundaries, client IP headers, and subnet aggregation."`
+	Scoring    ScoringConfig    `yaml:"scoring" json:"scoring" doc:"Risk action thresholds and PoW difficulty bounds."`
+	Challenge  ChallengeConfig  `yaml:"challenge" json:"challenge" doc:"Challenge delivery, non-browser fallback, and pass-token settings."`
+	Store      StoreConfig      `yaml:"store" json:"store" doc:"Decision StateStore backend (memory, bbolt, or redis)."`
 	Feeds      []FeedConfig     `yaml:"feeds" json:"feeds" doc:"Inline, file, or remote HTTP CIDR/JSON reputation lists."`
 	WebBotAuth WebBotAuthConfig `yaml:"web_bot_auth" json:"web_bot_auth" doc:"Web Bot Auth (RFC 9421 + Ed25519 JWK directory verification synced off the hot path)."`
 	CrowdSec   CrowdSecConfig   `yaml:"crowdsec" json:"crowdsec" doc:"CrowdSec LAPI integration (inbound decision stream and optional outbound alert reporting)."`
 	Cloudflare CloudflareConfig `yaml:"cloudflare" json:"cloudflare" doc:"Optional Cloudflare edge exporter pushing high-confidence bans to a Custom IP List (ADR-0009)."`
 	Policies   PoliciesConfig   `yaml:"policies" json:"policies" doc:"Named route policy profiles and structured/CEL rules."`
-	Behavior  BehaviorConfig  `yaml:"behavior" json:"behavior" doc:"Sharded, memory-bounded behavioral leaky buckets (v0.2)."`
+	Behavior   BehaviorConfig   `yaml:"behavior" json:"behavior" doc:"Sharded, memory-bounded behavioral leaky buckets (v0.2)."`
 }
 
 // ServerConfig holds core listener, mode, admin, TLS, proxy, and forward-auth settings.
@@ -231,16 +231,18 @@ type RedisStoreConfig struct {
 
 // FeedConfig defines an inline, local file, or remote HTTP CIDR/JSON feed entry.
 type FeedConfig struct {
-	Name              string     `yaml:"name" json:"name" doc:"Feed name (defaults to preset name when preset is set)."`
-	Preset            string     `yaml:"preset" json:"preset" doc:"Built-in verified-crawler feed preset (googlebot, bingbot, applebot, openai-searchbot default to kind: safelist & 12h refresh; openai-gptbot and openai-chatgpt-user require explicit kind)."`
-	Type              string     `yaml:"type" json:"type" doc:"Feed source type: inline, file, or http."`
-	Kind              string     `yaml:"kind" json:"kind" doc:"Feed kind: safelist (short-circuits ahead of policies/behavior), blocklist, challengelist, or datacenter."`
-	Path              string     `yaml:"path" json:"path" doc:"File path for file-backed feeds."`
-	URL               string     `yaml:"url" json:"url" doc:"HTTPS URL for remote http feeds (http:// requires allow_insecure_http)."`
-	Format            string     `yaml:"format" json:"format" doc:"Payload format for file/http feeds: cidr (default) or json."`
-	RefreshInterval   Duration   `yaml:"refresh_interval" json:"refresh_interval" doc:"Poll interval for remote http feeds (default 1h, or 12h for presets; range [1m,24h])."`
-	AllowInsecureHTTP bool       `yaml:"allow_insecure_http" json:"allow_insecure_http" doc:"Allow plaintext http:// URLs for local/LAN remote feeds."`
-	CIDRs             StringList `yaml:"cidrs" json:"cidrs" doc:"Inline CIDR entries."`
+	Name               string     `yaml:"name" json:"name" doc:"Feed name (defaults to preset name when preset is set)."`
+	Preset             string     `yaml:"preset" json:"preset" doc:"Built-in verified-crawler feed preset (googlebot, bingbot, applebot, openai-searchbot default to kind: safelist & 12h refresh; openai-gptbot and openai-chatgpt-user require explicit kind)."`
+	Type               string     `yaml:"type" json:"type" doc:"Feed source type: inline, file, or http."`
+	Kind               string     `yaml:"kind" json:"kind" doc:"Feed kind: safelist (short-circuits ahead of policies/behavior), blocklist, challengelist, or datacenter."`
+	Path               string     `yaml:"path" json:"path" doc:"File path for file-backed feeds."`
+	URL                string     `yaml:"url" json:"url" doc:"HTTPS URL for remote http feeds (http:// requires allow_insecure_http)."`
+	Format             string     `yaml:"format" json:"format" doc:"Payload format for file/http feeds: cidr (default) or json."`
+	RefreshInterval    Duration   `yaml:"refresh_interval" json:"refresh_interval" doc:"Poll interval for remote http feeds (default 1h, or 12h for presets; range [1m,24h])."`
+	AllowInsecureHTTP  bool       `yaml:"allow_insecure_http" json:"allow_insecure_http" doc:"Allow plaintext http:// URLs for local/LAN remote feeds."`
+	CIDRs              StringList `yaml:"cidrs" json:"cidrs" doc:"Inline CIDR entries."`
+	ImpersonationCheck string     `yaml:"impersonation_check,omitempty" json:"impersonation_check,omitempty" doc:"Crawler User-Agent impersonation check for built-in feed presets: score (default for safelist presets) or off."`
+	ImpersonationScore int        `yaml:"impersonation_score,omitempty" json:"impersonation_score,omitzero" doc:"Score delta added when a request claims this preset crawler's User-Agent from an IP outside its loaded feed (default 50; range [1,100])."`
 }
 
 // WebBotAuthConfig configures RFC 9421 HTTP Message Signature verification against trusted Ed25519 JWK directories.
@@ -281,15 +283,15 @@ type CrowdSecConfig struct {
 
 // CloudflareConfig configures the optional Cloudflare edge exporter (ADR-0009).
 type CloudflareConfig struct {
-	Enabled           bool     `yaml:"enabled" json:"enabled" doc:"Enable the Cloudflare edge exporter (default false)."`
-	DryRun            bool     `yaml:"dry_run" json:"dry_run" doc:"Log and meter Cloudflare writes without mutating the Cloudflare API (default true)."`
-	WriterEnabled     bool     `yaml:"writer_enabled" json:"writer_enabled" doc:"Single-writer HA ownership flag: allow this node to write Cloudflare resources (default true; set false on standby replicas)."`
-	APIBaseURL        string   `yaml:"api_base_url" json:"api_base_url" doc:"Cloudflare API v4 base URL (defaults to https://api.cloudflare.com/client/v4)."`
-	AllowInsecureHTTP bool     `yaml:"allow_insecure_http" json:"allow_insecure_http" doc:"Allow plaintext http:// api_base_url for local test harnesses."`
-	APITokenEnv       string   `yaml:"api_token_env" json:"api_token_env" doc:"Environment variable holding a minimally scoped Cloudflare API Bearer token (mutually exclusive with api_token_file)."`
-	APITokenFile      string   `yaml:"api_token_file" json:"api_token_file" doc:"Path to file holding a minimally scoped Cloudflare API Bearer token (mutually exclusive with api_token_env)."`
-	AccountID         string   `yaml:"account_id" json:"account_id" doc:"Cloudflare Account ID owning the target Custom IP List."`
-	ListID            string   `yaml:"list_id" json:"list_id" doc:"Pre-created Cloudflare Custom IP List ID managed by Aegis."`
+	Enabled           bool                        `yaml:"enabled" json:"enabled" doc:"Enable the Cloudflare edge exporter (default false)."`
+	DryRun            bool                        `yaml:"dry_run" json:"dry_run" doc:"Log and meter Cloudflare writes without mutating the Cloudflare API (default true)."`
+	WriterEnabled     bool                        `yaml:"writer_enabled" json:"writer_enabled" doc:"Single-writer HA ownership flag: allow this node to write Cloudflare resources (default true; set false on standby replicas)."`
+	APIBaseURL        string                      `yaml:"api_base_url" json:"api_base_url" doc:"Cloudflare API v4 base URL (defaults to https://api.cloudflare.com/client/v4)."`
+	AllowInsecureHTTP bool                        `yaml:"allow_insecure_http" json:"allow_insecure_http" doc:"Allow plaintext http:// api_base_url for local test harnesses."`
+	APITokenEnv       string                      `yaml:"api_token_env" json:"api_token_env" doc:"Environment variable holding a minimally scoped Cloudflare API Bearer token (mutually exclusive with api_token_file)."`
+	APITokenFile      string                      `yaml:"api_token_file" json:"api_token_file" doc:"Path to file holding a minimally scoped Cloudflare API Bearer token (mutually exclusive with api_token_env)."`
+	AccountID         string                      `yaml:"account_id" json:"account_id" doc:"Cloudflare Account ID owning the target Custom IP List."`
+	ListID            string                      `yaml:"list_id" json:"list_id" doc:"Pre-created Cloudflare Custom IP List ID managed by Aegis."`
 	MaxItems          int                         `yaml:"max_items" json:"max_items" doc:"Plan-aware cap on synced Custom IP List items [1,10000] (default 1000)."`
 	ItemTTL           Duration                    `yaml:"item_ttl" json:"item_ttl" doc:"Local TTL for automated token.replayed IP/prefix entries [1m,24h] (default 1h)."`
 	ReconcileInterval Duration                    `yaml:"reconcile_interval" json:"reconcile_interval" doc:"Background reconciliation interval [5s,10m] (default 30s)."`
