@@ -426,6 +426,7 @@ func ValidateFeed(f FeedConfig) error {
 		oneOf("feeds.type", f.Type, "inline", "file", "http"),
 		oneOf("feeds.kind", f.Kind, FeedKinds[:]...),
 		oneOfOptional("feeds.format", f.Format, "cidr", "json"),
+		validateFeedImpersonation(f),
 	); err != nil {
 		return err
 	}
@@ -437,6 +438,22 @@ func ValidateFeed(f FeedConfig) error {
 	default:
 		return validateInlineFeed(f)
 	}
+}
+
+func validateFeedImpersonation(f FeedConfig) error {
+	if err := oneOfOptional("feeds.impersonation_check", f.ImpersonationCheck, "score", "off"); err != nil {
+		return err
+	}
+	if f.ImpersonationScore < 0 || f.ImpersonationScore > maxCrawlerImpersonationScore {
+		return fmt.Errorf("config: feed %q impersonation_score must be in [1,%d] (got %d)", f.Name, maxCrawlerImpersonationScore, f.ImpersonationScore)
+	}
+	if f.ImpersonationCheck == "score" && f.ImpersonationScore == 0 {
+		return fmt.Errorf("config: feed %q impersonation_check \"score\" requires positive impersonation_score", f.Name)
+	}
+	if f.ImpersonationCheck != "score" && f.ImpersonationScore != 0 {
+		return fmt.Errorf("config: feed %q must not set impersonation_score when impersonation_check is %q", f.Name, f.ImpersonationCheck)
+	}
+	return nil
 }
 
 func validateHTTPFeed(f FeedConfig) error {
@@ -745,6 +762,7 @@ func (c Config) maxChallengeScore(defaultExtra int) int {
 			feedScore += FeedKindDeltas[i]
 		}
 	}
+	feedScore += c.maxFeedImpersonationScore()
 	for name, prof := range c.Policies.Profiles {
 		sum := 0
 		if name == "default" {
@@ -757,6 +775,16 @@ func (c Config) maxChallengeScore(defaultExtra int) int {
 		ruleScore = max(ruleScore, sum)
 	}
 	return feedScore + ruleScore
+}
+
+func (c Config) maxFeedImpersonationScore() int {
+	best := 0
+	for _, f := range c.Feeds {
+		if resolved, err := ExpandFeed(f); err == nil && resolved.ImpersonationCheck == "score" {
+			best = max(best, resolved.ImpersonationScore)
+		}
+	}
+	return best
 }
 
 var bucketName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`)

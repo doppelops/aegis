@@ -2,6 +2,8 @@
 
 FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.26-alpine AS builder
 
+RUN apk add --no-cache git
+
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
@@ -15,10 +17,33 @@ ARG TARGETARCH
 ARG VERSION=dev
 ARG COMMIT=none
 ARG DATE=unknown
+ARG RENDER_GIT_COMMIT=""
 
-RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-amd64} go build -trimpath \
-    -ldflags "-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.date=${DATE}" \
-    -o /out/aegis ./cmd/aegis && mkdir -p /out/var/lib/aegis
+RUN --mount=type=bind,source=.,target=/ctx,ro \
+    set -eu; \
+    ver="${VERSION:-dev}"; \
+    rev="${COMMIT:-none}"; \
+    built="${DATE:-unknown}"; \
+    git config --global --add safe.directory /ctx; \
+    if git -C /ctx rev-parse --verify HEAD >/dev/null 2>&1; then \
+        if [ "${ver}" = "dev" ]; then \
+            ver="$(git -C /ctx describe --tags --always 2>/dev/null || git -C /ctx rev-parse --short=7 HEAD 2>/dev/null || echo dev)"; \
+        fi; \
+        if [ "${rev}" = "none" ]; then \
+            rev="$(git -C /ctx rev-parse --short=7 HEAD 2>/dev/null || echo none)"; \
+        fi; \
+        if [ "${built}" = "unknown" ]; then \
+            built="$(TZ=UTC0 git -C /ctx show -s --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ HEAD 2>/dev/null || date -u +%Y-%m-%dT%H:%M:%SZ)"; \
+        fi; \
+    elif [ -n "${RENDER_GIT_COMMIT}" ]; then \
+        short="$(printf '%.7s' "${RENDER_GIT_COMMIT}")"; \
+        if [ "${ver}" = "dev" ]; then ver="dev-${short}"; fi; \
+        if [ "${rev}" = "none" ]; then rev="${short}"; fi; \
+        if [ "${built}" = "unknown" ]; then built="$(date -u +%Y-%m-%dT%H:%M:%SZ)"; fi; \
+    fi; \
+    CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-amd64} go build -trimpath \
+        -ldflags "-s -w -X main.version=${ver} -X main.commit=${rev} -X main.date=${built}" \
+        -o /out/aegis ./cmd/aegis && mkdir -p /out/var/lib/aegis
 
 FROM gcr.io/distroless/static-debian12:nonroot
 

@@ -60,7 +60,7 @@ var builtinPresets = map[string][]RuleConfig{
 		{
 			ID:     "preset:ai-scrapers:http-clients",
 			Weight: 35,
-			CEL:    `regex(req.ua, "(?i)^(python-requests|python-urllib|Go-http-client|libwww-perl|Wget|axios|node-fetch)/")`,
+			CEL:    `regex(req.ua, "(?i)^(curl|python-requests|python-urllib|Go-http-client|libwww-perl|Wget|axios|node-fetch)/")`,
 		},
 	},
 }

@@ -57,6 +57,8 @@ func TestStarterPolicyPresetsEndToEnd(t *testing.T) {
 		{"ai-scrapers challenges Scrapy with PoW not deny", http.MethodGet, "/deals", "Scrapy/2.11.2 (+https://scrapy.org)", engine.ActionPoW},
 		{"ai-scrapers challenges HeadlessChrome with PoW", http.MethodGet, "/deals", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/131.0.0.0 Safari/537.36", engine.ActionPoW},
 		{"ai-scrapers challenges python-requests with metarefresh", http.MethodGet, "/deals", "python-requests/2.32.3", engine.ActionMetaRefresh},
+		{"ai-scrapers challenges curl with metarefresh", http.MethodGet, "/deals", "curl/8.5.0", engine.ActionMetaRefresh},
+		{"public-discovery /robots.txt skips challenge for curl", http.MethodGet, "/robots.txt", "curl/8.5.0", engine.ActionAllow},
 		{"explicit operator rule runs before presets", http.MethodGet, "/deals", "PartnerBot/1.0 GPTBot", engine.ActionAllow},
 	}
 	for _, tc := range cases {

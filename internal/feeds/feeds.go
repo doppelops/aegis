@@ -66,7 +66,11 @@ type ipRange struct{ lo, hi netip.Addr }
 
 // Table is an immutable, lock-free IPv4/IPv6 CIDR lookup table backed by merged sorted intervals.
 // IPv4 and IPv6 ranges are strictly disjoint under netip.Addr.Compare and Addr.Next.
-type Table struct{ ranges [4][]ipRange }
+type Table struct {
+	ranges           [4][]ipRange
+	operatorSafelist []ipRange     // non-preset safelist ranges that override crawler impersonation checks
+	crawlers         []crawlerRule // loaded verified-crawler preset rules for UA impersonation scoring
+}
 
 // Builder accumulates validated CIDR prefixes (zero value ready to use, capped at 1,000,000 entries).
 type Builder struct {
@@ -120,8 +124,7 @@ func (t *Table) Lookup(ip netip.Addr) (mask KindMask) {
 	}
 	ip = ip.Unmap()
 	for i, rs := range t.ranges {
-		idx, _ := slices.BinarySearchFunc(rs, ip, func(r ipRange, v netip.Addr) int { return r.hi.Compare(v) })
-		if idx < len(rs) && rs[idx].lo.Compare(ip) <= 0 {
+		if containsIP(rs, ip) {
 			mask |= 1 << i
 		}
 	}
@@ -219,11 +222,16 @@ type feedCount struct {
 	count      int
 }
 
+type remoteSpec struct {
+	cfg    config.FeedConfig
+	preset string
+}
+
 // PrepareReload loads and validates all local feeds off-thread and stages remote HTTP feeds,
 // returning an atomic commit function that preserves cached snapshots for unchanged remote feeds.
 func (s *Store) PrepareReload(cfgs []config.FeedConfig) (func(), error) {
 	var b Builder
-	var remoteCfgs []config.FeedConfig
+	var remoteCfgs []remoteSpec
 	staticCounts := make([]feedCount, 0, len(cfgs))
 	seen := make(map[string]struct{}, len(cfgs))
 	for _, raw := range cfgs {
@@ -239,7 +247,7 @@ func (s *Store) PrepareReload(cfgs []config.FeedConfig) (func(), error) {
 			return nil, fmt.Errorf("feed %q: %w", f.Name, err)
 		}
 		if f.Type == "http" {
-			remoteCfgs = append(remoteCfgs, f)
+			remoteCfgs = append(remoteCfgs, remoteSpec{cfg: f, preset: raw.Preset})
 			continue
 		}
 		before := b.entries
@@ -251,7 +259,7 @@ func (s *Store) PrepareReload(cfgs []config.FeedConfig) (func(), error) {
 	return func() { s.commitReload(b.ranges, b.entries, remoteCfgs, staticCounts) }, nil
 }
 
-func (s *Store) commitReload(staticRanges [4][]ipRange, staticCount int, remoteCfgs []config.FeedConfig, staticCounts []feedCount) {
+func (s *Store) commitReload(staticRanges [4][]ipRange, staticCount int, remoteCfgs []remoteSpec, staticCounts []feedCount) {
 	s.mu.Lock()
 	s.staticRanges, s.staticCount = staticRanges, staticCount
 	resetCounts, needWake := s.reconcileRemotesLocked(remoteCfgs)
@@ -275,13 +283,13 @@ func (s *Store) commitReload(staticRanges [4][]ipRange, staticCount int, remoteC
 	}
 }
 
-func (s *Store) diffActiveFeedsLocked(staticCounts []feedCount, remoteCfgs []config.FeedConfig) []feedCount {
+func (s *Store) diffActiveFeedsLocked(staticCounts []feedCount, remoteCfgs []remoteSpec) []feedCount {
 	next := make(map[string]string, len(staticCounts)+len(remoteCfgs))
 	for _, sc := range staticCounts {
 		next[sc.name] = sc.kind
 	}
 	for _, rf := range remoteCfgs {
-		next[rf.Name] = rf.Kind
+		next[rf.cfg.Name] = rf.cfg.Kind
 	}
 	var removed []feedCount
 	for name, oldKind := range s.activeFeeds {
@@ -296,12 +304,31 @@ func (s *Store) diffActiveFeedsLocked(staticCounts []feedCount, remoteCfgs []con
 // Name returns the SignalProvider name recorded in decision audit trails.
 func (*Store) Name() string { return "feeds" }
 
-// Evaluate looks up snap.Meta.ClientIP in the active Table with zero allocations.
+// Evaluate looks up snap.Meta.ClientIP in the active Table and checks loaded verified-crawler feeds
+// for User-Agent impersonation with zero allocations on the hot path.
 func (s *Store) Evaluate(_ context.Context, snap *engine.EvalSnapshot) (engine.SignalResult, error) {
-	if tbl := s.table.Load(); tbl != nil && snap != nil {
-		return resultsByMask[tbl.Lookup(snap.Meta.ClientIP)], nil
+	tbl := s.table.Load()
+	if tbl == nil || snap == nil {
+		return engine.SignalResult{}, nil
 	}
-	return engine.SignalResult{}, nil
+	mask := tbl.Lookup(snap.Meta.ClientIP)
+	res := resultsByMask[mask]
+	if mask&KindSafelist != 0 {
+		if len(tbl.crawlers) == 0 || snap.Meta.UserAgent == "" || containsIP(tbl.operatorSafelist, snap.Meta.ClientIP.Unmap()) {
+			return res, nil
+		}
+		if imp, ok := tbl.checkImpersonation(snap.Meta.ClientIP, snap.Meta.UserAgent); ok {
+			return mergeImpersonation(resultsByMask[mask&^KindSafelist], imp), nil
+		}
+		return res, nil
+	}
+	if mask&KindBlocklist != 0 {
+		return res, nil
+	}
+	if imp, ok := tbl.checkImpersonation(snap.Meta.ClientIP, snap.Meta.UserAgent); ok {
+		return mergeImpersonation(res, imp), nil
+	}
+	return res, nil
 }
 
 // ParseCIDRList parses newline-delimited CIDRs or bare IPs, ignoring blank lines and # / ; comments.

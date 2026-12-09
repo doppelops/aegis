@@ -5,10 +5,12 @@ All notable changes to Aegis are documented in this file. Format follows [Keep a
 ## [Unreleased]
 
 ### Added
+- **Verified-crawler User-Agent impersonation scoring:** Built-in verified-crawler feed presets (`googlebot`, `bingbot`, `applebot`, `openai-searchbot`, `openai-chatgpt-user`, `openai-gptbot`) now add a `+50` risk score (reaching the default PoW threshold of `40`) with tag and reason `crawler_impersonation:<preset>` when a request claims that crawler's `User-Agent` from an IP outside its loaded feed. Fails open when a feed is not configured, failed to load, or is empty; configurable per feed via `feeds[].impersonation_check` (`score` or `off`) and `feeds[].impersonation_score` (`[1,100]`).
 - **Per-route request header stripping:** `server.proxy.routes[].strip_request_headers` lists header names removed before proxying to that route's upstream (`Host` is rejected; use `rewrite_host`). Also in the Web Console Routes editor.
 - **Access log:** `server.access_log: true` (proxy mode, off by default, restart-only) logs one line per request to stdout: client IP, country, ASN, method, host, path (without the query string), User-Agent (first 256 bytes), status, route, action, score, reason and duration. Platforms where the admin API is unreachable, such as Render, can now see each decision in their logs.
 
 ### Fixed
+- **`ai-scrapers` preset now matches `curl/`:** `preset:ai-scrapers:http-clients` now includes `curl/` alongside `python-requests`, `Go-http-client`, `Wget`, and other generic HTTP clients.
 - **`rewrite_host` routes to Cloudflare-fronted upstreams (Render and others):** these routes now drop `CF-Connecting-IP`, `CF-Connecting-IPv6` and `True-Client-IP` before proxying. Cloudflare refused requests that arrived already carrying `CF-Connecting-IP` (error 1000, "DNS points to prohibited IP"), so every request from Aegis on Render to another Render service failed. The origin still receives the client address in `X-Forwarded-For` (see below).
 - **Origins now see the client Aegis evaluated:** behind a trusted proxy, Aegis sent the proxy's own address (for example `::1` on Render) as `X-Forwarded-For`. It now sends the client it resolved from that proxy's headers in `X-Forwarded-For` and `X-Real-IP`, and `X-Forwarded-Proto: https` when the proxy reported HTTPS. `X-Real-IP` is always overwritten, so a client outside `identity.trusted_proxies` can no longer pass its own value to the origin; such clients are still forwarded as the connecting address.
 
