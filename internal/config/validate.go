@@ -154,6 +154,14 @@ func (c Config) validateRoute(rt RouteConfig) error {
 			return fmt.Errorf("config: route %q has unsupported path pattern %q", rt.Name, p)
 		}
 	}
+	for _, h := range rt.StripRequestHeaders {
+		if !isHeaderToken(h) {
+			return fmt.Errorf("config: route %q has invalid strip_request_headers name %q", rt.Name, h)
+		}
+		if strings.EqualFold(h, "Host") {
+			return fmt.Errorf("config: route %q cannot strip the Host header (use rewrite_host)", rt.Name)
+		}
+	}
 	if rt.Profile == "" || rt.Profile == "default" { // the built-in default exists unless overridden
 		return nil
 	}
@@ -1088,4 +1096,21 @@ func ParseUpstreamURL(routeName, raw string) (*url.URL, error) {
 		return nil, fmt.Errorf("route %q: upstream must be an absolute http(s) URL with a host", routeName)
 	}
 	return target, nil
+}
+
+// isHeaderToken reports whether name is a non-empty RFC 9110 field-name token.
+func isHeaderToken(name string) bool {
+	if name == "" || len(name) > 256 {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		case strings.IndexByte("!#$%&'*+-.^_`|~", c) >= 0:
+		default:
+			return false
+		}
+	}
+	return true
 }

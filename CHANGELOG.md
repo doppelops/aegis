@@ -2,6 +2,14 @@
 
 All notable changes to Aegis are documented in this file. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- **Per-route request header stripping:** `server.proxy.routes[].strip_request_headers` lists header names removed before proxying to that route's upstream (`Host` is rejected; use `rewrite_host`). Also in the Web Console Routes editor.
+
+### Fixed
+- **`rewrite_host` routes to Cloudflare-fronted upstreams (Render and others):** these routes now drop `CF-Connecting-IP`, `CF-Connecting-IPv6` and `True-Client-IP` before proxying. Cloudflare refused requests that arrived already carrying `CF-Connecting-IP` (error 1000, "DNS points to prohibited IP"), so every request from Aegis on Render to another Render service failed. The origin still receives the client address in `X-Forwarded-For`.
+
 ## [0.3.1] - 2026-12-09
 
 ### Added

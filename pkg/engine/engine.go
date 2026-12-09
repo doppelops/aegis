@@ -197,6 +197,8 @@ type Route struct {
 	Upstream    string
 	Profile     string
 	RewriteHost bool
+	// StripRequestHeaders lists request header names removed before proxying upstream.
+	StripRequestHeaders []string
 }
 
 // RuntimeSnapshot carries reloadable routing, scoring, enforcement, and forward-auth state.

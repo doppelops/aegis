@@ -89,6 +89,64 @@ func TestProxyRewriteHostOption(t *testing.T) {
 	}
 }
 
+func TestProxyStripRequestHeaders(t *testing.T) {
+	var got http.Header
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Clone()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer origin.Close()
+
+	h, err := proxy.New(engine.New(nil, nil), rawPathExtractor{}, telemetry.NewMetrics(), nil, proxy.Options{})
+	if err != nil {
+		t.Fatalf("proxy.New: %v", err)
+	}
+	if err := h.Reload(engine.RuntimeSnapshot{
+		Routes: []engine.Route{
+			{Name: "plain", Paths: []string{"/plain"}, Upstream: origin.URL},
+			{Name: "rewrite", Paths: []string{"/rewrite"}, Upstream: origin.URL, RewriteHost: true},
+			{Name: "listed", Paths: []string{"/listed"}, Upstream: origin.URL, StripRequestHeaders: []string{"x-secret", "X-SECRET"}},
+		},
+	}); err != nil {
+		t.Fatalf("Reload: %v", err)
+	}
+	send := func(path string) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "http://edge.example.com"+path, nil)
+		for _, k := range []string{"CF-Connecting-IP", "CF-Connecting-IPv6", "True-Client-IP", "X-Secret", "CF-Ray"} {
+			req.Header.Set(k, "v")
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: status=%d, want 200", path, rec.Code)
+		}
+	}
+
+	send("/plain")
+	for _, k := range []string{"Cf-Connecting-Ip", "True-Client-Ip", "X-Secret"} {
+		if got.Get(k) == "" {
+			t.Fatalf("plain route dropped %s; nothing should be stripped", k)
+		}
+	}
+	send("/rewrite")
+	for _, k := range []string{"Cf-Connecting-Ip", "Cf-Connecting-Ipv6", "True-Client-Ip"} {
+		if got.Get(k) != "" {
+			t.Fatalf("rewrite_host route forwarded %s", k)
+		}
+	}
+	if got.Get("Cf-Ray") == "" || got.Get("X-Secret") == "" {
+		t.Fatal("rewrite_host route dropped a header outside the Cloudflare client set")
+	}
+	send("/listed")
+	if got.Get("X-Secret") != "" {
+		t.Fatal("strip_request_headers route forwarded X-Secret")
+	}
+	if got.Get("Cf-Connecting-Ip") == "" {
+		t.Fatal("strip_request_headers route dropped CF-Connecting-IP without rewrite_host")
+	}
+}
+
 func TestProxyNewRequiresEngineAndExtractor(t *testing.T) {
 	if _, err := proxy.New(nil, rawPathExtractor{}, nil, nil, proxy.Options{}); err == nil {
 		t.Fatal("expected error when engine is nil")

@@ -138,12 +138,13 @@ type ServerConfig struct {
 
 // RouteConfig maps host/path patterns to an upstream origin and policy profile.
 type RouteConfig struct {
-	Name        string     `yaml:"name" json:"name" doc:"Unique route identifier."`
-	Hosts       StringList `yaml:"hosts" json:"hosts" doc:"Host match patterns (or *)."`
-	Paths       StringList `yaml:"paths" json:"paths" doc:"Path match patterns (exact or /prefix/*)."`
-	Upstream    string     `yaml:"upstream" json:"upstream" doc:"Upstream http(s) origin URL (no userinfo)."`
-	Profile     string     `yaml:"profile" json:"profile" doc:"Named policy profile attached to this route."`
-	RewriteHost bool       `yaml:"rewrite_host,omitempty" json:"rewrite_host,omitempty" doc:"Rewrite outbound Host header to the upstream URL host; required for Host-routed platforms (Render, Fly, Cloud Run)."`
+	Name                string     `yaml:"name" json:"name" doc:"Unique route identifier."`
+	Hosts               StringList `yaml:"hosts" json:"hosts" doc:"Host match patterns (or *)."`
+	Paths               StringList `yaml:"paths" json:"paths" doc:"Path match patterns (exact or /prefix/*)."`
+	Upstream            string     `yaml:"upstream" json:"upstream" doc:"Upstream http(s) origin URL (no userinfo)."`
+	Profile             string     `yaml:"profile" json:"profile" doc:"Named policy profile attached to this route."`
+	RewriteHost         bool       `yaml:"rewrite_host,omitempty" json:"rewrite_host,omitempty" doc:"Rewrite outbound Host header to the upstream URL host; required for Host-routed platforms (Render, Fly, Cloud Run). Also drops CF-Connecting-IP, CF-Connecting-IPv6 and True-Client-IP, which Cloudflare-fronted upstreams reject (error 1000)."`
+	StripRequestHeaders StringList `yaml:"strip_request_headers,omitempty" json:"strip_request_headers,omitempty" doc:"Request header names removed before proxying to this route's upstream (Host is not allowed)."`
 }
 
 // IdentityConfig defines trusted proxy boundaries and client metadata extraction.
@@ -493,7 +494,7 @@ func (c Config) scoringPolicy() engine.ScoringPolicy {
 func (c Config) ToRuntimeSnapshot() engine.RuntimeSnapshot {
 	routes := make([]engine.Route, 0, len(c.Server.Proxy.Routes))
 	for _, rt := range c.Server.Proxy.Routes {
-		routes = append(routes, engine.Route{Name: rt.Name, Hosts: rt.Hosts, Paths: rt.Paths, Upstream: rt.Upstream, Profile: rt.Profile, RewriteHost: rt.RewriteHost})
+		routes = append(routes, engine.Route{Name: rt.Name, Hosts: rt.Hosts, Paths: rt.Paths, Upstream: rt.Upstream, Profile: rt.Profile, RewriteHost: rt.RewriteHost, StripRequestHeaders: rt.StripRequestHeaders})
 	}
 	baseURL, _ := ValidateChallengeBaseURL(c.Server.ForwardAuth.ChallengeBaseURL)
 	return engine.RuntimeSnapshot{

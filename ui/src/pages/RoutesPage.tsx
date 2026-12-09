@@ -73,6 +73,7 @@ export function RoutesPage({ cfg, canApply, saving, onSave, onValidate }: Props)
   const [rPaths, setRPaths] = useState('');
   const [rProfile, setRProfile] = useState('default');
   const [rRewriteHost, setRRewriteHost] = useState(false);
+  const [rStrip, setRStrip] = useState('');
   const [modalErr, setModalErr] = useState<string | null>(null);
 
   useEffect(() => {
@@ -117,6 +118,7 @@ export function RoutesPage({ cfg, canApply, saving, onSave, onValidate }: Props)
     setRPaths('');
     setRProfile(profileNames[0] ?? 'default');
     setRRewriteHost(false);
+    setRStrip('');
     setModalErr(null);
     open();
   };
@@ -130,6 +132,7 @@ export function RoutesPage({ cfg, canApply, saving, onSave, onValidate }: Props)
     setRPaths((r.paths ?? []).join(', '));
     setRProfile(r.profile || 'default');
     setRRewriteHost(Boolean(r.rewrite_host));
+    setRStrip((r.strip_request_headers ?? []).join(', '));
     setModalErr(null);
     open();
   };
@@ -148,6 +151,8 @@ export function RoutesPage({ cfg, canApply, saving, onSave, onValidate }: Props)
       profile: rProfile.trim() || 'default',
     };
     if (rRewriteHost) r.rewrite_host = true;
+    const strip = splitLinesOrCommas(rStrip);
+    if (strip.length) r.strip_request_headers = strip;
     const hosts = splitLinesOrCommas(rHosts);
     const paths = splitLinesOrCommas(rPaths);
     if (hosts.length) r.hosts = hosts;
@@ -477,9 +482,16 @@ export function RoutesPage({ cfg, canApply, saving, onSave, onValidate }: Props)
             />
             <Switch
               label="Rewrite outbound Host header to upstream host"
-              description="Required when proxying to Host-routed platforms (Render, Fly, Cloud Run)"
+              description="Required when proxying to Host-routed platforms (Render, Fly, Cloud Run); also drops CF-Connecting-IP, CF-Connecting-IPv6 and True-Client-IP"
               checked={rRewriteHost}
               onChange={(e) => setRRewriteHost(e.currentTarget.checked)}
+            />
+            <TextInput
+              label="Strip request headers (comma-separated, empty for none)"
+              description="Header names removed before the request goes to the upstream"
+              placeholder="X-Internal-Token"
+              value={rStrip}
+              onChange={(e) => setRStrip(e.currentTarget.value)}
             />
             <Group justify="flex-end" mt="sm">
               <Button variant="default" onClick={close}>Cancel</Button>

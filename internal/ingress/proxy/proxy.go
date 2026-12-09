@@ -147,6 +147,7 @@ func (h *Handler) PrepareReload(snap engine.RuntimeSnapshot) (func(), error) {
 		}
 		routeName := rt.Name
 		rewriteHost := rt.RewriteHost
+		strip := stripHeaderSet(rt)
 		rp := &httputil.ReverseProxy{
 			Rewrite: func(pr *httputil.ProxyRequest) {
 				pr.SetURL(target)
@@ -156,6 +157,9 @@ func (h *Handler) PrepareReload(snap engine.RuntimeSnapshot) (func(), error) {
 					pr.Out.Host = pr.In.Host
 				}
 				pr.SetXForwarded()
+				for _, name := range strip {
+					pr.Out.Header.Del(name)
+				}
 				if pr.Out.Body != nil && pr.Out.Body != http.NoBody {
 					readNs, _ := pr.In.Context().Value(bodyReadNsKey{}).(*atomic.Int64)
 					pr.Out.Body = clientBodyReader{ReadCloser: pr.Out.Body, clock: h.clock, readNs: readNs}
@@ -392,3 +396,23 @@ func (r *statusRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 
 // Unwrap lets http.ResponseController access Flusher/deadlines on the underlying writer.
 func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
+
+// cloudflareClientHeaders are dropped on rewrite_host routes: a Cloudflare-fronted upstream
+// rejects requests that already carry them (Cloudflare error 1000).
+var cloudflareClientHeaders = []string{"CF-Connecting-IP", "CF-Connecting-IPv6", "True-Client-IP"}
+
+// stripHeaderSet returns the canonical, de-duplicated request headers to remove for a route.
+func stripHeaderSet(rt engine.Route) []string {
+	names := slices.Clone(rt.StripRequestHeaders)
+	if rt.RewriteHost {
+		names = append(names, cloudflareClientHeaders...)
+	}
+	out := make([]string, 0, len(names))
+	for _, n := range names {
+		c := http.CanonicalHeaderKey(n)
+		if !slices.Contains(out, c) {
+			out = append(out, c)
+		}
+	}
+	return out
+}

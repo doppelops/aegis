@@ -7,6 +7,7 @@ export interface RouteConfig {
   upstream: string;
   profile?: string;
   rewrite_host?: boolean;
+  strip_request_headers?: string[];
 }
 
 export interface ForwardAuthConfig {

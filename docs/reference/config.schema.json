@@ -742,8 +742,15 @@
                     "type": "string"
                   },
                   "rewrite_host": {
-                    "description": "Rewrite outbound Host header to the upstream URL host; required for Host-routed platforms (Render, Fly, Cloud Run).",
+                    "description": "Rewrite outbound Host header to the upstream URL host; required for Host-routed platforms (Render, Fly, Cloud Run). Also drops CF-Connecting-IP, CF-Connecting-IPv6 and True-Client-IP, which Cloudflare-fronted upstreams reject (error 1000).",
                     "type": "boolean"
+                  },
+                  "strip_request_headers": {
+                    "description": "Request header names removed before proxying to this route's upstream (Host is not allowed).",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
                   },
                   "upstream": {
                     "description": "Upstream http(s) origin URL (no userinfo).",
