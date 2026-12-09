@@ -1,0 +1,58 @@
+# Starter Aegis configuration using built-in policy presets for web apps & APIs.
+# Generate signing keys before starting:
+#   aegis keygen --out /etc/aegis/keys.json
+version: 1
+
+server:
+  mode: proxy
+  listen: "0.0.0.0:8080"
+  admin_listen: "127.0.0.1:9090"
+  enforcement: enforce
+  watch_reload: true
+  proxy:
+    routes:
+      - name: app
+        hosts: ["*"]
+        paths: ["/*"]
+        upstream: "http://127.0.0.1:3000"
+        profile: web
+
+policies:
+  profiles:
+    web:
+      presets:
+        - public-discovery # Skip challenges on /robots.txt, /sitemap*.xml, /llms.txt, /.well-known/mcp.json; allow ACME
+        - link-previews    # Let Discord/Slack/Twitter/WhatsApp link unfurlers skip PoW (UA-based; still honors deny/bans)
+        - common-probes    # Deny /.env, /.git/*, /wp-login.php, /xmlrpc.php, /phpmyadmin/*, /actuator/*, /cgi-bin/*
+        - ai-scrapers      # Challenge AI crawlers, Scrapy & HeadlessChrome (PoW) and generic HTTP libs (metarefresh)
+
+behavior:
+  enabled: true
+  buckets:
+    - name: req_burst
+      scope: ip
+      limit: 60
+      window: 1m
+      score_delta: 55
+    - name: scan_404
+      scope: ip
+      match_status: [404]
+      limit: 15
+      window: 1m
+      score_delta: 55
+    - name: chal_fail
+      scope: ip
+      event: challenge.failed
+      limit: 5
+      window: 5m
+      score_delta: 95
+      ban_ttl: 15m
+
+challenge:
+  token:
+    signing_keys_file: "/etc/aegis/keys.json"
+    bind_fields: ["ip_prefix", "ua"]
+
+store:
+  backend: bbolt
+  path: "/var/lib/aegis/state.db"

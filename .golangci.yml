@@ -1,0 +1,326 @@
+version: "2"
+
+run:
+  timeout: 5m
+
+linters:
+  default: none
+  enable:
+    - bodyclose
+    - cyclop
+    - depguard
+    - errcheck
+    - exhaustive
+    - funlen
+    - gocognit
+    - gosec
+    - govet
+    - ineffassign
+    - nilerr
+    - nolintlint
+    - revive
+    - staticcheck
+    - unparam
+    - unused
+
+  settings:
+    cyclop:
+      max-complexity: 15
+    gocognit:
+      min-complexity: 15
+    funlen:
+      lines: 80
+      statements: 50
+    nolintlint:
+      require-specific: true
+      require-explanation: true
+    exhaustive:
+      default-signifies-exhaustive: false
+    depguard:
+      rules:
+        pkg-engine-stdlib:
+          list-mode: strict
+          files:
+            - "**/pkg/engine/**"
+          allow:
+            - $gostd
+            - github.com/doppelops/aegis/pkg/engine$
+        pkg-ja4-stdlib:
+          list-mode: strict
+          files:
+            - "**/pkg/ja4/**"
+          allow:
+            - $gostd
+            - github.com/doppelops/aegis/pkg/ja4$
+        cmd-aegis-no-ui:
+          files:
+            - "**/cmd/aegis/**"
+          deny:
+            - pkg: github.com/doppelops/aegis/internal/tui
+              desc: "cmd/aegis must never import TUI packages (ADR-0006)"
+            - pkg: github.com/doppelops/aegis/internal/apiclient
+              desc: "cmd/aegis must never import aegisctl API client (ADR-0006)"
+            - pkg: github.com/prometheus/client_golang
+              desc: "isolate prometheus/client_golang inside internal/telemetry (ADR-0008)"
+        cmd-aegisctl-api-only:
+          list-mode: strict
+          files:
+            - "**/cmd/aegisctl/**"
+          allow:
+            - $gostd
+            - github.com/doppelops/aegis/pkg/engine$
+            - github.com/doppelops/aegis/internal/apiclient$
+            - github.com/doppelops/aegis/internal/tui$
+        internal-telemetry:
+          list-mode: strict
+          files:
+            - "**/internal/telemetry/**"
+          allow:
+            - $gostd
+            - github.com/prometheus/client_golang
+            - github.com/doppelops/aegis/pkg/engine$
+            - github.com/doppelops/aegis/internal/config$
+            - github.com/doppelops/aegis/internal/telemetry$
+        internal-config:
+          list-mode: strict
+          files:
+            - "**/internal/config/**"
+          allow:
+            - $gostd
+            - gopkg.in/yaml.v3
+            - github.com/doppelops/aegis/pkg/engine$
+            - github.com/doppelops/aegis/internal/telemetry$
+            - github.com/doppelops/aegis/internal/config$
+        internal-ingress-parent:
+          list-mode: strict
+          files:
+            - "**/internal/ingress/**"
+            - "!**/internal/ingress/proxy/**"
+            - "!**/internal/ingress/admin/**"
+            - "!**/internal/ingress/forwardauth/**"
+            - "!**/internal/ingress/listener/**"
+          allow:
+            - $gostd
+            - github.com/doppelops/aegis/pkg/engine$
+            - github.com/doppelops/aegis/internal/config$
+            - github.com/doppelops/aegis/internal/telemetry$
+            - github.com/doppelops/aegis/internal/ingress$
+        internal-ingress-proxy:
+          list-mode: strict
+          files:
+            - "**/internal/ingress/proxy/**"
+          allow:
+            - $gostd
+            - github.com/doppelops/aegis/pkg/engine$
+            - github.com/doppelops/aegis/internal/config$
+            - github.com/doppelops/aegis/internal/telemetry$
+            - github.com/doppelops/aegis/internal/ingress$
+            - github.com/doppelops/aegis/internal/ingress/proxy$
+        internal-ingress-admin:
+          list-mode: strict
+          files:
+            - "**/internal/ingress/admin/**"
+          allow:
+            - $gostd
+            - github.com/doppelops/aegis/pkg/engine$
+            - github.com/doppelops/aegis/internal/config$
+            - github.com/doppelops/aegis/internal/telemetry$
+            - github.com/doppelops/aegis/internal/ingress$
+            - github.com/doppelops/aegis/internal/ingress/admin$
+        internal-ingress-forwardauth:
+          list-mode: strict
+          files:
+            - "**/internal/ingress/forwardauth/**"
+          allow:
+            - $gostd
+            - github.com/doppelops/aegis/pkg/engine$
+            - github.com/doppelops/aegis/internal/config$
+            - github.com/doppelops/aegis/internal/telemetry$
+            - github.com/doppelops/aegis/internal/ingress$
+            - github.com/doppelops/aegis/internal/ingress/forwardauth$
+        internal-ingress-listener:
+          list-mode: strict
+          files:
+            - "**/internal/ingress/listener/**"
+          allow:
+            - $gostd
+            - github.com/doppelops/aegis/pkg/engine$
+            - github.com/doppelops/aegis/pkg/ja4$
+            - github.com/doppelops/aegis/internal/config$
+            - github.com/doppelops/aegis/internal/telemetry$
+            - github.com/doppelops/aegis/internal/ingress$
+            - github.com/doppelops/aegis/internal/ingress/listener$
+        internal-identity:
+          list-mode: strict
+          files:
+            - "**/internal/identity/**"
+          allow:
+            - $gostd
+            - github.com/oschwald/maxminddb-golang
+            - github.com/doppelops/aegis/pkg/engine$
+            - github.com/doppelops/aegis/internal/config$
+            - github.com/doppelops/aegis/internal/telemetry$
+            - github.com/doppelops/aegis/internal/identity$
+        internal-feeds-webbotauth:
+          list-mode: strict
+          files:
+            - "**/internal/feeds/webbotauth/**"
+          allow:
+            - $gostd
+            - github.com/doppelops/aegis/pkg/engine$
+            - github.com/doppelops/aegis/internal/config$
+            - github.com/doppelops/aegis/internal/telemetry$
+            - github.com/doppelops/aegis/internal/feeds$
+            - github.com/doppelops/aegis/internal/feeds/webbotauth$
+        internal-feeds-crowdsec:
+          list-mode: strict
+          files:
+            - "**/internal/feeds/crowdsec/**"
+          allow:
+            - $gostd
+            - github.com/doppelops/aegis/pkg/engine$
+            - github.com/doppelops/aegis/internal/config$
+            - github.com/doppelops/aegis/internal/telemetry$
+            - github.com/doppelops/aegis/internal/feeds$
+            - github.com/doppelops/aegis/internal/feeds/crowdsec$
+        internal-feeds:
+          list-mode: strict
+          files:
+            - "**/internal/feeds/**"
+            - "!**/internal/feeds/webbotauth/**"
+            - "!**/internal/feeds/crowdsec/**"
+          allow:
+            - $gostd
+            - github.com/doppelops/aegis/pkg/engine$
+            - github.com/doppelops/aegis/internal/config$
+            - github.com/doppelops/aegis/internal/telemetry$
+            - github.com/doppelops/aegis/internal/feeds$
+        internal-policy:
+          list-mode: strict
+          files:
+            - "**/internal/policy/**"
+          allow:
+            - $gostd
+            - github.com/google/cel-go
+            - github.com/doppelops/aegis/pkg/engine$
+            - github.com/doppelops/aegis/internal/config$
+            - github.com/doppelops/aegis/internal/telemetry$
+            - github.com/doppelops/aegis/internal/policy$
+        internal-challenge:
+          list-mode: strict
+          files:
+            - "**/internal/challenge/**"
+          allow:
+            - $gostd
+            - github.com/doppelops/aegis/pkg/engine$
+            - github.com/doppelops/aegis/internal/config$
+            - github.com/doppelops/aegis/internal/telemetry$
+            - github.com/doppelops/aegis/internal/challenge$
+        internal-store-bbolt:
+          list-mode: strict
+          files:
+            - "**/internal/store/bbolt/**"
+          allow:
+            - $gostd
+            - go.etcd.io/bbolt
+            - github.com/doppelops/aegis/pkg/engine$
+            - github.com/doppelops/aegis/internal/config$
+            - github.com/doppelops/aegis/internal/telemetry$
+            - github.com/doppelops/aegis/internal/store$
+            - github.com/doppelops/aegis/internal/store/bbolt$
+        internal-store-redis:
+          list-mode: strict
+          files:
+            - "**/internal/store/redis/**"
+          allow:
+            - $gostd
+            - github.com/doppelops/aegis/pkg/engine$
+            - github.com/doppelops/aegis/internal/config$
+            - github.com/doppelops/aegis/internal/telemetry$
+            - github.com/doppelops/aegis/internal/store$
+            - github.com/doppelops/aegis/internal/store/redis$
+        internal-store:
+          list-mode: strict
+          files:
+            - "**/internal/store/**"
+            - "!**/internal/store/bbolt/**"
+            - "!**/internal/store/redis/**"
+          allow:
+            - $gostd
+            - github.com/doppelops/aegis/pkg/engine$
+            - github.com/doppelops/aegis/internal/config$
+            - github.com/doppelops/aegis/internal/telemetry$
+            - github.com/doppelops/aegis/internal/store$
+        internal-behavior:
+          list-mode: strict
+          files:
+            - "**/internal/behavior/**"
+          allow:
+            - $gostd
+            - github.com/doppelops/aegis/pkg/engine$
+            - github.com/doppelops/aegis/internal/config$
+            - github.com/doppelops/aegis/internal/telemetry$
+            - github.com/doppelops/aegis/internal/behavior$
+        internal-exporters-crowdsec:
+          list-mode: strict
+          files:
+            - "**/internal/exporters/crowdsec/**"
+          allow:
+            - $gostd
+            - github.com/doppelops/aegis/pkg/engine$
+            - github.com/doppelops/aegis/internal/config$
+            - github.com/doppelops/aegis/internal/telemetry$
+            - github.com/doppelops/aegis/internal/exporters$
+            - github.com/doppelops/aegis/internal/exporters/crowdsec$
+        internal-exporters-cloudflare:
+          list-mode: strict
+          files:
+            - "**/internal/exporters/cloudflare/**"
+          allow:
+            - $gostd
+            - github.com/doppelops/aegis/pkg/engine$
+            - github.com/doppelops/aegis/internal/config$
+            - github.com/doppelops/aegis/internal/telemetry$
+            - github.com/doppelops/aegis/internal/exporters$
+            - github.com/doppelops/aegis/internal/exporters/cloudflare$
+        internal-exporters:
+          list-mode: strict
+          files:
+            - "**/internal/exporters/**"
+            - "!**/internal/exporters/crowdsec/**"
+            - "!**/internal/exporters/cloudflare/**"
+          allow:
+            - $gostd
+            - github.com/doppelops/aegis/pkg/engine$
+            - github.com/doppelops/aegis/internal/config$
+            - github.com/doppelops/aegis/internal/telemetry$
+            - github.com/doppelops/aegis/internal/exporters$
+        internal-tui:
+          list-mode: strict
+          files:
+            - "**/internal/tui/**"
+          allow:
+            - $gostd
+            - github.com/doppelops/aegis/pkg/engine$
+            - github.com/doppelops/aegis/internal/apiclient$
+            - github.com/doppelops/aegis/internal/tui$
+        internal-default:
+          list-mode: strict
+          files:
+            - "**/internal/**"
+            - "!**/internal/telemetry/**"
+            - "!**/internal/config/**"
+            - "!**/internal/ingress/**"
+            - "!**/internal/identity/**"
+            - "!**/internal/feeds/**"
+            - "!**/internal/policy/**"
+            - "!**/internal/challenge/**"
+            - "!**/internal/store/**"
+            - "!**/internal/behavior/**"
+            - "!**/internal/exporters/**"
+            - "!**/internal/tui/**"
+          allow:
+            - $gostd
+            - github.com/doppelops/aegis/pkg/engine$
+            - github.com/doppelops/aegis/internal/config$
+            - github.com/doppelops/aegis/internal/telemetry$

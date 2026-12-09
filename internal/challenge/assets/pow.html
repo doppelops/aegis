@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>Checking your browser</title>
+<style>
+:root{--bg:#f8fafc;--card:#ffffff;--fg:#0f172a;--muted:#475569;--border:#e2e8f0;--track:#e2e8f0;--accent:#2563eb;--ok:#16a34a;--err:#dc2626}
+@media (prefers-color-scheme:dark){:root{--bg:#0b1120;--card:#111827;--fg:#f1f5f9;--muted:#94a3b8;--border:#1f2937;--track:#1e293b;--accent:#3b82f6;--ok:#22c55e;--err:#f87171}}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:grid;place-items:center;padding:1.5rem;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--fg)}
+.card{width:100%;max-width:26rem;background:var(--card);border:1px solid var(--border);border-radius:16px;padding:2rem 1.75rem;text-align:center;box-shadow:0 12px 32px rgba(0,0,0,.08)}
+.icon{width:48px;height:48px;margin:0 auto 1rem;color:var(--accent)}
+h1{margin:0 0 .5rem;font-size:1.25rem;font-weight:650;letter-spacing:-.01em}
+p{margin:0;color:var(--muted);font-size:.9375rem;line-height:1.5}
+.bar-wrap{margin:1.35rem 0 .75rem;height:6px;background:var(--track);border-radius:999px;overflow:hidden}
+.bar{height:100%;width:8%;background:var(--accent);border-radius:999px;transition:width .18s ease-out,background-color .2s ease}
+.meta{font-size:.8125rem;color:var(--muted);font-variant-numeric:tabular-nums;min-height:1.25rem}
+.noscript{margin-top:1rem;padding:.75rem;border-radius:10px;border:1px solid var(--err);color:var(--err);font-size:.875rem}
+.foot{margin-top:1.5rem;padding-top:1rem;border-top:1px solid var(--border);font-size:.75rem;color:var(--muted)}
+</style>
+</head>
+<body>
+<!-- Aegis SHA-256 proof-of-work: find a counter so SHA-256(nonce ":" counter) has >= difficulty leading zero bits. -->
+<main class="card">
+<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+<h1>Checking your browser&hellip;</h1>
+<p id="aegis-status">Completing an automatic security check before redirecting.</p>
+<div class="bar-wrap" role="progressbar" aria-label="Verification progress" aria-valuemin="0" aria-valuemax="100"><div id="aegis-bar" class="bar"></div></div>
+<p id="aegis-meta" class="meta"></p>
+<noscript><p class="noscript">JavaScript is required to complete this security check.</p></noscript>
+<form id="aegis-pow" method="POST" action="{{.VerifyURL}}" data-nonce="{{.Nonce}}" data-difficulty="{{.Difficulty}}">
+<input type="hidden" name="token" value="{{.Token}}">
+<input type="hidden" name="solution" value="">
+</form>
+<div class="foot">Protected by Aegis</div>
+</main>
+<script>
+"use strict";
+(function () {
+  var form = document.getElementById("aegis-pow");
+  var statusEl = document.getElementById("aegis-status");
+  var barEl = document.getElementById("aegis-bar");
+  var metaEl = document.getElementById("aegis-meta");
+  var nonce = form.dataset.nonce;
+  var bits = Number(form.dataset.difficulty);
+  if (!(bits >= 1 && bits <= 32)) {
+    statusEl.textContent = "Invalid challenge. Please reload the page.";
+    barEl.style.backgroundColor = "var(--err)";
+    return;
+  }
+
+  function makeSyncSolver(prefixStr, difficulty) {
+    var K = new Int32Array(64), H0 = new Int32Array(8);
+    var frac = function (x) { return ((x - Math.floor(x)) * 4294967296) | 0; };
+    for (var n = 2, c = 0; c < 64; n++) {
+      var prime = true;
+      for (var d = 2; d * d <= n; d++) { if (n % d === 0) { prime = false; break; } }
+      if (prime) { if (c < 8) { H0[c] = frac(Math.sqrt(n)); } K[c++] = frac(Math.cbrt(n)); }
+    }
+    var prefix = new TextEncoder().encode(prefixStr);
+    var buf = new Uint8Array(Math.max(128, ((prefix.length + 20 + 9 + 63) >> 6) << 6));
+    var view = new DataView(buf.buffer);
+    buf.set(prefix, 0);
+    var w = new Int32Array(64);
+    var shift = 32 - difficulty;
+    var digits = new Uint8Array(20);
+    return function (counter) {
+      var len = prefix.length;
+      if (counter === 0) {
+        buf[len++] = 48;
+      } else {
+        var dn = 0, v = counter;
+        while (v > 0) { digits[dn++] = 48 + (v % 10); v = Math.floor(v / 10); }
+        while (dn > 0) { buf[len++] = digits[--dn]; }
+      }
+      var total = ((len + 9 + 63) >> 6) << 6;
+      buf[len] = 0x80;
+      for (var z = len + 1; z < total - 8; z++) { buf[z] = 0; }
+      view.setUint32(total - 8, Math.floor((len * 8) / 4294967296));
+      view.setUint32(total - 4, (len * 8) >>> 0);
+      var a = H0[0], b = H0[1], c0 = H0[2], d0 = H0[3], e = H0[4], f = H0[5], g = H0[6], h = H0[7];
+      for (var off = 0; off < total; off += 64) {
+        var i;
+        for (i = 0; i < 16; i++) { w[i] = view.getInt32(off + i * 4); }
+        for (i = 16; i < 64; i++) {
+          var x = w[i - 15], y = w[i - 2];
+          var s0 = ((x >>> 7) | (x << 25)) ^ ((x >>> 18) | (x << 14)) ^ (x >>> 3);
+          var s1 = ((y >>> 17) | (y << 15)) ^ ((y >>> 19) | (y << 13)) ^ (y >>> 10);
+          w[i] = (w[i - 16] + s0 + w[i - 7] + s1) | 0;
+        }
+        var aa = a, bb = b, cc = c0, dd = d0, ee = e, ff = f, gg = g, hh = h;
+        for (i = 0; i < 64; i++) {
+          var S1 = ((ee >>> 6) | (ee << 26)) ^ ((ee >>> 11) | (ee << 21)) ^ ((ee >>> 25) | (ee << 7));
+          var t1 = (hh + S1 + ((ee & ff) ^ (~ee & gg)) + K[i] + w[i]) | 0;
+          var S0 = ((aa >>> 2) | (aa << 30)) ^ ((aa >>> 13) | (aa << 19)) ^ ((aa >>> 22) | (aa << 10));
+          var t2 = (S0 + ((aa & bb) ^ (aa & cc) ^ (bb & cc))) | 0;
+          hh = gg; gg = ff; ff = ee; ee = (dd + t1) | 0; dd = cc; cc = bb; bb = aa; aa = (t1 + t2) | 0;
+        }
+        a = (a + aa) | 0; b = (b + bb) | 0; c0 = (c0 + cc) | 0; d0 = (d0 + dd) | 0;
+        e = (e + ee) | 0; f = (f + ff) | 0; g = (g + gg) | 0; h = (h + hh) | 0;
+      }
+      return ((a >>> 0) >>> shift) === 0;
+    };
+  }
+
+  function subtleBatch(prefixStr, difficulty, start, count) {
+    var enc = new TextEncoder(), shift = 32 - difficulty, jobs = [];
+    for (var i = 0; i < count; i++) {
+      jobs.push(crypto.subtle.digest("SHA-256", enc.encode(prefixStr + (start + i))));
+    }
+    return Promise.all(jobs).then(function (bufs) {
+      for (var j = 0; j < bufs.length; j++) {
+        if ((new DataView(bufs[j]).getUint32(0) >>> shift) === 0) { return start + j; }
+      }
+      return -1;
+    });
+  }
+
+  var t0 = performance.now();
+  var expected = Math.pow(2, bits);
+  var totalHashes = 0;
+  var done = false;
+  var activeThreads = 1;
+  var workers = [];
+  var blobURL = null;
+
+  function fmtRate(hps) {
+    if (hps >= 1e6) { return (hps / 1e6).toFixed(2) + " MH/s"; }
+    if (hps >= 1e3) { return Math.round(hps / 1e3) + " kH/s"; }
+    return Math.round(hps) + " H/s";
+  }
+
+  function updateUI(hashes) {
+    totalHashes += hashes;
+    var pct = Math.min(96, Math.max(8, Math.round((1 - Math.exp(-totalHashes / expected)) * 100)));
+    barEl.style.width = pct + "%";
+    var sec = Math.max(0.05, (performance.now() - t0) / 1000);
+    metaEl.textContent = bits + "-bit check · " + activeThreads + (activeThreads === 1 ? " thread" : " threads") + " · " + fmtRate(totalHashes / sec) + " · " + sec.toFixed(1) + "s";
+  }
+
+  function cleanup() {
+    for (var i = 0; i < workers.length; i++) { try { workers[i].terminate(); } catch (_) {} }
+    workers = [];
+    if (blobURL) { try { URL.revokeObjectURL(blobURL); } catch (_) {} blobURL = null; }
+  }
+
+  function finish(sol) {
+    if (done) { return; }
+    done = true;
+    cleanup();
+    barEl.style.width = "100%";
+    barEl.style.backgroundColor = "var(--ok)";
+    statusEl.textContent = "Verified. Redirecting…";
+    form.elements.solution.value = String(sol);
+    form.submit();
+  }
+
+  function solveSingleThread() {
+    if (done) { return; }
+    cleanup();
+    activeThreads = 1;
+    var check = makeSyncSolver(nonce + ":", bits);
+    var counter = 0, batch = 4096;
+    function step() {
+      if (done || counter >= Number.MAX_SAFE_INTEGER) { return; }
+      for (var i = 0; i < batch && counter < Number.MAX_SAFE_INTEGER; i++) {
+        if (check(counter)) { finish(counter); return; }
+        counter++;
+      }
+      updateUI(batch);
+      setTimeout(step, 0);
+    }
+    step();
+  }
+
+  function startWorkers() {
+    if (typeof Worker !== "function" || typeof Blob !== "function" || typeof URL === "undefined" || typeof URL.createObjectURL !== "function") {
+      solveSingleThread();
+      return;
+    }
+    try {
+      var threads = Math.max(1, Math.min(Math.floor(Number(navigator.hardwareConcurrency) || 4), 8));
+      var useSubtle = !!(typeof crypto !== "undefined" && crypto.subtle && typeof crypto.subtle.digest === "function");
+      var batch = useSubtle ? 256 : 16384;
+      var src = "\"use strict\";\n" +
+        "var makeSyncSolver = " + makeSyncSolver.toString() + ";\n" +
+        "var subtleBatch = " + subtleBatch.toString() + ";\n" +
+        "self.onmessage = async function (ev) {\n" +
+        "  var d = ev.data;\n" +
+        "  if (d.useSubtle && self.crypto && self.crypto.subtle) {\n" +
+        "    for (var base = d.start; base < Number.MAX_SAFE_INTEGER; base += d.stride) {\n" +
+        "      var hit = await subtleBatch(d.prefix, d.bits, base, d.batch);\n" +
+        "      if (hit >= 0) { self.postMessage({t: 's', sol: hit}); return; }\n" +
+        "      self.postMessage({t: 'p', n: d.batch});\n" +
+        "    }\n" +
+        "    return;\n" +
+        "  }\n" +
+        "  var check = makeSyncSolver(d.prefix, d.bits);\n" +
+        "  for (var base = d.start; base < Number.MAX_SAFE_INTEGER; base += d.stride) {\n" +
+        "    for (var i = 0; i < d.batch; i++) {\n" +
+        "      if (check(base + i)) { self.postMessage({t: 's', sol: base + i}); return; }\n" +
+        "    }\n" +
+        "    self.postMessage({t: 'p', n: d.batch});\n" +
+        "  }\n" +
+        "};\n";
+      blobURL = URL.createObjectURL(new Blob([src], {type: "application/javascript"}));
+      activeThreads = threads;
+      var fellBack = false;
+      for (var w = 0; w < threads; w++) {
+        var wk = new Worker(blobURL);
+        wk.onmessage = function (ev) {
+          if (done) { return; }
+          if (ev.data.t === "s") { finish(ev.data.sol); }
+          else if (ev.data.t === "p") { updateUI(ev.data.n); }
+        };
+        wk.onerror = function (err) {
+          if (err && err.preventDefault) { err.preventDefault(); }
+          if (!done && !fellBack) { fellBack = true; solveSingleThread(); }
+        };
+        workers.push(wk);
+        wk.postMessage({prefix: nonce + ":", bits: bits, start: w * batch, stride: threads * batch, batch: batch, useSubtle: useSubtle});
+      }
+    } catch (_) {
+      solveSingleThread();
+    }
+  }
+
+  window.addEventListener("pagehide", cleanup);
+  startWorkers();
+})();
+</script>
+</body>
+</html>

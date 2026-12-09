@@ -1,0 +1,24 @@
+version: 1
+
+server:
+  listen: "127.0.0.1:8080"
+  admin_listen: "127.0.0.1:9090"
+  mode: "forward-auth"
+  enforcement: "enforce"
+  log_format: "json"
+  forward_auth:
+    auth_path: "/_aegis/auth"
+
+identity:
+  trusted_proxies: ["127.0.0.1/32", "::1/128"]
+  ipv4_prefix_bits: 24
+  ipv6_prefix_bits: 56
+
+policies:
+  profiles:
+    default:
+      enforcement: "enforce"
+      rules:
+        - id: "allow-health"
+          paths: ["/healthz"]
+          action: "allow"

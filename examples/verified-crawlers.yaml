@@ -1,0 +1,43 @@
+# Verified-crawler feed presets paired with starter anti-scraper policies.
+# Generate signing keys before starting:
+#   aegis keygen --out /etc/aegis/keys.json
+version: 1
+
+server:
+  mode: proxy
+  listen: "0.0.0.0:8080"
+  admin_listen: "127.0.0.1:9090"
+  enforcement: enforce
+  watch_reload: true
+  proxy:
+    routes:
+      - name: app
+        hosts: ["*"]
+        paths: ["/*"]
+        upstream: "http://127.0.0.1:3000"
+        profile: web
+
+feeds:
+  - preset: googlebot            # Official Googlebot JSON IP ranges (safelist, 12h refresh)
+  - preset: bingbot              # Official Bingbot JSON IP ranges (safelist, 12h refresh)
+  - preset: applebot             # Official Applebot JSON IP ranges (safelist, 12h refresh)
+  - preset: openai-searchbot     # Official OpenAI SearchBot ranges (safelist, 12h refresh)
+  - preset: openai-gptbot
+    kind: blocklist              # Override default safelist -> block AI training crawlers by verified IP
+
+policies:
+  profiles:
+    web:
+      presets:
+        - public-discovery
+        - common-probes
+        - ai-scrapers
+
+challenge:
+  token:
+    signing_keys_file: "/etc/aegis/keys.json"
+    bind_fields: ["ip_prefix", "ua"]
+
+store:
+  backend: bbolt
+  path: "/var/lib/aegis/state.db"

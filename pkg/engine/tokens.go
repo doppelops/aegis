@@ -1,0 +1,61 @@
+package engine
+
+import (
+	"net/http"
+	"time"
+)
+
+// VerifyStatus classifies the result of TokenCodec.Verify so callers handle binding shifts cleanly.
+type VerifyStatus string
+
+// Token verification outcomes per ADR-0006.
+const (
+	TokenValid           VerifyStatus = "valid"
+	TokenExpired         VerifyStatus = "expired"
+	TokenInvalidMAC      VerifyStatus = "invalid_mac"
+	TokenBindingMismatch VerifyStatus = "binding_mismatch"
+	TokenMalformed       VerifyStatus = "malformed"
+)
+
+// TokenClaims holds the authenticated metadata carried inside an aegis_pass token.
+type TokenClaims struct {
+	TokenID            string
+	IssuedAt           time.Time
+	ExpiresAt          time.Time
+	ClearedTier        string
+	BindingFingerprint uint64 // keyed hash prefix of the observed request's binding (for jti replay tracking)
+}
+
+// TokenCodec issues and verifies stateless HS256 pass tokens bound to client dimensions (ADR-0006).
+type TokenCodec interface {
+	Issue(claims TokenClaims, bindingKey string) (string, error)
+	Verify(token string, expectedBindingKey string) (TokenClaims, VerifyStatus, error)
+}
+
+// VerifyResult reports a challenge-solution submission outcome to the ingress adapter.
+type VerifyResult struct {
+	Status  int
+	Solved  bool
+	Reason  string
+	TokenID string // minted pass-token jti when Solved
+	At      time.Time
+}
+
+// Challenger delivers inline or redirect challenges, verifies solutions, and checks pass cookies for an
+// ingress adapter. Every response it writes carries Cache-Control: no-store, private.
+type Challenger interface {
+	// VerifyPath is the exact canonical path intercepted before routing for solution submissions.
+	VerifyPath() string
+	// ChallengePath is the exact canonical path serving redirected challenge pages (<path_prefix>/challenge).
+	ChallengePath() string
+	// CheckPass verifies the pass cookie (status "" if absent), clearing it on w on TokenBindingMismatch.
+	CheckPass(w http.ResponseWriter, r *http.Request, meta RequestMeta) (TokenClaims, VerifyStatus)
+	// Challenge writes an inline challenge or non-browser fallback (status 0 to proceed upstream); issued is true only for a solvable challenge.
+	Challenge(w http.ResponseWriter, r *http.Request, meta RequestMeta, dec Decision) (status int, issued bool)
+	// RedirectChallenge writes a 302 redirect to the signed challenge page, non-browser fallback, or 401 when redirect is disallowed (status 0 to allow).
+	RedirectChallenge(w http.ResponseWriter, r *http.Request, meta RequestMeta, dec Decision, nextURL string) (status int, issued bool)
+	// ServeChallengePage validates a signed redirect challenge token and renders its HTML page (or writes 4xx).
+	ServeChallengePage(w http.ResponseWriter, r *http.Request, meta RequestMeta) int
+	// Verify handles a solution submission and writes the complete response.
+	Verify(w http.ResponseWriter, r *http.Request, meta RequestMeta) VerifyResult
+}

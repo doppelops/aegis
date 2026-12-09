@@ -1,0 +1,138 @@
+package main
+
+import (
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+type keysetFile struct {
+	ActiveKID string        `json:"active_kid"`
+	Keys      []hs256KeyRec `json:"keys"`
+}
+
+type hs256KeyRec struct {
+	KID       string `json:"kid"`
+	Alg       string `json:"alg"`
+	Secret    string `json:"secret"`
+	CreatedAt string `json:"created_at"`
+}
+
+func runKeygen(args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("aegis keygen", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	var outPath string
+	var force, adminToken bool
+	fs.StringVar(&outPath, "out", "", "output file path written with 0600 permissions (recommended over stdout redirection)")
+	fs.BoolVar(&force, "force", false, "atomically replace an existing --out file (discards prior keys)")
+	fs.BoolVar(&adminToken, "admin-token", false, "generate a 256-bit aegis_adm_ bearer token instead of keys.json")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("keygen: unexpected positional arguments: %v", fs.Args())
+	}
+	var outFlagSet bool
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "out" {
+			outFlagSet = true
+		}
+	})
+	if outFlagSet && outPath == "" {
+		return errors.New("keygen: --out must not be empty")
+	}
+
+	payload, err := generateKeyMaterial(adminToken)
+	if err != nil {
+		return err
+	}
+	if outPath == "" {
+		_, err = stdout.Write(payload)
+		return err
+	}
+	return writeSecretFile(outPath, payload, force)
+}
+
+func generateKeyMaterial(adminToken bool) ([]byte, error) {
+	secret := make([]byte, 32)
+	if _, err := rand.Read(secret); err != nil {
+		return nil, fmt.Errorf("keygen: read entropy: %w", err)
+	}
+	if adminToken {
+		return []byte("aegis_adm_" + base64.RawURLEncoding.EncodeToString(secret) + "\n"), nil
+	}
+	kidBytes := make([]byte, 8)
+	if _, err := rand.Read(kidBytes); err != nil {
+		return nil, fmt.Errorf("keygen: read kid entropy: %w", err)
+	}
+	kid := "k-" + hex.EncodeToString(kidBytes)
+	doc := keysetFile{
+		ActiveKID: kid,
+		Keys: []hs256KeyRec{{
+			KID:       kid,
+			Alg:       "HS256",
+			Secret:    base64.RawURLEncoding.EncodeToString(secret),
+			CreatedAt: time.Now().UTC().Format(time.RFC3339),
+		}},
+	}
+	raw, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return nil, fmt.Errorf("keygen: marshal keys.json: %w", err)
+	}
+	return append(raw, '\n'), nil
+}
+
+func writeSecretFile(path string, data []byte, force bool) error {
+	if !force {
+		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // operator-supplied output path with strict 0600 permissions
+		if err != nil {
+			return fmt.Errorf("keygen: create %q (use --force to overwrite): %w", path, err)
+		}
+		_, writeErr := f.Write(data)
+		syncErr := f.Sync()
+		closeErr := f.Close()
+		if err := errors.Join(writeErr, syncErr, closeErr); err != nil {
+			_ = os.Remove(path)
+			return err
+		}
+		return nil
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".aegis-keygen-*")
+	if err != nil {
+		return fmt.Errorf("keygen: create temp file: %w", err)
+	}
+	tmpName := tmp.Name()
+	cleanup := func() { _ = os.Remove(tmpName) }
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		cleanup()
+		return fmt.Errorf("keygen: chmod temp file: %w", err)
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		cleanup()
+		return fmt.Errorf("keygen: write temp file: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		cleanup()
+		return fmt.Errorf("keygen: sync temp file: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		cleanup()
+		return fmt.Errorf("keygen: close temp file: %w", err)
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		cleanup()
+		return fmt.Errorf("keygen: replace %q: %w", path, err)
+	}
+	return nil
+}

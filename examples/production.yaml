@@ -1,0 +1,121 @@
+# Production-ready Aegis reference configuration.
+# Generate secrets before starting:
+#   aegis keygen --out /etc/aegis/keys.json
+#   aegis keygen --admin-token --out /etc/aegis/admin.tokens
+version: 1
+
+server:
+  listen: ":8080"
+  admin_listen: "127.0.0.1:9090"
+  mode: "proxy"
+  enforcement: "enforce"              # Use "shadow" first to observe before enforcing
+  watch_reload: true
+  watch_interval: "5s"
+  admin:
+    writable: true
+    token_file: "/etc/aegis/admin.tokens"
+  proxy:
+    routes:
+      - name: "app"
+        upstream: "http://127.0.0.1:3000"
+        profile: "default"
+
+identity:
+  # Replace with your reverse proxy / Cloudflare Tunnel loopback CIDRs.
+  trusted_proxies: ["127.0.0.1/32", "::1/128"]
+  client_ip_headers: ["CF-Connecting-IP", "X-Real-IP"]
+
+store:
+  backend: "bbolt"
+  path: "/var/lib/aegis/state.db"
+
+challenge:
+  token:
+    signing_keys_file: "/etc/aegis/keys.json"
+    ttl: "6h"
+    bind_fields: ["ip_prefix", "ua"]
+
+scoring:
+  pow_difficulty:
+    min: 16
+    max: 22
+  load_backpressure:
+    enabled: true
+    p95_latency_ms_trigger: 500
+    max_score_offset: 25
+    window: "30s"
+    min_samples: 20
+
+# Built-in verified search-crawler safelists (synced asynchronously with ETag caching).
+feeds:
+  - name: "googlebot"
+    preset: "googlebot"
+  - name: "bingbot"
+    preset: "bingbot"
+  - name: "applebot"
+    preset: "applebot"
+  - name: "openai-searchbot"
+    preset: "openai-searchbot"
+
+behavior:
+  enabled: true
+  max_entries: 250000
+  replay_threshold: 3
+  replay_window: "5m"
+  buckets:
+    - name: "request_burst"
+      scope: "ip"
+      window: "1m"
+      limit: 120
+      score_delta: 45
+      bypass_pass: true
+    - name: "not_found_storm"
+      scope: "prefix"
+      match_status: [404, 410]
+      window: "2m"
+      limit: 40
+      score_delta: 50
+    - name: "pow_abandon_flood"
+      scope: "ip+ja4"
+      event: "challenge.abandoned"
+      window: "5m"
+      limit: 10
+      score_delta: 30
+    - name: "token_replay_ban"
+      scope: "ip"
+      event: "token.replayed"
+      window: "1m"
+      limit: 0
+      score_delta: 95
+      ban_ttl: "1h"
+
+policies:
+  profiles:
+    default:
+      presets:
+        - "public-discovery"
+        - "link-previews"
+        - "common-probes"
+        - "ai-scrapers"
+      rules:
+        - id: "allow-acme"
+          paths: ["/.well-known/acme-challenge/*"]
+          action: "allow"
+
+# Optional: enable CrowdSec LAPI bidirectional sync (uncomment and supply secret files/envs).
+crowdsec:
+  enabled: false
+  lapi_url: "http://127.0.0.1:8080"
+  allow_insecure_http: true
+  # api_key_file: "/etc/aegis/crowdsec.key"
+  push_alerts: false
+  # machine_id: "aegis-edge-1"
+  # password_file: "/etc/aegis/crowdsec.pw"
+
+# Optional: enable Cloudflare edge Custom IP List / ASN WAF / Under Attack push (dry_run defaults to true).
+cloudflare:
+  enabled: false
+  dry_run: true
+  # api_token_file: "/etc/aegis/cloudflare.token"
+  # account_id: "your-account-id"
+  # list_id: "your-custom-ip-list-id"

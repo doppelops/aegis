@@ -1,0 +1,385 @@
+// Package engine provides Aegis's stdlib-only decision engine and core contracts.
+package engine
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/netip"
+	"slices"
+	"sync/atomic"
+	"time"
+)
+
+// Clock abstracts wall time so callers and tests remain deterministic without time.Sleep.
+type Clock interface {
+	Now() time.Time
+}
+
+// SystemClock implements Clock using the OS wall clock.
+type SystemClock struct{}
+
+// Now returns the current system time.
+func (SystemClock) Now() time.Time { return time.Now() }
+
+// Action represents the enforcement outcome returned by Engine.Evaluate.
+type Action string
+
+// Supported enforcement actions produced by Engine.Evaluate.
+const (
+	ActionAllow       Action = "allow"
+	ActionMetaRefresh Action = "metarefresh"
+	ActionPoW         Action = "pow"
+	ActionDeny        Action = "deny"
+)
+
+// Mode controls whether policy enforcement actively mitigates or logs shadow decisions.
+type Mode string
+
+const (
+	// ModeEnforce applies mitigation actions normally.
+	ModeEnforce Mode = "enforce"
+	// ModeShadow evaluates and records would-be actions while allowing traffic through.
+	ModeShadow Mode = "shadow"
+)
+
+// TLSInfo holds connection-scoped TLS attributes captured during direct TLS handshakes.
+type TLSInfo struct {
+	JA4        string
+	ServerName string
+}
+
+type tlsInfoCtxKey struct{}
+
+// WithTLSInfoSlot attaches a connection-scoped atomic TLSInfo slot to ctx (used by http.Server.ConnContext).
+func WithTLSInfoSlot(ctx context.Context, slot *atomic.Pointer[TLSInfo]) context.Context {
+	if slot == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, tlsInfoCtxKey{}, slot)
+}
+
+// TLSInfoFromContext returns the connection's captured TLSInfo, if direct TLS populated it.
+func TLSInfoFromContext(ctx context.Context) (TLSInfo, bool) {
+	slot, ok := ctx.Value(tlsInfoCtxKey{}).(*atomic.Pointer[TLSInfo])
+	if !ok || slot == nil {
+		return TLSInfo{}, false
+	}
+	info := slot.Load()
+	if info == nil {
+		return TLSInfo{}, false
+	}
+	return *info, true
+}
+
+// RequestMeta is a per-request attribute snapshot for evaluation; Path is canonicalized.
+// Headers aliases the inbound request headers (not cloned) to keep the hot path allocation-free.
+type RequestMeta struct {
+	Host              string
+	Method            string
+	Path              string
+	UserAgent         string
+	JA4               string
+	IsTLS             bool
+	TLSServerName     string
+	ClientIP          netip.Addr
+	Prefix            netip.Prefix
+	ASN               uint32
+	Country           string
+	Headers           http.Header
+	TrustedProxyChain []netip.Addr
+	Route, Profile    string // matched route name and its policy profile ("" selects "default")
+	PassTier          Action // challenge tier cleared by a valid, binding-matched pass token ("" if none)
+}
+
+// IdentityExtractor derives normalized, trust-boundary-aware client attributes from a request.
+// Implementations must strip configured shared-secret headers (e.g. trusted_secret_header) from
+// r.Header atomically after verification so secrets never reach policy evaluation or upstream origins.
+// A non-nil error means the request is malformed (e.g. path smuggling) and must be rejected.
+type IdentityExtractor interface {
+	Extract(r *http.Request) (RequestMeta, error)
+}
+
+// Audit reasons recorded when a pipeline stage fails open.
+const (
+	ReasonProviderError = "provider-error"
+	ReasonPolicyError   = "policy-error"
+)
+
+// EvalSnapshot carries per-request metadata, read-only accumulated tags, and score through the pipeline.
+type EvalSnapshot struct {
+	Meta        RequestMeta
+	Tags        []string // read-only; providers must not mutate or sort in place
+	Score       int
+	Enforcement Mode // active global enforcement mode (ModeEnforce or ModeShadow)
+}
+
+// SignalResult is a single SignalProvider's contribution to request evaluation.
+type SignalResult struct {
+	Tags         []string // read-only; may point to static slices shared across requests
+	ScoreDelta   int
+	ShortCircuit Action // only ActionAllow and ActionDeny short-circuit the pipeline
+	BypassPass   bool   // when true, a valid pass cookie does not clear challenge tiers (e.g. severe behavioral burst)
+	Reason       string
+}
+
+// SignalProvider inspects a request snapshot and emits tags, score deltas, or short-circuit actions.
+type SignalProvider interface {
+	Name() string
+	Evaluate(ctx context.Context, snap *EvalSnapshot) (SignalResult, error)
+}
+
+// PolicyOutcome is a PolicyEvaluator's verdict; Audit entries are appended to the Decision verbatim.
+type PolicyOutcome struct {
+	Action        Action // Allow, Deny, MetaRefresh, or PoW (terminal within policy)
+	Difficulty    int    // optional PoW leading-zero bits override when Action is ActionPoW
+	SkipChallenge bool   // collapses MetaRefresh/PoW to Allow; never overrides Deny
+	ScoreDelta    int
+	Mode          Mode // overrides global enforcement when non-empty
+	Reason        string
+	Audit         []AuditEntry
+}
+
+// PolicyEvaluator applies route-profile rules after SignalProviders; it must not mutate snap.
+type PolicyEvaluator interface {
+	Name() string
+	Evaluate(ctx context.Context, snap *EvalSnapshot) (PolicyOutcome, error)
+}
+
+// AuditEntry records one provider or policy rule contribution in a Decision's audit trail.
+type AuditEntry struct {
+	Provider string   `json:"provider"`
+	RuleID   string   `json:"rule_id,omitempty"`
+	Reason   string   `json:"reason,omitempty"`
+	Err      string   `json:"error,omitempty"` // set for ReasonProviderError / ReasonPolicyError
+	Tags     []string `json:"tags,omitempty"`  // read-only; may alias static provider slices — do not mutate or sort in place
+	Delta    int      `json:"delta"`
+	Action   Action   `json:"action,omitempty"`
+}
+
+// Decision captures the action, mode, score, audit trail, and timestamp from Engine.Evaluate.
+type Decision struct {
+	Action      Action       `json:"action"`
+	Mode        Mode         `json:"mode"`
+	Score       int          `json:"score"`
+	Reason      string       `json:"reason"`
+	Audit       []AuditEntry `json:"audit"`
+	EvaluatedAt time.Time    `json:"evaluated_at"`
+	Difficulty  int          `json:"difficulty"` // PoW leading-zero bits; set only for ActionPoW
+}
+
+// ScoringPolicy sets action score thresholds and PoW difficulty bounds.
+type ScoringPolicy struct {
+	MetaRefresh, PoW, Deny, PowMin, PowMax int
+}
+
+// Validate checks that thresholds and PoW difficulty bounds are ordered and within valid ranges.
+func (sp ScoringPolicy) Validate() error {
+	if sp.MetaRefresh < 1 || sp.MetaRefresh > sp.PoW || sp.PoW > sp.Deny {
+		return fmt.Errorf("scoring.thresholds must satisfy 1 <= metarefresh <= pow <= deny (got %d, %d, %d)", sp.MetaRefresh, sp.PoW, sp.Deny)
+	}
+	if sp.PowMin < 1 || sp.PowMin > sp.PowMax || sp.PowMax > 32 {
+		return fmt.Errorf("scoring.pow_difficulty must satisfy 1 <= min <= max <= 32 (got %d, %d)", sp.PowMin, sp.PowMax)
+	}
+	return nil
+}
+
+// DefaultScoringPolicy returns Aegis v0.1 default scoring thresholds and PoW difficulty bounds.
+func DefaultScoringPolicy() ScoringPolicy {
+	return ScoringPolicy{MetaRefresh: 20, PoW: 40, Deny: 90, PowMin: 14, PowMax: 22}
+}
+
+// Route defines a reverse-proxy routing rule.
+type Route struct {
+	Name     string
+	Hosts    []string
+	Paths    []string
+	Upstream string
+	Profile  string
+}
+
+// RuntimeSnapshot carries reloadable routing, scoring, enforcement, and forward-auth state.
+type RuntimeSnapshot struct {
+	Enforcement          Mode
+	Routes               []Route
+	Scoring              ScoringPolicy
+	AuthPath             string
+	ChallengeBaseURL     string
+	AllowedRedirectHosts []string
+}
+
+// IngressAdapter binds the decision engine to an HTTP deployment topology.
+type IngressAdapter interface {
+	http.Handler
+	Reload(snap RuntimeSnapshot) error
+}
+
+// Engine evaluates incoming requests and produces deterministic Decisions.
+type Engine struct {
+	clock     Clock
+	policy    PolicyEvaluator
+	providers []SignalProvider
+	snap      atomic.Pointer[RuntimeSnapshot]
+}
+
+// New constructs an Engine using clock (defaulting to SystemClock), an optional (nil) PolicyEvaluator,
+// and ordered SignalProviders.
+func New(clock Clock, policy PolicyEvaluator, providers ...SignalProvider) *Engine {
+	if clock == nil {
+		clock = SystemClock{}
+	}
+	e := &Engine{clock: clock, policy: policy, providers: slices.DeleteFunc(slices.Clone(providers), func(p SignalProvider) bool { return p == nil })}
+	e.snap.Store(&RuntimeSnapshot{Enforcement: ModeEnforce, Scoring: DefaultScoringPolicy()})
+	return e
+}
+
+// PrepareReload validates snap without mutating active state and returns an infallible commit function.
+func (e *Engine) PrepareReload(snap RuntimeSnapshot) (func(), error) {
+	if snap.Enforcement == "" {
+		snap.Enforcement = ModeEnforce
+	}
+	if snap.Enforcement != ModeEnforce && snap.Enforcement != ModeShadow {
+		return nil, fmt.Errorf("engine: invalid enforcement mode %q", snap.Enforcement)
+	}
+	if snap.Scoring == (ScoringPolicy{}) {
+		snap.Scoring = DefaultScoringPolicy()
+	}
+	if err := snap.Scoring.Validate(); err != nil {
+		return nil, fmt.Errorf("engine: %w", err)
+	}
+	return func() { e.snap.Store(&snap) }, nil
+}
+
+// Reload validates and atomically swaps the Engine's runtime snapshot.
+func (e *Engine) Reload(snap RuntimeSnapshot) error {
+	commit, err := e.PrepareReload(snap)
+	if err != nil {
+		return err
+	}
+	commit()
+	return nil
+}
+
+// Enforcement returns the active enforcement mode (ModeEnforce or ModeShadow).
+func (e *Engine) Enforcement() Mode { return e.snap.Load().Enforcement }
+
+// Evaluate runs SignalProviders, then the PolicyEvaluator, and maps the final score to a Decision.
+func (e *Engine) Evaluate(ctx context.Context, meta RequestMeta) Decision {
+	cfg := e.snap.Load()
+	snap := EvalSnapshot{Meta: meta, Enforcement: cfg.Enforcement}
+	dec := Decision{Mode: cfg.Enforcement}
+	bypassPass := e.runProviders(ctx, &snap, &dec)
+	var skipChallenge bool
+	if dec.Action == "" && e.policy != nil {
+		skipChallenge = e.runPolicy(ctx, &snap, &dec)
+	}
+	dec.Score, dec.EvaluatedAt = snap.Score, e.clock.Now()
+	switch {
+	case dec.Action == "":
+		dec.Action, dec.Reason = mapScore(snap.Score, cfg.Scoring)
+	case (dec.Action == ActionMetaRefresh || dec.Action == ActionPoW) && snap.Score >= cfg.Scoring.Deny:
+		// A policy challenge rule must never downgrade a deny-tier score.
+		dec.Action, dec.Reason, dec.Difficulty = ActionDeny, "score-deny", 0
+	case dec.Action == ActionMetaRefresh && snap.Score >= cfg.Scoring.PoW:
+		// A metarefresh rule must never downgrade a PoW-tier score or let a metarefresh pass bypass PoW.
+		dec.Action, dec.Reason, dec.Difficulty = ActionPoW, "score-pow", 0
+	}
+	if dec.Action == ActionMetaRefresh || dec.Action == ActionPoW {
+		passTier := meta.PassTier
+		if bypassPass {
+			passTier = ""
+		}
+		gateChallenge(&dec, passTier, skipChallenge, cfg.Scoring)
+	}
+	return dec
+}
+
+// gateChallenge collapses challenge tiers already cleared (skip_challenge or a pass token of at least
+// that tier) and otherwise sets/clamps PoW difficulty (preserving score-based escalation); deny is never affected.
+func gateChallenge(dec *Decision, passTier Action, skip bool, sp ScoringPolicy) {
+	switch {
+	case dec.Action != ActionMetaRefresh && dec.Action != ActionPoW:
+	case skip:
+		dec.Action, dec.Reason, dec.Difficulty = ActionAllow, "skip-challenge", 0
+	case passTier == ActionPoW || passTier == dec.Action:
+		dec.Action, dec.Reason, dec.Difficulty = ActionAllow, "pass-token", 0
+	case dec.Action == ActionPoW:
+		d := dec.Difficulty
+		if sp.Deny > sp.PoW && dec.Score > sp.PoW {
+			d = max(d, sp.PowMin+(dec.Score-sp.PoW)*(sp.PowMax-sp.PowMin)/(sp.Deny-sp.PoW))
+		}
+		dec.Difficulty = min(max(d, sp.PowMin), sp.PowMax)
+	}
+}
+
+func (e *Engine) runProviders(ctx context.Context, snap *EvalSnapshot, dec *Decision) bool {
+	var bypassPass bool
+	for _, p := range e.providers {
+		res, err := p.Evaluate(ctx, snap)
+		if err != nil {
+			dec.Audit = append(dec.Audit, AuditEntry{Provider: p.Name(), Reason: ReasonProviderError, Err: err.Error()})
+			continue
+		}
+		appendReadOnlyTags(&snap.Tags, res.Tags)
+		snap.Score += res.ScoreDelta
+		bypassPass = bypassPass || res.BypassPass
+		var sc Action
+		if res.ShortCircuit == ActionAllow || res.ShortCircuit == ActionDeny {
+			sc = res.ShortCircuit
+		}
+		if len(res.Tags) > 0 || res.ScoreDelta != 0 || sc != "" {
+			dec.Audit = append(dec.Audit, AuditEntry{Provider: p.Name(), Tags: res.Tags, Delta: res.ScoreDelta, Action: sc, Reason: res.Reason})
+		}
+		if sc != "" {
+			dec.Action, dec.Reason = sc, res.Reason
+			return bypassPass
+		}
+	}
+	return bypassPass
+}
+
+// runPolicy fails open on evaluator errors and reports whether challenges are skipped.
+func (e *Engine) runPolicy(ctx context.Context, snap *EvalSnapshot, dec *Decision) bool {
+	out, err := e.policy.Evaluate(ctx, snap)
+	if err != nil {
+		dec.Audit = append(dec.Audit, AuditEntry{Provider: e.policy.Name(), Reason: ReasonPolicyError, Err: err.Error()})
+		return false
+	}
+	dec.Audit = append(dec.Audit, out.Audit...)
+	snap.Score += out.ScoreDelta
+	if out.Mode != "" {
+		dec.Mode = out.Mode
+	}
+	switch out.Action {
+	case ActionAllow, ActionDeny, ActionMetaRefresh, ActionPoW:
+		dec.Action, dec.Reason = out.Action, out.Reason
+		if out.Action == ActionPoW {
+			dec.Difficulty = out.Difficulty
+		}
+	}
+	return out.SkipChallenge
+}
+
+func appendReadOnlyTags(dst *[]string, src []string) {
+	if len(src) == 0 {
+		return
+	}
+	if len(*dst) == 0 {
+		*dst = src[:len(src):len(src)] // force alloc on later append
+		return
+	}
+	*dst = append(*dst, src...)
+}
+
+func mapScore(score int, sp ScoringPolicy) (Action, string) {
+	switch {
+	case score >= sp.Deny:
+		return ActionDeny, "score-deny"
+	case score >= sp.PoW:
+		return ActionPoW, "score-pow"
+	case score >= sp.MetaRefresh:
+		return ActionMetaRefresh, "score-metarefresh"
+	default:
+		return ActionAllow, "default-allow"
+	}
+}

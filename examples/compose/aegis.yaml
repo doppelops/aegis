@@ -1,0 +1,33 @@
+version: 1
+
+server:
+  mode: proxy
+  listen: "0.0.0.0:8080"
+  admin_listen: "127.0.0.1:9090"
+  enforcement: enforce
+  watch_reload: true
+  watch_interval: 2s
+  proxy:
+    routes:
+      - name: demo
+        hosts: ["*"]
+        paths: ["/*"]
+        upstream: "http://origin:8081"
+
+scoring:
+  load_backpressure:
+    enabled: true
+    p95_latency_ms_trigger: 200
+    # Kept below default metarefresh threshold (20) so compose boots without pre-generating keys.json.
+    # Run `aegis keygen --out keys.json` and set challenge.token.signing_keys_file to trigger challenges.
+    max_score_offset: 15
+    window: 30s
+    min_samples: 10
+
+challenge:
+  token:
+    bind_fields: ["ip_prefix", "ua"]
+
+store:
+  backend: bbolt
+  path: "/var/lib/aegis/state.db"

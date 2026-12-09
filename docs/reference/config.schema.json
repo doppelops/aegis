@@ -1,0 +1,924 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "behavior": {
+      "additionalProperties": false,
+      "description": "Sharded, memory-bounded behavioral leaky buckets (v0.2).",
+      "properties": {
+        "buckets": {
+          "description": "Leaky buckets emitting behavior:\u003cname\u003e tags and score deltas when exceeded.",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "ban_ttl": {
+                "description": "Optional automated ban TTL persisted asynchronously to StateStore (scope ip on token.replayed or challenge.failed only; ADR-0002).",
+                "type": "string"
+              },
+              "bypass_pass": {
+                "description": "When true, a tripped bucket overrides valid aegis_pass cookies (closes solve-once, scrape-fast).",
+                "type": "boolean"
+              },
+              "event": {
+                "description": "Optional event counted: challenge.failed, challenge.abandoned, or token.replayed.",
+                "type": "string"
+              },
+              "limit": {
+                "description": "Events per window tolerated before the bucket trips (0 allowed for token.replayed to trip on first replay).",
+                "type": "integer"
+              },
+              "match_status": {
+                "description": "Optional origin HTTP statuses counted (exclusive with event; proxy mode only).",
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "name": {
+                "description": "Unique tag-safe bucket name (tag behavior:\u003cname\u003e).",
+                "type": "string"
+              },
+              "scope": {
+                "description": "Aggregation key: ip, prefix, asn, ja4, or ip+ja4.",
+                "type": "string"
+              },
+              "score_delta": {
+                "description": "Score added while the bucket is tripped.",
+                "type": "integer"
+              },
+              "window": {
+                "description": "Leak window: limit events drain per window.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "enabled": {
+          "description": "Enable behavioral bucket scoring.",
+          "type": "boolean"
+        },
+        "max_entries": {
+          "description": "Hard cap on tracked (bucket, scope key) entries across all shards.",
+          "type": "integer"
+        },
+        "replay_threshold": {
+          "description": "Distinct bindings presenting the same pass-token jti within replay_window before emitting token.replayed [2,16].",
+          "type": "integer"
+        },
+        "replay_window": {
+          "description": "Sliding window for tracking distinct bindings per pass-token jti.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "challenge": {
+      "additionalProperties": false,
+      "description": "Challenge delivery, non-browser fallback, and pass-token settings.",
+      "properties": {
+        "challenge_ttl": {
+          "description": "Validity window for issued challenge nonces.",
+          "type": "string"
+        },
+        "default_kind": {
+          "description": "Default challenge type: pow-sha256 or metarefresh.",
+          "type": "string"
+        },
+        "delivery": {
+          "description": "Challenge delivery mode: inline or redirect.",
+          "type": "string"
+        },
+        "non_browser_action": {
+          "description": "Action for non-browser clients: allow, json_429, or json_403.",
+          "type": "string"
+        },
+        "path_prefix": {
+          "description": "Internal challenge verification path prefix.",
+          "type": "string"
+        },
+        "templates_dir": {
+          "description": "Optional directory for custom HTML challenge templates.",
+          "type": "string"
+        },
+        "token": {
+          "additionalProperties": false,
+          "description": "Stateless HS256 pass-token cookie configuration.",
+          "properties": {
+            "bind_fields": {
+              "description": "Client dimensions hashed into token binding (ja4, asn, ua, ip_prefix).",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "cookie_name": {
+              "description": "Pass-token cookie name.",
+              "type": "string"
+            },
+            "require_strong_binding": {
+              "description": "Fail startup if effective binding degrades to UA-only.",
+              "type": "boolean"
+            },
+            "signing_keys_file": {
+              "description": "Path to 0600 keys.json holding 256-bit HS256 keys.",
+              "type": "string"
+            },
+            "ttl": {
+              "description": "Pass-token cookie lifetime.",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
+    "cloudflare": {
+      "additionalProperties": false,
+      "description": "Optional Cloudflare edge exporter pushing high-confidence bans to a Custom IP List (ADR-0009).",
+      "properties": {
+        "account_id": {
+          "description": "Cloudflare Account ID owning the target Custom IP List.",
+          "type": "string"
+        },
+        "allow_insecure_http": {
+          "description": "Allow plaintext http:// api_base_url for local test harnesses.",
+          "type": "boolean"
+        },
+        "api_base_url": {
+          "description": "Cloudflare API v4 base URL (defaults to https://api.cloudflare.com/client/v4).",
+          "type": "string"
+        },
+        "api_token_env": {
+          "description": "Environment variable holding a minimally scoped Cloudflare API Bearer token (mutually exclusive with api_token_file).",
+          "type": "string"
+        },
+        "api_token_file": {
+          "description": "Path to file holding a minimally scoped Cloudflare API Bearer token (mutually exclusive with api_token_env).",
+          "type": "string"
+        },
+        "asn_rule": {
+          "additionalProperties": false,
+          "description": "Optional single Aegis-owned Cloudflare Custom WAF rule updated from manual ASN bans.",
+          "properties": {
+            "action": {
+              "description": "Cloudflare rule action: managed_challenge (default), js_challenge, or block.",
+              "type": "string"
+            },
+            "enabled": {
+              "description": "Enable syncing manual ASN bans to a single designated Cloudflare Custom WAF rule (default false).",
+              "type": "boolean"
+            },
+            "max_asns": {
+              "description": "Maximum manual banned ASNs included in the rule expression [1,200] (default 50).",
+              "type": "integer"
+            },
+            "rule_id": {
+              "description": "Pre-created Aegis-owned rule ID inside ruleset_id.",
+              "type": "string"
+            },
+            "ruleset_id": {
+              "description": "Cloudflare Custom WAF ruleset ID.",
+              "type": "string"
+            },
+            "zone_id": {
+              "description": "Cloudflare Zone ID owning the Custom WAF ruleset.",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "dry_run": {
+          "description": "Log and meter Cloudflare writes without mutating the Cloudflare API (default true).",
+          "type": "boolean"
+        },
+        "enabled": {
+          "description": "Enable the Cloudflare edge exporter (default false).",
+          "type": "boolean"
+        },
+        "item_ttl": {
+          "description": "Local TTL for automated token.replayed IP/prefix entries [1m,24h] (default 1h).",
+          "type": "string"
+        },
+        "list_id": {
+          "description": "Pre-created Cloudflare Custom IP List ID managed by Aegis.",
+          "type": "string"
+        },
+        "max_items": {
+          "description": "Plan-aware cap on synced Custom IP List items [1,10000] (default 1000).",
+          "type": "integer"
+        },
+        "reconcile_interval": {
+          "description": "Background reconciliation interval [5s,10m] (default 30s).",
+          "type": "string"
+        },
+        "under_attack": {
+          "additionalProperties": false,
+          "description": "Optional hysteresis-gated Cloudflare Under Attack security-level trigger.",
+          "properties": {
+            "baseline_security_level": {
+              "description": "Security level restored after an attack subsides: off, essentially_off, low, medium, or high (default high).",
+              "type": "string"
+            },
+            "disable_threshold": {
+              "description": "Event count at or below which baseline_security_level is restored after min_hold (\u003c enable_threshold; default 40).",
+              "type": "integer"
+            },
+            "enable_threshold": {
+              "description": "High-confidence abuse events within window to enable under_attack [1,100000] (default 200).",
+              "type": "integer"
+            },
+            "enabled": {
+              "description": "Enable hysteresis-gated Under Attack security-level toggling (default false).",
+              "type": "boolean"
+            },
+            "min_hold": {
+              "description": "Minimum time to remain in under_attack before restoring baseline [1m,24h] (default 15m).",
+              "type": "string"
+            },
+            "window": {
+              "description": "Sliding observation window for Under Attack hysteresis [10s,30m] (default 1m).",
+              "type": "string"
+            },
+            "zone_id": {
+              "description": "Cloudflare Zone ID whose security_level setting is managed.",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "writer_enabled": {
+          "description": "Single-writer HA ownership flag: allow this node to write Cloudflare resources (default true; set false on standby replicas).",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "crowdsec": {
+      "additionalProperties": false,
+      "description": "CrowdSec LAPI integration (inbound decision stream and optional outbound alert reporting).",
+      "properties": {
+        "alert_decision_ttl": {
+          "description": "Ban decision duration attached to pushed CrowdSec alerts [1m,24h] (default 1h).",
+          "type": "string"
+        },
+        "alert_threshold": {
+          "description": "Minimum challenge.failed events per IP within alert_window before pushing an alert [1,1000] (default 5).",
+          "type": "integer"
+        },
+        "alert_window": {
+          "description": "Window for counting challenge.failed events and deduplicating outbound alerts [10s,1h] (default 5m).",
+          "type": "string"
+        },
+        "allow_insecure_http": {
+          "description": "Allow plaintext http:// LAPI URLs for loopback/LAN deployments.",
+          "type": "boolean"
+        },
+        "api_key_env": {
+          "description": "Environment variable holding the CrowdSec bouncer X-Api-Key (mutually exclusive with api_key_file).",
+          "type": "string"
+        },
+        "api_key_file": {
+          "description": "Path to file holding the CrowdSec bouncer X-Api-Key (mutually exclusive with api_key_env).",
+          "type": "string"
+        },
+        "enabled": {
+          "description": "Enable CrowdSec LAPI decision-stream polling (default false).",
+          "type": "boolean"
+        },
+        "lapi_url": {
+          "description": "Base URL of the CrowdSec Local API (https:// required unless allow_insecure_http is true).",
+          "type": "string"
+        },
+        "machine_id": {
+          "description": "CrowdSec watcher machine_id for POST /v1/watchers/login (required when push_alerts is true).",
+          "type": "string"
+        },
+        "password_env": {
+          "description": "Environment variable holding the CrowdSec watcher password (mutually exclusive with password_file).",
+          "type": "string"
+        },
+        "password_file": {
+          "description": "Path to file holding the CrowdSec watcher password (mutually exclusive with password_env).",
+          "type": "string"
+        },
+        "poll_interval": {
+          "description": "Decision stream poll interval [5s,5m] (default 10s).",
+          "type": "string"
+        },
+        "push_alerts": {
+          "description": "Push high-confidence challenge-abuse alerts to CrowdSec LAPI POST /v1/alerts (default false).",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "feeds": {
+      "description": "Inline, file, or remote HTTP CIDR/JSON reputation lists.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "allow_insecure_http": {
+            "description": "Allow plaintext http:// URLs for local/LAN remote feeds.",
+            "type": "boolean"
+          },
+          "cidrs": {
+            "description": "Inline CIDR entries.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "format": {
+            "description": "Payload format for file/http feeds: cidr (default) or json.",
+            "type": "string"
+          },
+          "kind": {
+            "description": "Feed kind: safelist (short-circuits ahead of policies/behavior), blocklist, challengelist, or datacenter.",
+            "type": "string"
+          },
+          "name": {
+            "description": "Feed name (defaults to preset name when preset is set).",
+            "type": "string"
+          },
+          "path": {
+            "description": "File path for file-backed feeds.",
+            "type": "string"
+          },
+          "preset": {
+            "description": "Built-in verified-crawler feed preset (googlebot, bingbot, applebot, openai-searchbot default to kind: safelist \u0026 12h refresh; openai-gptbot and openai-chatgpt-user require explicit kind).",
+            "type": "string"
+          },
+          "refresh_interval": {
+            "description": "Poll interval for remote http feeds (default 1h, or 12h for presets; range [1m,24h]).",
+            "type": "string"
+          },
+          "type": {
+            "description": "Feed source type: inline, file, or http.",
+            "type": "string"
+          },
+          "url": {
+            "description": "HTTPS URL for remote http feeds (http:// requires allow_insecure_http).",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "identity": {
+      "additionalProperties": false,
+      "description": "Trusted proxy boundaries, client IP headers, and subnet aggregation.",
+      "properties": {
+        "asn_header": {
+          "description": "Optional trusted ASN header name.",
+          "type": "string"
+        },
+        "client_ip_headers": {
+          "description": "Ordered single-IP headers checked before X-Forwarded-For.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "country_header": {
+          "description": "Optional trusted ISO country header name.",
+          "type": "string"
+        },
+        "geoip_asn_mmdb": {
+          "description": "Optional ASN MaxMind MMDB file path.",
+          "type": "string"
+        },
+        "geoip_country_mmdb": {
+          "description": "Optional Country MaxMind MMDB file path.",
+          "type": "string"
+        },
+        "ipv4_prefix_bits": {
+          "description": "IPv4 subnet aggregation bits (default 24).",
+          "type": "integer"
+        },
+        "ipv6_prefix_bits": {
+          "description": "IPv6 subnet aggregation bits (default 56, max 64).",
+          "type": "integer"
+        },
+        "ja4_header": {
+          "description": "Optional trusted JA4 header name (empty by default).",
+          "type": "string"
+        },
+        "proxy_protocol": {
+          "description": "Enable PROXY protocol v2 parsing from trusted proxies.",
+          "type": "boolean"
+        },
+        "trusted_proxies": {
+          "description": "Static CIDRs allowed to supply forwarding/metadata headers.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "trusted_secret_env": {
+          "description": "Env var name holding expected trusted_secret_header value.",
+          "type": "string"
+        },
+        "trusted_secret_file": {
+          "description": "0600 file path holding expected trusted_secret_header value.",
+          "type": "string"
+        },
+        "trusted_secret_header": {
+          "description": "Optional shared-secret header verified constant-time and stripped upstream.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "policies": {
+      "additionalProperties": false,
+      "description": "Named route policy profiles and structured/CEL rules.",
+      "properties": {
+        "anubis_imports": {
+          "description": "Optional paths to Anubis botPolicies.yaml files imported into the default policy profile.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "profiles": {
+          "additionalProperties": {
+            "additionalProperties": false,
+            "properties": {
+              "enforcement": {
+                "description": "Profile enforcement override: enforce or shadow.",
+                "type": "string"
+              },
+              "presets": {
+                "description": "Optional built-in starter policy presets expanded after explicit rules (public-discovery, link-previews, common-probes, ai-scrapers).",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "rules": {
+                "description": "Ordered structured/CEL policy rules.",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "action": {
+                      "description": "Rule action: allow, deny, or skip_challenge.",
+                      "type": "string"
+                    },
+                    "asn": {
+                      "description": "Autonomous System Numbers (OR-ed).",
+                      "items": {
+                        "type": "integer"
+                      },
+                      "type": "array"
+                    },
+                    "cel": {
+                      "description": "Optional canonical CEL boolean expression.",
+                      "type": "string"
+                    },
+                    "id": {
+                      "description": "Unique rule identifier within a profile.",
+                      "type": "string"
+                    },
+                    "methods": {
+                      "description": "HTTP methods (OR-ed).",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "mode": {
+                      "description": "Optional mode override for allow/deny rules only: enforce or shadow.",
+                      "type": "string"
+                    },
+                    "paths": {
+                      "description": "Path match globs (OR-ed).",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "tags": {
+                      "description": "Required or negated (!tag) tags (AND-ed).",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "weight": {
+                      "description": "Score delta accumulated when matched.",
+                      "type": "integer"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "type": "object"
+          },
+          "description": "Named policy profiles referenced by routes.",
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
+    "scoring": {
+      "additionalProperties": false,
+      "description": "Risk action thresholds and PoW difficulty bounds.",
+      "properties": {
+        "load_backpressure": {
+          "additionalProperties": false,
+          "description": "Adaptive origin-latency backpressure raising score and PoW difficulty under load.",
+          "properties": {
+            "enabled": {
+              "description": "Enable adaptive origin latency backpressure (proxy or both mode only).",
+              "type": "boolean"
+            },
+            "max_score_offset": {
+              "description": "Maximum score delta added when origin p95 reaches 2x trigger [1,100].",
+              "type": "integer"
+            },
+            "min_samples": {
+              "description": "Minimum in-window samples required before adding load offset [1,512].",
+              "type": "integer"
+            },
+            "p95_latency_ms_trigger": {
+              "description": "Origin p95 TTFB latency in milliseconds above which score offset ramps linearly.",
+              "type": "integer"
+            },
+            "window": {
+              "description": "Sliding observation window for origin TTFB samples [1s,10m].",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "pow_difficulty": {
+          "additionalProperties": false,
+          "description": "Leading-zero-bit bounds for SHA-256 PoW.",
+          "properties": {
+            "max": {
+              "description": "Maximum PoW leading-zero bits.",
+              "type": "integer"
+            },
+            "min": {
+              "description": "Minimum PoW leading-zero bits.",
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        },
+        "thresholds": {
+          "additionalProperties": false,
+          "description": "Action score thresholds (metarefresh \u003c= pow \u003c= deny).",
+          "properties": {
+            "deny": {
+              "description": "Score threshold triggering 403 deny.",
+              "type": "integer"
+            },
+            "metarefresh": {
+              "description": "Score threshold triggering metarefresh challenge.",
+              "type": "integer"
+            },
+            "pow": {
+              "description": "Score threshold triggering SHA-256 PoW challenge.",
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
+    "server": {
+      "additionalProperties": false,
+      "description": "HTTP listeners, timeouts, TLS, proxy routes, and admin settings.",
+      "properties": {
+        "admin": {
+          "additionalProperties": false,
+          "description": "Control API transport, token, mTLS, and event ring buffer settings.",
+          "properties": {
+            "cors_allowed_origins": {
+              "description": "Explicitly allowed CORS origins (empty denies CORS).",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "max_recent_events": {
+              "description": "Bounded ring buffer capacity for /api/v1/events.",
+              "type": "integer"
+            },
+            "mtls_client_ca_file": {
+              "description": "Optional PEM client CA bundle enabling TLS 1.3 mTLS on admin_listen (allows non-loopback bind).",
+              "type": "string"
+            },
+            "tls_cert_file": {
+              "description": "Path to PEM server certificate chain for admin_listen mTLS.",
+              "type": "string"
+            },
+            "tls_key_file": {
+              "description": "Path to PEM private key for admin_listen mTLS (recommended 0600; redacted in /api/v1/config).",
+              "type": "string"
+            },
+            "token_env": {
+              "description": "Environment variable name holding admin bearer token.",
+              "type": "string"
+            },
+            "token_file": {
+              "description": "Path to 0600 file holding admin bearer token(s).",
+              "type": "string"
+            },
+            "unix_socket": {
+              "description": "Optional 0660 Unix domain socket path for admin endpoints.",
+              "type": "string"
+            },
+            "writable": {
+              "description": "Enable POST/DELETE /api/v1/decisions (requires bearer token over TCP).",
+              "type": "boolean"
+            }
+          },
+          "type": "object"
+        },
+        "admin_listen": {
+          "description": "Internal admin listen address; non-loopback requires server.admin mTLS.",
+          "type": "string"
+        },
+        "drain_delay": {
+          "description": "Pause after /readyz flips to 503 before draining.",
+          "type": "string"
+        },
+        "enforcement": {
+          "description": "Global enforcement mode: enforce or shadow.",
+          "type": "string"
+        },
+        "forward_auth": {
+          "additionalProperties": false,
+          "description": "Forward-auth endpoint path and redirect challenge settings.",
+          "properties": {
+            "allowed_redirect_hosts": {
+              "description": "Explicit host allowlist permitted as post-challenge redirect targets (prevents open redirects).",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "auth_path": {
+              "description": "Forward-auth verification path.",
+              "type": "string"
+            },
+            "challenge_base_url": {
+              "description": "Public base URL (https:// or loopback http://) for forward-auth challenge redirects.",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "listen": {
+          "description": "Public proxy listen address (default :8080).",
+          "type": "string"
+        },
+        "log_format": {
+          "description": "Structured stdout log format: json or text.",
+          "type": "string"
+        },
+        "mode": {
+          "description": "Ingress mode: proxy, forward-auth, or both.",
+          "type": "string"
+        },
+        "proxy": {
+          "additionalProperties": false,
+          "description": "Reverse-proxy transport timeouts and route table.",
+          "properties": {
+            "dial_timeout": {
+              "description": "TCP dial timeout to upstream origins.",
+              "type": "string"
+            },
+            "response_header_timeout": {
+              "description": "Max wait for upstream response headers.",
+              "type": "string"
+            },
+            "routes": {
+              "description": "Ordered host/path reverse-proxy routes.",
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "hosts": {
+                    "description": "Host match patterns (or *).",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "name": {
+                    "description": "Unique route identifier.",
+                    "type": "string"
+                  },
+                  "paths": {
+                    "description": "Path match patterns (exact or /prefix/*).",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "profile": {
+                    "description": "Named policy profile attached to this route.",
+                    "type": "string"
+                  },
+                  "upstream": {
+                    "description": "Upstream http(s) origin URL (no userinfo).",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "type": "array"
+            }
+          },
+          "type": "object"
+        },
+        "shutdown_timeout": {
+          "description": "Graceful HTTP shutdown deadline.",
+          "type": "string"
+        },
+        "tls": {
+          "additionalProperties": false,
+          "description": "Direct static-certificate TLS termination settings.",
+          "properties": {
+            "cert_file": {
+              "description": "Path to PEM certificate chain.",
+              "type": "string"
+            },
+            "enabled": {
+              "description": "Enable direct TLS termination and native stdlib JA4 fingerprinting.",
+              "type": "boolean"
+            },
+            "key_file": {
+              "description": "Path to PEM private key.",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "watch_interval": {
+          "description": "Poll interval for server.watch_reload [1s,5m] (default 5s).",
+          "type": "string"
+        },
+        "watch_reload": {
+          "description": "Poll mounted config, key, cert, and feed files (including K8s symlinks) and hot-reload on change.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "store": {
+      "additionalProperties": false,
+      "description": "Decision StateStore backend (memory, bbolt, or redis).",
+      "properties": {
+        "backend": {
+          "description": "StateStore backend: memory, bbolt, or redis.",
+          "type": "string"
+        },
+        "path": {
+          "description": "Filesystem path for bbolt database.",
+          "type": "string"
+        },
+        "redis": {
+          "additionalProperties": false,
+          "description": "Redis/Valkey multi-node HA StateStore settings (ADR-0010).",
+          "properties": {
+            "addr": {
+              "description": "Redis/Valkey host:port address (non-loopback requires tls_enabled unless allow_insecure_plaintext is true).",
+              "type": "string"
+            },
+            "allow_insecure_plaintext": {
+              "description": "Allow plaintext TCP to non-loopback Redis/Valkey addresses (trusted private networks only).",
+              "type": "boolean"
+            },
+            "db": {
+              "description": "Redis/Valkey logical database index (\u003e= 0; default 0).",
+              "type": "integer"
+            },
+            "dial_timeout": {
+              "description": "TCP/TLS dial timeout to Redis/Valkey [100ms,30s] (default 3s).",
+              "type": "string"
+            },
+            "io_timeout": {
+              "description": "Per-command read/write timeout to Redis/Valkey [100ms,30s] (default 3s).",
+              "type": "string"
+            },
+            "key_prefix": {
+              "description": "Key namespace prefix for shared decision hash (default aegis).",
+              "type": "string"
+            },
+            "password_env": {
+              "description": "Environment variable holding Redis/Valkey password (mutually exclusive with password_file).",
+              "type": "string"
+            },
+            "password_file": {
+              "description": "Path to 0600 file holding Redis/Valkey password (mutually exclusive with password_env).",
+              "type": "string"
+            },
+            "sync_interval": {
+              "description": "Background HSCAN reconciliation interval across replicas [1s,10m] (default 30s).",
+              "type": "string"
+            },
+            "tls_ca_file": {
+              "description": "Optional PEM CA bundle for verifying Redis/Valkey server certificate.",
+              "type": "string"
+            },
+            "tls_cert_file": {
+              "description": "Optional PEM client certificate for Redis/Valkey mTLS.",
+              "type": "string"
+            },
+            "tls_enabled": {
+              "description": "Enable TLS 1.3 transport encryption to Redis/Valkey.",
+              "type": "boolean"
+            },
+            "tls_key_file": {
+              "description": "Optional PEM client private key for Redis/Valkey mTLS (redacted in /api/v1/config).",
+              "type": "string"
+            },
+            "username": {
+              "description": "Optional Redis 6+ ACL username used with password_env/password_file.",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
+    "version": {
+      "description": "Schema version (must be 1).",
+      "type": "integer"
+    },
+    "web_bot_auth": {
+      "additionalProperties": false,
+      "description": "Web Bot Auth (RFC 9421 + Ed25519 JWK directory verification synced off the hot path).",
+      "properties": {
+        "directories": {
+          "description": "Explicitly trusted bot Ed25519 JWK directories synced off the hot path.",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "description": "Action on verified signature: allow (default, short-circuit safelist) or tag (tag-only for policy rules).",
+                "type": "string"
+              },
+              "agent": {
+                "description": "Optional expected Signature-Agent HTTPS URL or origin (defaults to url when url is set).",
+                "type": "string"
+              },
+              "allow_insecure_http": {
+                "description": "Allow plaintext http:// directory URLs for local/LAN testing (url directories only).",
+                "type": "boolean"
+              },
+              "name": {
+                "description": "Unique trusted directory identifier.",
+                "type": "string"
+              },
+              "path": {
+                "description": "Path to local Ed25519 JWKS JSON file (mutually exclusive with url; capped at 256 KiB).",
+                "type": "string"
+              },
+              "refresh_interval": {
+                "description": "Background poll interval for remote url directories [1m,24h] (default 1h).",
+                "type": "string"
+              },
+              "url": {
+                "description": "Remote HTTPS URL of /.well-known/http-message-signatures-directory (mutually exclusive with path).",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "enabled": {
+          "description": "Enable Web Bot Auth signature verification (default false).",
+          "type": "boolean"
+        },
+        "max_clock_skew": {
+          "description": "Allowed clock skew on created/expires timestamps [0s,5m] (default 60s).",
+          "type": "string"
+        },
+        "max_signature_age": {
+          "description": "Maximum expires-created validity window [10s,1h] (default 10m).",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "required": [
+    "version",
+    "server"
+  ],
+  "title": "Aegis Configuration (aegis.yaml)",
+  "type": "object"
+}

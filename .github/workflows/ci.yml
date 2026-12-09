@@ -1,0 +1,121 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  lint-and-size:
+    name: Lint, Boundaries & PR Size
+    if: github.server_url == 'https://github.com'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check net added non-test Go code LOC (warn > 400, fail > 600)
+        if: github.event_name == 'pull_request'
+        env:
+          ALLOW_LARGE_PR: ${{ contains(github.event.pull_request.labels.*.name, 'large-pr-ok') }}
+        run: bash .github/scripts/check-pr-loc.sh "origin/${{ github.base_ref }}"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+      - uses: golangci/golangci-lint-action@v7
+        with:
+          version: v2.15.0
+
+  test-build-security:
+    name: Tests, Fuzz, Cross-Build, Security & Docs
+    if: github.server_url == 'https://github.com'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+      - name: Run race-enabled tests
+        run: go test -race -count=1 ./...
+      - name: Run fuzz smoke targets (3s each, main)
+        if: github.event_name != 'pull_request'
+        run: |
+          set -euo pipefail
+          found=0
+          for pkg in $(go list ./...); do
+            dir=$(go list -f '{{.Dir}}' "$pkg")
+            targets=$(grep -hE '^func Fuzz[A-Za-z0-9_]+\(' "$dir"/*_test.go 2>/dev/null | sed -E 's/^func (Fuzz[A-Za-z0-9_]+)\(.*/\1/' || true)
+            for fn in $targets; do
+              found=1
+              echo "Fuzzing ${pkg}::${fn}"
+              go test -run=^$ -fuzz="^${fn}\$" -fuzztime=3s "$pkg"
+            done
+          done
+          if [ "$found" -eq 0 ]; then
+            echo "No fuzz targets present yet."
+          fi
+      - name: Pure-Go build check (PR linux/amd64)
+        if: github.event_name == 'pull_request'
+        run: make build
+      - name: Pure-Go cross-platform build check (main)
+        if: github.event_name != 'pull_request'
+        run: make cross-build
+      - name: Run govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
+      - name: Verify go.mod tidy
+        run: make mod-tidy-check
+      - name: Verify generated docs drift
+        run: make docs-drift
+      - name: Check internal markdown links
+        uses: lycheeverse/lychee-action@v2
+        with:
+          args: --offline --no-progress README.md CONTRIBUTING.md SECURITY.md CHANGELOG.md docs/
+
+  packaging:
+    name: Packaging & Multi-Arch Container Check
+    if: github.server_url == 'https://github.com'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+      - name: Validate GoReleaser config (PR)
+        if: github.event_name == 'pull_request'
+        uses: goreleaser/goreleaser-action@v6
+        with:
+          version: "~> v2"
+          args: check
+      - name: Validate GoReleaser config & snapshot packages (main)
+        if: github.event_name != 'pull_request'
+        uses: goreleaser/goreleaser-action@v6
+        with:
+          version: "~> v2"
+          args: release --snapshot --clean --skip=sign,sbom,publish
+      - uses: docker/setup-buildx-action@v3
+      - name: Build container image (PR amd64 fast check)
+        if: github.event_name == 'pull_request'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          push: false
+          cache-from: type=gha
+      - name: Build multi-arch container image (main)
+        if: github.event_name != 'pull_request'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

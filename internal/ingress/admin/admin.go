@@ -1,0 +1,134 @@
+// Package admin serves internal health, readiness, Prometheus metrics, and the v1 Control API (/api/v1/*).
+package admin
+
+//go:generate go run openapi_gen.go
+
+import (
+	"fmt"
+	"net"
+	"net/http"
+	"net/netip"
+	"sync/atomic"
+	"time"
+
+	"github.com/doppelops/aegis/internal/config"
+	"github.com/doppelops/aegis/internal/telemetry"
+	"github.com/doppelops/aegis/pkg/engine"
+)
+
+// Options wires optional Control API dependencies into the admin Handler.
+type Options struct {
+	Store          engine.StateStore
+	Clock          engine.Clock
+	Config         config.Config
+	BearerDigests  [][32]byte
+	Engine         *engine.Engine             // backs POST /api/v1/explain (dry-run only)
+	Events         *EventRing                 // must also be registered as an EventBus sink to receive events
+	ValidateConfig    func(config.Config) error                          // optional dry-run reload validator for POST /api/v1/config/validate
+	ApplyConfig       func(rawYAML []byte, cfg config.Config) ([]string, error) // optional atomic write+reload handler for PUT /api/v1/config
+	MTLS              *MTLSListener                                      // optional active mTLS listener for per-request ClientCA re-verification on keep-alive conns
+	OnDecisionDeleted func(scope engine.Scope, key string)               // optional hook invoked before DELETE /api/v1/decisions (drains behavior buckets)
+	OnDecisionChanged func()                                             // optional hook invoked after POST/DELETE /api/v1/decisions succeeds (wakes edge exporters)
+}
+
+// Handler serves /healthz, /readyz, /metrics, and /api/v1/* on the internal admin listener.
+type Handler struct {
+	mux               *http.ServeMux
+	ready             atomic.Bool
+	metrics           *telemetry.Metrics
+	store             engine.StateStore
+	engine            *engine.Engine
+	events            *EventRing
+	validateConfig    func(config.Config) error
+	applyConfig       func(rawYAML []byte, cfg config.Config) ([]string, error)
+	validateSem       chan struct{} // bounds concurrent YAML+CEL dry-run compiles
+	mtls              *MTLSListener
+	onDecisionDeleted func(scope engine.Scope, key string)
+	onDecisionChanged func()
+	bootCfg           config.Config // immutable boot baseline for reload-compat and restart-only diffs
+	clock             engine.Clock
+	startedAt         time.Time
+	state             atomic.Pointer[apiState]
+}
+
+// New constructs a ready admin Handler backed by metrics and optional Control API dependencies.
+func New(metrics *telemetry.Metrics, opts ...Options) *Handler {
+	var o Options
+	if len(opts) > 0 {
+		o = opts[0]
+	}
+	if o.Clock == nil {
+		o.Clock = engine.SystemClock{}
+	}
+	if o.Events == nil {
+		o.Events = NewEventRing(o.Config.Server.Admin.MaxRecentEvents)
+	}
+	h := &Handler{
+		mux: http.NewServeMux(), metrics: metrics, store: o.Store, engine: o.Engine, events: o.Events,
+		validateConfig: o.ValidateConfig, applyConfig: o.ApplyConfig, validateSem: make(chan struct{}, maxConcurrentValidations),
+		mtls: o.MTLS, onDecisionDeleted: o.OnDecisionDeleted, onDecisionChanged: o.OnDecisionChanged, bootCfg: o.Config, clock: o.Clock, startedAt: o.Clock.Now(),
+	}
+	h.UpdateState(o.Config, o.BearerDigests)
+	h.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { writeStatus(w, http.StatusOK, "ok") })
+	h.mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
+		if !h.ready.Load() {
+			writeStatus(w, http.StatusServiceUnavailable, "draining")
+			return
+		}
+		writeStatus(w, http.StatusOK, "ready")
+	})
+	if metrics != nil {
+		h.mux.Handle("GET /metrics", metrics.Handler())
+	}
+	h.registerAPI()
+	h.SetReady(true)
+	return h
+}
+
+// UpdateState atomically swaps live config and admin bearer token digests (used on SIGHUP reload).
+func (h *Handler) UpdateState(cfg config.Config, digests [][32]byte) {
+	cloned := make([][32]byte, len(digests))
+	copy(cloned, digests)
+	h.state.Store(&apiState{cfg: cfg, digests: cloned})
+}
+
+func (h *Handler) loadState() apiState {
+	if p := h.state.Load(); p != nil {
+		return *p
+	}
+	return apiState{}
+}
+
+// SetReady toggles /readyz between 200 OK and 503 Service Unavailable.
+func (h *Handler) SetReady(ready bool) {
+	h.ready.Store(ready)
+	h.metrics.SetReady(ready)
+}
+
+func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if h.mtls != nil && r.TLS != nil && !h.mtls.VerifyPeer(r.TLS, h.clock.Now()) {
+		w.Header().Set("Cache-Control", "no-store, private")
+		w.Header().Set("Connection", "close")
+		writeJSONError(w, http.StatusUnauthorized, "client certificate no longer trusted")
+		return
+	}
+	h.mux.ServeHTTP(w, r)
+}
+
+func writeStatus(w http.ResponseWriter, code int, status string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_, _ = fmt.Fprintf(w, "{\"status\":%q}\n", status)
+}
+
+// ValidateLoopbackNetAddr verifies the concrete bound listener address is loopback.
+func ValidateLoopbackNetAddr(addr net.Addr) error {
+	if addr == nil {
+		return fmt.Errorf("admin listener address is nil")
+	}
+	ap, err := netip.ParseAddrPort(addr.String())
+	if err != nil || !ap.Addr().Unmap().IsLoopback() {
+		return fmt.Errorf("admin listener bound to non-loopback address %q", addr.String())
+	}
+	return nil
+}

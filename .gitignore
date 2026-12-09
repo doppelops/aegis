@@ -1,0 +1,62 @@
+# Binaries & build outputs
+/bin/
+/dist/
+/aegis
+/aegisctl
+ui/node_modules/
+ui/dist/
+ui/server/aegis-ui
+*.tsbuildinfo
+*.exe
+*.dll
+*.so
+*.dylib
+
+# Test / coverage / temp files
+*.test
+*.out
+coverage.html
+*.log
+*.tmp
+*.bak
+*.orig
+*.swp
+*~
+
+# Local data / databases / sockets / secrets / keys
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.mmdb
+*.sock
+*.socket
+keys.json
+admin.tokens
+*.key
+*.pem
+*.crt
+*.csr
+*.p12
+*.pfx
+*.jks
+.env
+.env.*
+
+# IDE / OS / Python
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+__pycache__/
+*.pyc
+
+# Local AI / agent / private CI tooling (never commit to public repo)
+.agents/
+.claude/
+.cursor/
+.windsurf/
+.gemini/
+.gitea/
+AGENTS.md
+CLAUDE.md

@@ -1,0 +1,36 @@
+version: 1
+
+server:
+  listen: ":8080"
+  admin_listen: "127.0.0.1:9090"
+  mode: "proxy"
+  enforcement: "enforce"
+  drain_delay: "0s"
+  shutdown_timeout: "15s"
+  log_format: "json"
+  proxy:
+    dial_timeout: "5s"
+    response_header_timeout: "30s"
+    routes:
+      - name: "default"
+        hosts: ["*"]
+        paths: ["/*"]
+        upstream: "http://127.0.0.1:3000"
+        profile: "default"
+
+identity:
+  trusted_proxies: ["127.0.0.1/32", "::1/128"]
+  ipv4_prefix_bits: 24
+  ipv6_prefix_bits: 56
+
+policies:
+  profiles:
+    default:
+      enforcement: "enforce"
+      rules:
+        - id: "allow-acme"
+          paths: ["/.well-known/acme-challenge/*"]
+          action: "allow"
+        - id: "scripted-clients"
+          cel: 'regex(req.ua, "^(curl|python-requests)/") && !path_match(req.path, "/healthz")'
+          weight: 10

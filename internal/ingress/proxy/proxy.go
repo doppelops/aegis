@@ -1,0 +1,389 @@
+// Package proxy implements Aegis's inline reverse-proxy IngressAdapter.
+package proxy
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/doppelops/aegis/internal/config"
+	"github.com/doppelops/aegis/internal/ingress"
+	"github.com/doppelops/aegis/internal/telemetry"
+	"github.com/doppelops/aegis/pkg/engine"
+)
+
+const statusClientClosedRequest = 499
+
+var _ engine.IngressAdapter = (*Handler)(nil)
+
+type clientBodyError struct{ err error }
+
+func (e clientBodyError) Error() string { return e.err.Error() }
+func (e clientBodyError) Unwrap() error { return e.err }
+
+// clientBodyReader tags client upload read failures so handleError does not count them as origin outages,
+// and optionally accumulates client upload wait time so slow-upload clients cannot spoof origin TTFB.
+type clientBodyReader struct {
+	io.ReadCloser
+	clock  engine.Clock
+	readNs *atomic.Int64
+}
+
+func (r clientBodyReader) Read(p []byte) (int, error) {
+	var t0 time.Time
+	if r.clock != nil && r.readNs != nil {
+		t0 = r.clock.Now()
+	}
+	n, err := r.ReadCloser.Read(p)
+	if r.clock != nil && r.readNs != nil {
+		if dt := r.clock.Now().Sub(t0); dt > 0 {
+			r.readNs.Add(int64(dt))
+		}
+	}
+	if err != nil && !errors.Is(err, io.EOF) {
+		return n, clientBodyError{err: err}
+	}
+	return n, err
+}
+
+type bodyReadNsKey struct{}
+
+type compiledRoute struct {
+	name  string
+	prof  string
+	hosts []string
+	paths []string
+	proxy *httputil.ReverseProxy
+}
+
+// Handler evaluates requests via engine.Engine and proxies allowed traffic to matched routes.
+type Handler struct {
+	eng       *engine.Engine
+	extractor engine.IdentityExtractor
+	metrics   *telemetry.Metrics
+	logger    *slog.Logger
+	transport http.RoundTripper
+	bus       *engine.EventBus
+	chal      engine.Challenger
+	rec       engine.OutcomeRecorder
+	clock     engine.Clock
+	onLatency func(time.Duration)
+	routes    atomic.Pointer[[]compiledRoute]
+}
+
+// Options configures upstream transport timeouts (zero values use safe defaults), an optional EventBus,
+// and the Challenger delivering challenge-tier decisions.
+type Options struct {
+	DialTimeout           time.Duration
+	ResponseHeaderTimeout time.Duration
+	Clock                 engine.Clock           // defaults to engine.SystemClock
+	EventBus              *engine.EventBus       // nil disables lifecycle events
+	Challenger            engine.Challenger      // nil disables challenge delivery (challenge tiers forward); cmd/aegis always wires one
+	Recorder              engine.OutcomeRecorder // nil disables inline origin-status and challenge-outcome recording
+	OnOriginLatency       func(time.Duration)    // nil disables origin TTFB latency reporting
+}
+
+// New constructs a reverse-proxy Handler with bounded transport timeouts.
+func New(eng *engine.Engine, extractor engine.IdentityExtractor, metrics *telemetry.Metrics, logger *slog.Logger, opt Options) (*Handler, error) {
+	if eng == nil || extractor == nil {
+		return nil, errors.New("proxy: engine and identity extractor are required")
+	}
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
+	if opt.Clock == nil {
+		opt.Clock = engine.SystemClock{}
+	}
+	def := config.Default().Server.Proxy
+	if opt.DialTimeout <= 0 {
+		opt.DialTimeout = def.DialTimeout.Duration()
+	}
+	if opt.ResponseHeaderTimeout <= 0 {
+		opt.ResponseHeaderTimeout = def.ResponseHeaderTimeout.Duration()
+	}
+	tr := &http.Transport{
+		DialContext:           (&net.Dialer{Timeout: opt.DialTimeout, KeepAlive: 30 * time.Second}).DialContext,
+		ForceAttemptHTTP2:     true,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: opt.ResponseHeaderTimeout,
+		IdleConnTimeout:       90 * time.Second,
+		MaxIdleConnsPerHost:   64,
+	}
+	h := &Handler{eng: eng, extractor: extractor, metrics: metrics, logger: logger, transport: tr, bus: opt.EventBus, chal: opt.Challenger, rec: opt.Recorder, clock: opt.Clock, onLatency: opt.OnOriginLatency}
+	empty := make([]compiledRoute, 0)
+	h.routes.Store(&empty)
+	return h, nil
+}
+
+// Reload validates all routes before atomically swapping so invalid snapshots never disrupt traffic.
+func (h *Handler) Reload(snap engine.RuntimeSnapshot) error {
+	commit, err := h.PrepareReload(snap)
+	if err != nil {
+		return err
+	}
+	commit()
+	return nil
+}
+
+// PrepareReload validates and compiles all routes without mutating live traffic until commit is called.
+func (h *Handler) PrepareReload(snap engine.RuntimeSnapshot) (func(), error) {
+	if len(snap.Routes) == 0 {
+		return nil, errors.New("proxy: at least one route is required")
+	}
+	compiled := make([]compiledRoute, 0, len(snap.Routes))
+	for _, rt := range snap.Routes {
+		target, err := config.ParseUpstreamURL(rt.Name, rt.Upstream)
+		if err != nil {
+			return nil, err
+		}
+		routeName := rt.Name
+		rp := &httputil.ReverseProxy{
+			Rewrite: func(pr *httputil.ProxyRequest) {
+				pr.SetURL(target)
+				pr.Out.Host = pr.In.Host
+				pr.SetXForwarded()
+				if pr.Out.Body != nil && pr.Out.Body != http.NoBody {
+					readNs, _ := pr.In.Context().Value(bodyReadNsKey{}).(*atomic.Int64)
+					pr.Out.Body = clientBodyReader{ReadCloser: pr.Out.Body, clock: h.clock, readNs: readNs}
+				}
+			},
+			Transport: h.transport,
+			ErrorLog:  slog.NewLogLogger(h.logger.Handler(), slog.LevelWarn),
+			ErrorHandler: func(w http.ResponseWriter, r *http.Request, proxyErr error) {
+				h.handleError(routeName, w, r, proxyErr)
+			},
+		}
+		hosts := make([]string, len(rt.Hosts))
+		for i, host := range rt.Hosts {
+			hosts[i] = normalizeHost(host)
+		}
+		compiled = append(compiled, compiledRoute{name: routeName, prof: rt.Profile, hosts: hosts, paths: slices.Clone(rt.Paths), proxy: rp})
+	}
+	return func() { h.routes.Store(&compiled) }, nil
+}
+
+func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodConnect {
+		http.Error(w, http.StatusText(http.StatusMethodNotAllowed), http.StatusMethodNotAllowed)
+		h.metrics.ObserveRequest("none", http.StatusMethodNotAllowed)
+		return
+	}
+	if hasInvalidUpgradeHeader(r.Header) {
+		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
+		h.metrics.ObserveRequest("none", http.StatusBadRequest)
+		return
+	}
+	meta, err := h.extractor.Extract(r)
+	if err != nil {
+		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
+		h.metrics.ObserveRequest("none", http.StatusBadRequest)
+		return
+	}
+	meta.IsTLS = meta.IsTLS || ingress.IsTrustedHTTPS(meta, r.Header)
+	if h.chal != nil && meta.Path == h.chal.VerifyPath() {
+		ingress.HandleVerify(w, r, meta, h.eng.Enforcement(), h.chal, h.rec, h.bus, h.metrics)
+		return
+	}
+	// Route on the canonical path so `//api` or `/./api` cannot bypass path-scoped routes.
+	rt := h.matchRoute(meta.Host, meta.Path)
+	if rt == nil {
+		http.NotFound(w, r)
+		h.metrics.ObserveRequest("none", http.StatusNotFound)
+		return
+	}
+	meta.Route, meta.Profile = rt.name, rt.prof
+	pass, passStatus, replayed := ingress.CheckPass(w, r, &meta, h.chal, h.rec, h.metrics)
+	dec := ingress.Evaluate(r.Context(), h.eng, h.clock, h.metrics, meta)
+	ingress.RecordDecision(h.metrics, h.logger, rt.name, rt.prof, dec)
+	if passStatus == engine.TokenBindingMismatch {
+		ingress.PublishEvent(h.bus, engine.EventTokenBindingMismatch, meta, dec, pass.TokenID)
+	}
+	if replayed {
+		ingress.PublishEvent(h.bus, engine.EventTokenReplayed, meta, dec, pass.TokenID)
+	}
+	if h.intercept(w, r, meta, dec) {
+		return
+	}
+	ingress.PublishEvent(h.bus, engine.EventRequestAllowed, meta, dec, "")
+	rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+	if h.onLatency != nil {
+		rec.start, rec.clock = h.clock.Now(), h.clock
+		if r.Body != nil && r.Body != http.NoBody {
+			r = r.WithContext(context.WithValue(r.Context(), bodyReadNsKey{}, &rec.bodyReadNs))
+		}
+	}
+	defer h.observeUpstream(dec.Action, meta, rec)
+	rt.proxy.ServeHTTP(rec, r)
+}
+
+func (h *Handler) observeUpstream(action engine.Action, meta engine.RequestMeta, rec *statusRecorder) {
+	h.metrics.ObserveRequest(string(action), rec.status)
+	if h.onLatency != nil && rec.hasTTFB {
+		h.onLatency(rec.ttfb)
+	}
+	if h.rec != nil && !rec.synthetic {
+		h.rec.RecordStatus(meta, rec.status)
+	}
+}
+
+// intercept answers enforced deny and challenge decisions locally and reports whether it wrote a response.
+func (h *Handler) intercept(w http.ResponseWriter, r *http.Request, meta engine.RequestMeta, dec engine.Decision) bool {
+	if dec.Mode != engine.ModeEnforce {
+		return false
+	}
+	switch dec.Action {
+	case engine.ActionDeny:
+		ingress.PublishEvent(h.bus, engine.EventRequestDenied, meta, dec, "")
+		w.Header().Set("Cache-Control", "no-store, private")
+		http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
+		h.metrics.ObserveRequest(string(dec.Action), http.StatusForbidden)
+		return true
+	case engine.ActionMetaRefresh, engine.ActionPoW:
+		if h.chal == nil {
+			return false
+		}
+		status, issued := h.chal.Challenge(w, r, meta, dec)
+		ingress.ObserveChallengeIssuance(h.metrics, dec.Action, status, issued)
+		if status == 0 {
+			return false
+		}
+		ingress.EmitChallenge(h.bus, h.rec, engine.EventChallengeIssued, meta, dec, "", issued)
+		h.metrics.ObserveRequest(string(dec.Action), status)
+		return true
+	case engine.ActionAllow:
+	}
+	return false
+}
+
+func (h *Handler) handleError(routeName string, w http.ResponseWriter, r *http.Request, err error) {
+	if sr, ok := w.(*statusRecorder); ok {
+		sr.synthetic = true // synthetic proxy errors (499/400/502/504) never penalize client behavior buckets
+	}
+	if errors.Is(err, context.Canceled) {
+		h.logger.Debug("client canceled upstream request", "route", routeName, "method", r.Method, "path", r.URL.Path)
+		w.WriteHeader(statusClientClosedRequest)
+		return
+	}
+	var bodyErr clientBodyError
+	if errors.As(err, &bodyErr) {
+		h.logger.Debug("client request body read failed", "route", routeName, "method", r.Method, "path", r.URL.Path, "error", bodyErr.err)
+		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
+		return
+	}
+	h.metrics.IncOriginError()
+	h.logger.Warn("upstream proxy error", "route", routeName, "method", r.Method, "path", r.URL.Path, "error", err)
+	status := http.StatusBadGateway
+	var netErr net.Error
+	if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()) {
+		status = http.StatusGatewayTimeout
+		if sr, ok := w.(*statusRecorder); ok && !sr.wroteHeader {
+			sr.recordTTFB()
+		}
+	}
+	http.Error(w, http.StatusText(status), status)
+}
+
+func hasInvalidUpgradeHeader(hdr http.Header) bool {
+	for _, val := range hdr.Values("Upgrade") {
+		for i := range len(val) {
+			if val[i] < 0x20 || val[i] > 0x7e {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (h *Handler) matchRoute(hostPort, reqPath string) *compiledRoute {
+	host := normalizeHost(hostPort)
+	routes := *h.routes.Load()
+	for i := range routes {
+		if matchHost(routes[i].hosts, host) && matchPath(routes[i].paths, reqPath) {
+			return &routes[i]
+		}
+	}
+	return nil
+}
+
+func normalizeHost(hostPort string) string {
+	host := hostPort
+	if parsed, _, err := net.SplitHostPort(hostPort); err == nil {
+		host = parsed
+	}
+	return strings.ToLower(strings.TrimSuffix(strings.Trim(host, "[]"), "."))
+}
+
+func matchHost(patterns []string, host string) bool {
+	return len(patterns) == 0 || slices.ContainsFunc(patterns, func(p string) bool { return p == "*" || p == host })
+}
+
+func matchPath(patterns []string, p string) bool {
+	return len(patterns) == 0 || slices.ContainsFunc(patterns, func(pat string) bool {
+		if pat == "*" || pat == "/*" || pat == p {
+			return true
+		}
+		prefix, ok := strings.CutSuffix(pat, "/*")
+		return ok && (p == prefix || strings.HasPrefix(p, prefix+"/"))
+	})
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status      int
+	wroteHeader bool
+	synthetic   bool
+	clock       engine.Clock
+	start       time.Time
+	bodyReadNs  atomic.Int64
+	ttfb        time.Duration
+	hasTTFB     bool
+}
+
+func (r *statusRecorder) recordTTFB() {
+	if r.clock == nil {
+		return
+	}
+	ttfb := max(r.clock.Now().Sub(r.start)-time.Duration(r.bodyReadNs.Load()), 0)
+	r.ttfb, r.hasTTFB = ttfb, true
+}
+
+func (r *statusRecorder) WriteHeader(code int) {
+	// Ignore interim 1xx headers so the final response status and origin TTFB are recorded.
+	if !r.wroteHeader && (code < 100 || code > 199) {
+		r.status = code
+		r.wroteHeader = true
+		if !r.synthetic {
+			r.recordTTFB()
+		}
+	}
+	r.ResponseWriter.WriteHeader(code)
+}
+
+func (r *statusRecorder) Write(p []byte) (int, error) {
+	if !r.wroteHeader {
+		r.WriteHeader(http.StatusOK)
+	}
+	return r.ResponseWriter.Write(p)
+}
+
+// Hijack records 101 Switching Protocols on successful protocol upgrades.
+func (r *statusRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	conn, rw, err := http.NewResponseController(r.ResponseWriter).Hijack()
+	if err == nil && !r.wroteHeader {
+		r.status = http.StatusSwitchingProtocols
+		r.wroteHeader = true
+	}
+	return conn, rw, err
+}
+
+// Unwrap lets http.ResponseController access Flusher/deadlines on the underlying writer.
+func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }

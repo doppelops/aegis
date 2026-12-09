@@ -1,0 +1,168 @@
+package engine
+
+import (
+	"context"
+	"net/netip"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// EventKind is a canonical lifecycle event name (stable wire contract from v0.1.0).
+type EventKind string
+
+// Canonical event kinds emitted by ingress adapters and challenge flows.
+const (
+	EventRequestAllowed       EventKind = "request.allowed"
+	EventRequestDenied        EventKind = "request.denied"
+	EventChallengeIssued      EventKind = "challenge.issued"
+	EventChallengeSolved      EventKind = "challenge.solved"
+	EventChallengeFailed      EventKind = "challenge.failed"
+	EventTokenBindingMismatch EventKind = "token.binding_mismatch"
+	EventTokenReplayed        EventKind = "token.replayed"
+)
+
+// DefaultEventBusCapacity is the queue size used when NewEventBus receives capacity <= 0.
+const DefaultEventBusCapacity = 1024
+
+// Event is a privacy-minimized lifecycle record: it must never carry cookies, headers, URLs, or secrets.
+type Event struct {
+	Kind      EventKind    `json:"kind"`
+	Timestamp time.Time    `json:"timestamp"`
+	ClientIP  netip.Addr   `json:"client_ip,omitzero"`
+	Prefix    netip.Prefix `json:"prefix,omitzero"`
+	ASN       uint32       `json:"asn,omitempty"`
+	Country   string       `json:"country,omitempty"`
+	JA4       string       `json:"ja4,omitempty"`
+	Route     string       `json:"route,omitempty"`
+	Action    Action       `json:"action,omitempty"`
+	Mode      Mode         `json:"mode,omitempty"`
+	Score     int          `json:"score"`
+	Reason    string       `json:"reason,omitempty"`
+	TokenID   string       `json:"token_id,omitempty"` // pass-token jti, never the token itself
+}
+
+// EventSink consumes asynchronous lifecycle events off the request hot path.
+type EventSink interface {
+	Name() string
+	Handle(ctx context.Context, ev Event) error
+}
+
+// EventBus is a bounded, non-blocking fan-out queue: under saturation it drops the newest event
+// rather than stalling HTTP workers (ADR-0001). Sink errors are the sink's own concern.
+type EventBus struct {
+	queue   chan Event // never closed, so a Publish racing Stop cannot panic
+	done    chan struct{}
+	onDrop  func()
+	sinks   []EventSink
+	stopped atomic.Bool
+	start   sync.Once
+	stop    sync.Once
+	wg      sync.WaitGroup
+}
+
+// NewEventBus constructs an EventBus; onDrop (optional) is invoked once per dropped event.
+// Nil sinks are discarded and the slice is cloned so caller mutation cannot race dispatch.
+func NewEventBus(capacity int, onDrop func(), sinks ...EventSink) *EventBus {
+	if capacity <= 0 {
+		capacity = DefaultEventBusCapacity
+	}
+	if onDrop == nil {
+		onDrop = func() {}
+	}
+	sinks = slices.DeleteFunc(slices.Clone(sinks), func(s EventSink) bool { return s == nil })
+	return &EventBus{queue: make(chan Event, capacity), done: make(chan struct{}), onDrop: onDrop, sinks: sinks}
+}
+
+// Publish enqueues ev without blocking and reports whether it was accepted. A nil bus is a no-op.
+func (b *EventBus) Publish(ev Event) bool {
+	if b == nil {
+		return false
+	}
+	if !b.stopped.Load() {
+		select {
+		case b.queue <- ev:
+			return true
+		default:
+		}
+	}
+	b.onDrop()
+	return false
+}
+
+// Start launches the dispatch worker once and returns Stop. Cancelling ctx abandons queued events.
+func (b *EventBus) Start(ctx context.Context) func() {
+	if b == nil {
+		return func() {}
+	}
+	b.start.Do(func() {
+		b.wg.Add(1)
+		go b.run(ctx)
+	})
+	return b.Stop
+}
+
+// Stop rejects further publishes, delivers already-queued events, and waits for the worker to exit.
+// A Publish racing Stop may be accepted yet never delivered; the queue bounds that loss.
+func (b *EventBus) Stop() {
+	if b == nil {
+		return
+	}
+	b.stop.Do(func() {
+		b.stopped.Store(true)
+		close(b.done)
+	})
+	b.wg.Wait()
+}
+
+func (b *EventBus) run(ctx context.Context) {
+	defer b.wg.Done()
+	// Once the worker is gone nothing drains the queue, so later publishes must count as drops.
+	defer b.stopped.Store(true)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-b.done:
+			for {
+				select {
+				case ev := <-b.queue:
+					b.dispatch(ctx, ev)
+				default:
+					return
+				}
+			}
+		case ev := <-b.queue:
+			b.dispatch(ctx, ev)
+		}
+	}
+}
+
+func (b *EventBus) dispatch(ctx context.Context, ev Event) {
+	for _, s := range b.sinks {
+		_ = s.Handle(ctx, ev)
+	}
+}
+
+// OutcomeRecorder receives security-critical request outcomes inline, never via the lossy EventBus,
+// so floods that saturate telemetry cannot blind behavioral detection (ADR-0001).
+type OutcomeRecorder interface {
+	RecordStatus(meta RequestMeta, status int)
+	RecordEvent(ev Event)
+	// RecordTokenBinding tracks distinct bindings presenting a valid-MAC pass token jti and
+	// reports whether the replay threshold was reached (triggering token.replayed).
+	RecordTokenBinding(meta RequestMeta, tokenID string, bindingFP uint64) (replayed bool)
+	// AllowVerify reports whether a /verify submission should proceed (false rate-limits floods).
+	AllowVerify(meta RequestMeta) bool
+}
+
+type dryRunKey struct{}
+
+// WithDryRun marks ctx so stateful SignalProviders score a request without recording it (e.g. admin explain).
+func WithDryRun(ctx context.Context) context.Context {
+	return context.WithValue(ctx, dryRunKey{}, true)
+}
+
+// IsDryRun reports whether ctx was marked by WithDryRun.
+func IsDryRun(ctx context.Context) bool { v, _ := ctx.Value(dryRunKey{}).(bool); return v }

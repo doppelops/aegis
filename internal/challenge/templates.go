@@ -1,0 +1,352 @@
+package challenge
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"html/template"
+	"os"
+	"path/filepath"
+	"slices"
+	"text/template/parse"
+	"unicode/utf8"
+
+	"github.com/doppelops/aegis/internal/config"
+	"github.com/doppelops/aegis/pkg/engine"
+)
+
+const (
+	maxTemplateBytes = 256 << 10
+	baseChallengeCSP = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+)
+
+type pageSet map[engine.Action]page
+
+var defaultPages = pageSet{
+	engine.ActionPoW:         mustLoadEmbeddedPage(engine.ActionPoW, "assets/pow.html"),
+	engine.ActionMetaRefresh: mustLoadEmbeddedPage(engine.ActionMetaRefresh, "assets/metarefresh.html"),
+}
+
+func mustLoadEmbeddedPage(kind engine.Action, assetPath string) page {
+	raw, err := assets.ReadFile(assetPath)
+	if err != nil {
+		panic(err)
+	}
+	pg, err := compilePage(kind, filepath.Base(assetPath), raw)
+	if err != nil {
+		panic(err)
+	}
+	return pg
+}
+
+// ValidateCustomTemplate compiles raw as a custom challenge page and returns its computed CSP header.
+func ValidateCustomTemplate(kind engine.Action, raw []byte) (string, error) {
+	pg, err := compilePage(kind, string(kind)+".html", raw)
+	if err != nil {
+		return "", err
+	}
+	return pg.csp, nil
+}
+
+// PrepareTemplates validates and compiles custom templates from dir (or resets to embedded defaults when dir == "")
+// without disrupting live traffic until commit is invoked.
+func (c *Challenger) PrepareTemplates(dir string) (func(), error) {
+	if dir == "" {
+		return func() { c.pages.Store(&defaultPages) }, nil
+	}
+	next, err := loadPagesFromDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	return func() { c.pages.Store(&next) }, nil
+}
+
+func loadPagesFromDir(dir string) (pageSet, error) {
+	info, err := os.Stat(dir)
+	if err != nil {
+		return nil, fmt.Errorf("challenge templates_dir %q: %w", dir, err)
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("challenge templates_dir %q is not a directory", dir)
+	}
+	next := pageSet{
+		engine.ActionPoW:         defaultPages[engine.ActionPoW],
+		engine.ActionMetaRefresh: defaultPages[engine.ActionMetaRefresh],
+	}
+	for _, spec := range []struct {
+		kind engine.Action
+		name string
+	}{
+		{engine.ActionPoW, "pow.html"},
+		{engine.ActionMetaRefresh, "metarefresh.html"},
+	} {
+		path := filepath.Join(dir, spec.name)
+		raw, err := config.ReadBoundedRegularFile(path, maxTemplateBytes)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("challenge template %q: %w", path, err)
+		}
+		pg, err := compilePage(spec.kind, spec.name, raw)
+		if err != nil {
+			return nil, fmt.Errorf("challenge template %q: %w", path, err)
+		}
+		next[spec.kind] = pg
+	}
+	return next, nil
+}
+
+func compilePage(kind engine.Action, name string, raw []byte) (page, error) {
+	norm, err := normalizeTemplateBytes(raw)
+	if err != nil {
+		return page{}, err
+	}
+	tmpl, err := template.New(name).Option("missingkey=error").Parse(string(norm))
+	if err != nil {
+		return page{}, fmt.Errorf("parse html/template: %w", err)
+	}
+	if err := validateScriptAST(tmpl.Tree.Root); err != nil {
+		return page{}, err
+	}
+	sampleA := map[string]any{"VerifyURL": "/.well-known/aegis/verify-a", "Token": "tok-sample-a", "Nonce": "nonce-sample-a", "Difficulty": 16931}
+	sampleB := map[string]any{"VerifyURL": "/.well-known/aegis/verify-b", "Token": "tok-sample-b", "Nonce": "nonce-sample-b", "Difficulty": 20947}
+	outA, err := renderAndCheck(tmpl, kind, sampleA)
+	if err != nil {
+		return page{}, err
+	}
+	outB, err := renderAndCheck(tmpl, kind, sampleB)
+	if err != nil {
+		return page{}, err
+	}
+	csp, err := buildScriptCSP(outA, outB)
+	if err != nil {
+		return page{}, err
+	}
+	return page{tmpl: tmpl, csp: csp}, nil
+}
+
+// normalizeTemplateBytes enforces size, UTF-8, and NUL invariants and normalizes CRLF/CR to LF
+// so served bytes and CSP SHA-256 hashes match HTML5 §13.2.3.5 line-ending normalization.
+func normalizeTemplateBytes(raw []byte) ([]byte, error) {
+	if len(raw) == 0 {
+		return nil, errors.New("template is empty")
+	}
+	if len(raw) > maxTemplateBytes {
+		return nil, fmt.Errorf("template exceeds %d-byte limit", maxTemplateBytes)
+	}
+	if !utf8.Valid(raw) {
+		return nil, errors.New("template must be valid UTF-8")
+	}
+	if bytes.IndexByte(raw, 0) >= 0 {
+		return nil, errors.New("template must not contain NUL bytes")
+	}
+	norm := bytes.ReplaceAll(raw, []byte("\r\n"), []byte("\n"))
+	return bytes.ReplaceAll(norm, []byte("\r"), []byte("\n")), nil
+}
+
+// validateScriptAST forbids template actions inside <script> blocks and <script> tags inside
+// conditional/loop branches so static CSP SHA-256 pins remain valid across all request values.
+func validateScriptAST(root *parse.ListNode) error {
+	inScript := false
+	return walkScriptAST(root, false, &inScript)
+}
+
+func walkScriptAST(list *parse.ListNode, inBranch bool, inScript *bool) error {
+	if list == nil {
+		return nil
+	}
+	for _, node := range list.Nodes {
+		if err := walkScriptNode(node, inBranch, inScript); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func walkScriptNode(node parse.Node, inBranch bool, inScript *bool) error {
+	switch n := node.(type) {
+	case *parse.TextNode:
+		return scanTextNodeScript(n.Text, inBranch, inScript)
+	case *parse.IfNode:
+		return walkScriptBranch(n.BranchNode, inScript)
+	case *parse.RangeNode:
+		return walkScriptBranch(n.BranchNode, inScript)
+	case *parse.WithNode:
+		return walkScriptBranch(n.BranchNode, inScript)
+	case *parse.TemplateNode:
+		return errors.New("nested {{template}} invocations are not supported in challenge templates")
+	default:
+		if *inScript {
+			return errors.New("template actions are not permitted inside <script> blocks")
+		}
+		return nil
+	}
+}
+
+func walkScriptBranch(b parse.BranchNode, inScript *bool) error {
+	if *inScript {
+		return errors.New("template actions are not permitted inside <script> blocks")
+	}
+	if err := walkScriptAST(b.List, true, inScript); err != nil {
+		return err
+	}
+	return walkScriptAST(b.ElseList, true, inScript)
+}
+
+func scanTextNodeScript(text []byte, inBranch bool, inScript *bool) error {
+	lower := asciiLower(text)
+	pos := 0
+	for pos < len(lower) {
+		if !*inScript {
+			rel := bytes.Index(lower[pos:], []byte("<script"))
+			if rel < 0 {
+				return nil
+			}
+			if inBranch {
+				return errors.New("<script> tags are not permitted inside conditional template branches")
+			}
+			*inScript = true
+			pos += rel + len("<script")
+			continue
+		}
+		endIdx, endLen, err := findScriptEnd(lower[pos:])
+		if err != nil {
+			return err
+		}
+		if endIdx < 0 {
+			return nil
+		}
+		*inScript = false
+		pos += endIdx + endLen
+	}
+	return nil
+}
+
+func buildScriptCSP(outA, outB []byte) (string, error) {
+	scriptsA, err := extractScripts(outA)
+	if err != nil {
+		return "", err
+	}
+	scriptsB, err := extractScripts(outB)
+	if err != nil {
+		return "", err
+	}
+	if len(scriptsA) != len(scriptsB) {
+		return "", errors.New("inline <script> count must not depend on per-request template variables")
+	}
+	if len(scriptsA) == 0 {
+		return baseChallengeCSP, nil
+	}
+	var pins []string
+	hasWorker := false
+	for i := range scriptsA {
+		if !bytes.Equal(scriptsA[i], scriptsB[i]) {
+			return "", errors.New("inline <script> content must be static (pass VerifyURL/Token/Nonce/Difficulty via HTML data attributes or form inputs)")
+		}
+		sum := sha256.Sum256(scriptsA[i])
+		pin := "'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"
+		if !slices.Contains(pins, pin) {
+			pins = append(pins, pin)
+		}
+		if bytes.Contains(scriptsA[i], []byte("new Worker(")) {
+			hasWorker = true
+		}
+	}
+	csp := baseChallengeCSP + "; script-src"
+	for _, pin := range pins {
+		csp += " " + pin
+	}
+	if hasWorker {
+		csp += "; worker-src blob:"
+	}
+	return csp, nil
+}
+
+func renderAndCheck(tmpl *template.Template, kind engine.Action, data map[string]any) ([]byte, error) {
+	var buf bytes.Buffer
+	if err := tmpl.Execute(&buf, data); err != nil {
+		return nil, fmt.Errorf("execute html/template: %w", err)
+	}
+	out := buf.Bytes()
+	required := []string{data["VerifyURL"].(string), data["Token"].(string)}
+	if kind == engine.ActionPoW {
+		required = append(required, data["Nonce"].(string), fmt.Sprintf("%d", data["Difficulty"]))
+	}
+	for _, needle := range required {
+		if !bytes.Contains(out, []byte(needle)) {
+			return nil, fmt.Errorf("rendered %s template missing required placeholder value", kind)
+		}
+	}
+	return out, nil
+}
+
+// asciiLower lowercases ASCII A-Z only so len(out) == len(b) is strictly preserved for multi-byte UTF-8 input.
+func asciiLower(b []byte) []byte {
+	out := make([]byte, len(b))
+	for i, c := range b {
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		out[i] = c
+	}
+	return out
+}
+
+// findScriptEnd locates the next HTML5 </script end-tag delimiter and fails closed unless it is exact </script>.
+func findScriptEnd(lower []byte) (int, int, error) {
+	pos := 0
+	for {
+		rel := bytes.Index(lower[pos:], []byte("</script"))
+		if rel < 0 {
+			return -1, 0, nil
+		}
+		idx := pos + rel
+		after := idx + len("</script")
+		if after >= len(lower) {
+			return -1, 0, errors.New("malformed </script end tag")
+		}
+		switch lower[after] {
+		case '>':
+			return idx, len("</script>"), nil
+		case '/', ' ', '\t', '\n', '\r', '\f':
+			return -1, 0, errors.New("script end tag must be exact </script>")
+		default:
+			pos = after
+		}
+	}
+}
+
+// extractScripts extracts all plain <script>...</script> blocks and rejects attributed/external or unclosed script tags.
+func extractScripts(doc []byte) ([][]byte, error) {
+	lower := asciiLower(doc)
+	var scripts [][]byte
+	pos := 0
+	for {
+		rel := bytes.Index(lower[pos:], []byte("<script"))
+		if rel < 0 {
+			return scripts, nil
+		}
+		start := pos + rel
+		afterTag := start + len("<script")
+		if afterTag >= len(doc) || doc[afterTag] != '>' {
+			return nil, errors.New("only plain inline <script>...</script> tags without attributes are permitted")
+		}
+		bodyStart := afterTag + 1
+		endRel, endLen, err := findScriptEnd(lower[bodyStart:])
+		if err != nil {
+			return nil, err
+		}
+		if endRel < 0 {
+			return nil, errors.New("unclosed <script> tag")
+		}
+		body := doc[bodyStart : bodyStart+endRel]
+		if bytes.Contains(lower[bodyStart:bodyStart+endRel], []byte("<script")) {
+			return nil, errors.New("nested <script> tag is not permitted")
+		}
+		scripts = append(scripts, body)
+		pos = bodyStart + endRel + endLen
+	}
+}

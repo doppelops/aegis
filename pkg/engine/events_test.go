@@ -1,0 +1,182 @@
+package engine_test
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+
+	"github.com/doppelops/aegis/pkg/engine"
+)
+
+// recSink records delivered events; when gate is non-nil each Handle blocks until it closes.
+type recSink struct {
+	mu   sync.Mutex
+	got  []engine.Event
+	gate chan struct{}
+	err  error
+}
+
+func (s *recSink) Name() string { return "rec" }
+
+func (s *recSink) Handle(ctx context.Context, ev engine.Event) error {
+	if s.gate != nil {
+		select {
+		case <-s.gate:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.got = append(s.got, ev)
+	return s.err
+}
+
+func (s *recSink) kinds() []engine.EventKind {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]engine.EventKind, len(s.got))
+	for i, ev := range s.got {
+		out[i] = ev.Kind
+	}
+	return out
+}
+
+func TestEventBusFansOutToAllSinksDespiteErrors(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		failing := &recSink{err: errors.New("sink down")}
+		ok := &recSink{}
+		bus := engine.NewEventBus(4, nil, failing, ok)
+		stop := bus.Start(t.Context())
+		for _, k := range []engine.EventKind{engine.EventRequestAllowed, engine.EventRequestDenied} {
+			if !bus.Publish(engine.Event{Kind: k}) {
+				t.Fatalf("Publish(%s) = false", k)
+			}
+		}
+		synctest.Wait()
+		for _, s := range []*recSink{failing, ok} {
+			if got := s.kinds(); len(got) != 2 || got[0] != engine.EventRequestAllowed || got[1] != engine.EventRequestDenied {
+				t.Fatalf("sink got %v, want [request.allowed request.denied]", got)
+			}
+		}
+		stop()
+	})
+}
+
+func TestEventBusDropsNewestWhenSaturated(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var drops atomic.Int32
+		sink := &recSink{gate: make(chan struct{})}
+		bus := engine.NewEventBus(2, func() { drops.Add(1) }, sink)
+		stop := bus.Start(t.Context())
+
+		bus.Publish(engine.Event{Reason: "in-flight"})
+		synctest.Wait() // worker is now parked inside the gated sink
+		for i, want := range []bool{true, true, false, false} {
+			if got := bus.Publish(engine.Event{Reason: "queued"}); got != want {
+				t.Fatalf("Publish #%d = %v, want %v", i, got, want)
+			}
+		}
+		if drops.Load() != 2 {
+			t.Fatalf("drops = %d, want 2", drops.Load())
+		}
+		close(sink.gate)
+		stop() // Stop drains already-queued events before returning
+		if n := len(sink.kinds()); n != 3 {
+			t.Fatalf("delivered = %d, want 3", n)
+		}
+		if bus.Publish(engine.Event{}) || drops.Load() != 3 {
+			t.Fatalf("Publish after Stop must be rejected and counted as a drop (drops=%d)", drops.Load())
+		}
+	})
+}
+
+func TestEventBusConcurrentPublishAndStopNeverPanics(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var drops atomic.Int32
+		sink := &recSink{}
+		bus := engine.NewEventBus(8, func() { drops.Add(1) }, sink)
+		bus.Start(t.Context())
+		var accepted atomic.Int32
+		var wg sync.WaitGroup
+		for range 16 {
+			wg.Go(func() {
+				for range 64 {
+					if bus.Publish(engine.Event{Kind: engine.EventRequestAllowed}) {
+						accepted.Add(1)
+					}
+				}
+			})
+		}
+		wg.Go(bus.Stop)
+		wg.Go(bus.Stop) // Stop is idempotent
+		wg.Wait()
+		if total := accepted.Load() + drops.Load(); total != 16*64 {
+			t.Fatalf("accepted+dropped = %d, want %d", total, 16*64)
+		}
+		if delivered := len(sink.kinds()); delivered > int(accepted.Load()) {
+			t.Fatalf("delivered %d > accepted %d", delivered, accepted.Load())
+		}
+	})
+}
+
+func TestEventBusContextCancelStopsWorker(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		sink := &recSink{gate: make(chan struct{})}
+		bus := engine.NewEventBus(0, nil, sink)
+		ctx, cancel := context.WithCancel(t.Context())
+		stop := bus.Start(ctx)
+		if bus.Start(ctx) == nil {
+			t.Fatal("second Start must still return a stop func")
+		}
+		bus.Publish(engine.Event{})
+		synctest.Wait()
+		cancel() // sink observes ctx.Done and the worker exits without waiting on the gate
+		stop()
+	})
+}
+
+func TestEventBusRejectsPublishAfterContextCancelExitsWorker(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var drops atomic.Int32
+		bus := engine.NewEventBus(4, func() { drops.Add(1) }, &recSink{})
+		ctx, cancel := context.WithCancel(t.Context())
+		stop := bus.Start(ctx)
+		cancel()
+		synctest.Wait() // worker has exited via ctx.Done
+		if bus.Publish(engine.Event{}) {
+			t.Fatal("Publish after worker exit = true, want false")
+		}
+		if drops.Load() != 1 {
+			t.Fatalf("drops = %d, want 1", drops.Load())
+		}
+		stop()
+	})
+}
+
+func TestEventBusIgnoresNilSinksAndOwnsSinkSlice(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ok := &recSink{}
+		sinks := []engine.EventSink{nil, ok}
+		bus := engine.NewEventBus(4, nil, sinks...)
+		sinks[1] = nil // caller mutation after construction must not affect the bus
+		stop := bus.Start(t.Context())
+		bus.Publish(engine.Event{Kind: engine.EventRequestAllowed})
+		stop()
+		if got := ok.kinds(); len(got) != 1 {
+			t.Fatalf("real sink got %v, want one event", got)
+		}
+	})
+}
+
+func TestNilEventBusIsNoop(t *testing.T) {
+	var bus *engine.EventBus
+	if bus.Publish(engine.Event{}) {
+		t.Fatal("nil bus Publish = true")
+	}
+	bus.Start(t.Context())()
+	bus.Stop()
+}

@@ -1,0 +1,86 @@
+# Local end-to-end Aegis stack: Aegis reverse proxy + echo origin + sidecar Prometheus + Grafana.
+# Run from the repository root:
+#   docker compose -f examples/docker-compose.yml up --build
+#
+# Endpoints:
+#   http://127.0.0.1:8080  -> Aegis edge proxy (forwarding to traefik/whoami origin)
+#   http://127.0.0.1:9095  -> Aegis Console (Mantine Web UI over loopback Control API)
+#   http://127.0.0.1:9091  -> Prometheus UI (scrapes Aegis loopback 127.0.0.1:9090/metrics via shared netns)
+#   http://127.0.0.1:3000  -> Grafana with pre-provisioned "Aegis Edge Overview" dashboard
+
+services:
+  origin:
+    image: docker.io/traefik/whoami:v1.10
+    command: ["--port", "8081"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+
+  aegis:
+    build:
+      context: ..
+    command: ["--config", "/etc/aegis/aegis.yaml"]
+    depends_on: [origin]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    stop_grace_period: 20s
+    ports:
+      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:9095:9095" # Aegis Console (Mantine Web UI) served from shared sidecar network namespace
+      - "127.0.0.1:9091:9091" # Prometheus UI served from the shared sidecar network namespace
+    volumes:
+      - ./compose:/etc/aegis:ro
+      - aegis-data:/var/lib/aegis
+
+  # Sidecar Mantine Web UI + thin Go BFF shares Aegis's netns so plaintext admin_listen stays loopback-only (ADR-0006).
+  aegis-ui:
+    build:
+      context: ../ui
+    network_mode: "service:aegis"
+    depends_on: [aegis]
+    environment:
+      AEGIS_UI_LISTEN: "0.0.0.0:9095"
+      AEGIS_UI_ALLOW_ANONYMOUS: "true" # Localhost port-published only (127.0.0.1:9095); set AEGIS_UI_PASSWORD for remote use.
+      AEGIS_UI_COOKIE_SECURE: "false"
+      AEGIS_ADDR: "http://127.0.0.1:9090"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+
+  # Sidecar Prometheus shares Aegis's network namespace so plaintext admin_listen remains loopback-only (ADR-0006).
+  prometheus:
+    image: docker.io/prom/prometheus:v3.2.1
+    network_mode: "service:aegis"
+    depends_on: [aegis]
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--storage.tsdb.retention.size=256MB"
+      - "--web.listen-address=0.0.0.0:9091"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - ./compose/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+
+  grafana:
+    image: docker.io/grafana/grafana:11.5.2
+    depends_on: [prometheus]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: "Viewer"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: "/var/lib/grafana/dashboards/aegis-overview.json"
+    volumes:
+      - ./compose/grafana-datasources.yml:/etc/grafana/provisioning/datasources/prometheus.yml:ro
+      - ./compose/grafana-dashboards.yml:/etc/grafana/provisioning/dashboards/aegis.yml:ro
+      - ../deploy/grafana/aegis-overview.json:/var/lib/grafana/dashboards/aegis-overview.json:ro
+
+volumes:
+  aegis-data:
+  prometheus-data:

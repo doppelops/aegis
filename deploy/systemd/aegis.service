@@ -1,0 +1,60 @@
+[Unit]
+Description=Aegis HTTP edge bot-mitigation reverse proxy
+Documentation=https://github.com/doppelops/aegis
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+ConfigurationDirectory=aegis
+ConfigurationDirectoryMode=0755
+# Writable state/runtime dirs for optional bbolt store (/var/lib/aegis/aegis.db)
+# and Unix admin socket (/run/aegis/aegis.sock).
+StateDirectory=aegis
+StateDirectoryMode=0750
+RuntimeDirectory=aegis
+RuntimeDirectoryMode=0750
+
+# Deliver root-owned 0600 secrets (keys.json, admin.tokens, TLS key) via a
+# drop-in (`systemctl edit aegis`) using systemd credentials so they never need
+# world-readable permissions under DynamicUser=yes:
+#   LoadCredential=keys.json:/etc/aegis/keys.json
+#   LoadCredential=admin.tokens:/etc/aegis/admin.tokens
+#   LoadCredential=tls.key:/etc/aegis/tls.key
+# Then reference /run/credentials/aegis.service/{keys.json,admin.tokens,tls.key}
+# in aegis.yaml (rotating LoadCredential files requires `systemctl restart aegis`).
+
+ExecStart=/usr/bin/aegis --config /etc/aegis/aegis.yaml
+ExecReload=/bin/kill -HUP $MAINPID
+
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+
+# Hardening
+NoNewPrivileges=yes
+UMask=0077
+ProtectSystem=strict
+ProtectHome=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+
+[Install]
+WantedBy=multi-user.target

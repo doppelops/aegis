@@ -1,0 +1,88 @@
+package config
+
+import (
+	"fmt"
+	"slices"
+)
+
+// PresetNames lists the supported built-in starter policy presets in documentation order.
+var PresetNames = []string{"public-discovery", "link-previews", "common-probes", "ai-scrapers"}
+
+var builtinPresets = map[string][]RuleConfig{
+	"public-discovery": {
+		{
+			ID:     "preset:public-discovery:acme",
+			Paths:  StringList{"/.well-known/acme-challenge/*"},
+			Action: "allow",
+		},
+		{
+			ID: "preset:public-discovery:meta",
+			Paths: StringList{
+				"/robots.txt", "/sitemap*.xml",
+				"/llms.txt", "/llms-full.txt",
+				"/feed.xml", "/rss.xml", "/atom.xml", "/favicon.ico",
+				"/.well-known/security.txt", "/.well-known/mcp.json",
+				"/.well-known/api-catalog", "/.well-known/openid-configuration",
+			},
+			Methods: StringList{"GET", "HEAD"},
+			// skip_challenge lets crawlers fetch discovery files unchallenged while still enforcing
+			// hard denies, blocklists, and deny-threshold behavioral floods.
+			Action: "skip_challenge",
+		},
+	},
+	"link-previews": {
+		{
+			ID:      "preset:link-previews:unfurlers",
+			Methods: StringList{"GET", "HEAD"},
+			// UA-based skip_challenge (spoofable for challenge-tier rules until paired with v0.3
+			// verified-crawler safelists / Web Bot Auth); still honors deny rules, blocklists, and bans.
+			Action: "skip_challenge",
+			CEL:    `regex(req.ua, "(?i)(Slackbot|Discordbot|Twitterbot|LinkedInBot|facebookexternalhit|Facebot|WhatsApp|TelegramBot|Bluesky|Mastodon|Applebot)")`,
+		},
+	},
+	"common-probes": {
+		{
+			ID: "preset:common-probes:paths",
+			Paths: StringList{
+				"/.env", "/.env.*", "/.git/*", "/.svn/*", "/.hg/*", "/.DS_Store",
+				"/wp-login.php", "/xmlrpc.php",
+				"/phpmyadmin/*", "/phpMyAdmin/*", "/pma/*", "/actuator/*", "/cgi-bin/*",
+			},
+			Action: "deny",
+		},
+	},
+	"ai-scrapers": {
+		{
+			ID:     "preset:ai-scrapers:crawlers",
+			Weight: 55,
+			CEL:    `regex(req.ua, "(?i)(GPTBot|OAI-SearchBot|ChatGPT-User|ClaudeBot|Claude-Web|anthropic-ai|CCBot|Bytespider|Amazonbot|PetalBot|Diffbot|ImagesiftBot|Meta-ExternalAgent|Meta-ExternalFetcher|PerplexityBot|YouBot|Omgilibot|Scrapy|HeadlessChrome/)")`,
+		},
+		{
+			ID:     "preset:ai-scrapers:http-clients",
+			Weight: 35,
+			CEL:    `regex(req.ua, "(?i)^(python-requests|python-urllib|Go-http-client|libwww-perl|Wget|axios|node-fetch)/")`,
+		},
+	},
+}
+
+// ExpandProfileRules validates prof.Presets and returns prof.Rules followed by expanded preset rules.
+func ExpandProfileRules(prof ProfileConfig) ([]RuleConfig, error) {
+	if len(prof.Presets) == 0 {
+		return prof.Rules, nil
+	}
+	seen := make([]string, 0, len(prof.Presets))
+	out := make([]RuleConfig, 0, len(prof.Rules)+len(prof.Presets)*2)
+	out = append(out, prof.Rules...)
+	for _, name := range prof.Presets {
+		if slices.Contains(seen, name) {
+			return nil, fmt.Errorf("duplicate policy preset %q", name)
+		}
+		presetRules, ok := builtinPresets[name]
+		if !ok {
+			return nil, fmt.Errorf("unknown policy preset %q (allowed: %v)", name, PresetNames)
+		}
+		seen = append(seen, name)
+		out = append(out, presetRules...)
+	}
+	return out, nil
+}
