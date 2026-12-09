@@ -55,9 +55,13 @@ func (c Config) validateServer() error {
 	return nil
 }
 
-// AdminMTLSEnabled reports whether all three admin mTLS files are configured.
+// AdminMTLSEnabled reports whether all three admin mTLS materials (CA, server cert, server key) are configured.
 func (s ServerConfig) AdminMTLSEnabled() bool {
-	return s.Admin.MTLSClientCAFile != "" && s.Admin.TLSCertFile != "" && s.Admin.TLSKeyFile != ""
+	a := s.Admin
+	hasCA := a.MTLSClientCAFile != "" || a.MTLSClientCAEnv != ""
+	hasCert := a.TLSCertFile != "" || a.TLSCertEnv != ""
+	hasKey := a.TLSKeyFile != "" || a.TLSKeyEnv != ""
+	return hasCA && hasCert && hasKey
 }
 
 func (c Config) validateAdminAndTLS() error {
@@ -82,15 +86,33 @@ func (c Config) validateAdminAndTLS() error {
 
 func (c Config) validateAdminMTLS() error {
 	a := c.Server.Admin
-	anyMTLS := a.MTLSClientCAFile != "" || a.TLSCertFile != "" || a.TLSKeyFile != ""
+	if err := checkMutualExclusion(a.MTLSClientCAFile, a.MTLSClientCAEnv, "mtls_client_ca"); err != nil {
+		return err
+	}
+	if err := checkMutualExclusion(a.TLSCertFile, a.TLSCertEnv, "tls_cert"); err != nil {
+		return err
+	}
+	if err := checkMutualExclusion(a.TLSKeyFile, a.TLSKeyEnv, "tls_key"); err != nil {
+		return err
+	}
+	anyMTLS := a.MTLSClientCAFile != "" || a.MTLSClientCAEnv != "" ||
+		a.TLSCertFile != "" || a.TLSCertEnv != "" ||
+		a.TLSKeyFile != "" || a.TLSKeyEnv != ""
 	if anyMTLS && !c.Server.AdminMTLSEnabled() {
-		return errors.New("config: server.admin mTLS requires all three of mtls_client_ca_file, tls_cert_file, and tls_key_file")
+		return errors.New("config: server.admin mTLS requires all three of mtls_client_ca_file/_env, tls_cert_file/_env, and tls_key_file/_env")
 	}
 	if !anyMTLS {
 		return ValidateLoopbackAddr(c.Server.AdminListen)
 	}
 	if _, _, err := net.SplitHostPort(c.Server.AdminListen); err != nil {
 		return fmt.Errorf("config: invalid server.admin_listen %q: %w", c.Server.AdminListen, err)
+	}
+	return nil
+}
+
+func checkMutualExclusion(fileVal, envVal, name string) error {
+	if fileVal != "" && envVal != "" {
+		return fmt.Errorf("config: server.admin cannot set both %s_file and %s_env", name, name)
 	}
 	return nil
 }

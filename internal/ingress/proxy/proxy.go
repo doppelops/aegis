@@ -146,10 +146,15 @@ func (h *Handler) PrepareReload(snap engine.RuntimeSnapshot) (func(), error) {
 			return nil, err
 		}
 		routeName := rt.Name
+		rewriteHost := rt.RewriteHost
 		rp := &httputil.ReverseProxy{
 			Rewrite: func(pr *httputil.ProxyRequest) {
 				pr.SetURL(target)
-				pr.Out.Host = pr.In.Host
+				if rewriteHost {
+					pr.Out.Host = target.Host
+				} else {
+					pr.Out.Host = pr.In.Host
+				}
 				pr.SetXForwarded()
 				if pr.Out.Body != nil && pr.Out.Body != http.NoBody {
 					readNs, _ := pr.In.Context().Value(bodyReadNsKey{}).(*atomic.Int64)

@@ -34,8 +34,9 @@ const (
 
 // Config configures a Control API client over a Unix socket, loopback TCP URL, or remote TLS 1.3 mTLS URL.
 type Config struct {
-	Socket, BaseURL, Token      string
-	TLSCACert, TLSCert, TLSKey string
+	Socket, BaseURL, Token            string
+	TLSCACert, TLSCert, TLSKey        string
+	TLSCACertPEM, TLSCertPEM, TLSKeyPEM string
 }
 
 // APIError is returned when the Control API responds with a non-2xx HTTP status.
@@ -135,7 +136,8 @@ func New(cfg Config) (*Client, error) {
 }
 
 func configureTransport(tr *http.Transport, cfg Config) (string, error) {
-	anyMTLS := cfg.TLSCACert != "" || cfg.TLSCert != "" || cfg.TLSKey != ""
+	anyMTLS := cfg.TLSCACert != "" || cfg.TLSCert != "" || cfg.TLSKey != "" ||
+		cfg.TLSCACertPEM != "" || cfg.TLSCertPEM != "" || cfg.TLSKeyPEM != ""
 	if cfg.Socket != "" {
 		if anyMTLS {
 			return "", errors.New("apiclient: cannot combine Unix socket with mTLS flags")
@@ -145,7 +147,7 @@ func configureTransport(tr *http.Transport, cfg Config) (string, error) {
 		return "http://localhost", nil
 	}
 	if anyMTLS {
-		tlsCfg, err := buildMTLSConfig(cfg.TLSCACert, cfg.TLSCert, cfg.TLSKey)
+		tlsCfg, err := buildMTLSConfig(cfg)
 		if err != nil {
 			return "", err
 		}
@@ -161,25 +163,49 @@ func configureTransport(tr *http.Transport, cfg Config) (string, error) {
 	return baseURL, nil
 }
 
-func buildMTLSConfig(caFile, certFile, keyFile string) (*tls.Config, error) {
-	if caFile == "" || certFile == "" || keyFile == "" {
+func resolveClientPEM(filePath, rawPEM, label string) ([]byte, error) {
+	switch {
+	case filePath != "" && rawPEM != "":
+		return nil, fmt.Errorf("apiclient: cannot set both file and PEM value for %s", label)
+	case filePath != "":
+		data, err := config.ReadBoundedRegularFile(filePath, maxPEMBytes)
+		if err != nil {
+			return nil, fmt.Errorf("apiclient: read %s: %w", label, err)
+		}
+		return data, nil
+	case rawPEM != "":
+		data, err := config.DecodePEMValue(rawPEM, maxPEMBytes)
+		if err != nil {
+			return nil, fmt.Errorf("apiclient: decode %s: %w", label, err)
+		}
+		return data, nil
+	default:
 		return nil, errors.New("apiclient: mTLS requires all three of ca-cert, client-cert, and client-key")
 	}
-	caPEM, err := config.ReadBoundedRegularFile(caFile, maxPEMBytes)
-	if err != nil {
-		return nil, fmt.Errorf("apiclient: read CA cert: %w", err)
+}
+
+func buildMTLSConfig(cfg Config) (*tls.Config, error) {
+	hasCA := cfg.TLSCACert != "" || cfg.TLSCACertPEM != ""
+	hasCert := cfg.TLSCert != "" || cfg.TLSCertPEM != ""
+	hasKey := cfg.TLSKey != "" || cfg.TLSKeyPEM != ""
+	if !hasCA || !hasCert || !hasKey {
+		return nil, errors.New("apiclient: mTLS requires all three of ca-cert, client-cert, and client-key")
 	}
-	certPEM, err := config.ReadBoundedRegularFile(certFile, maxPEMBytes)
+	caPEM, err := resolveClientPEM(cfg.TLSCACert, cfg.TLSCACertPEM, "CA cert")
 	if err != nil {
-		return nil, fmt.Errorf("apiclient: read client cert: %w", err)
+		return nil, err
 	}
-	keyPEM, err := config.ReadBoundedRegularFile(keyFile, maxPEMBytes)
+	certPEM, err := resolveClientPEM(cfg.TLSCert, cfg.TLSCertPEM, "client cert")
 	if err != nil {
-		return nil, fmt.Errorf("apiclient: read client key: %w", err)
+		return nil, err
+	}
+	keyPEM, err := resolveClientPEM(cfg.TLSKey, cfg.TLSKeyPEM, "client key")
+	if err != nil {
+		return nil, err
 	}
 	pool := x509.NewCertPool()
 	if !pool.AppendCertsFromPEM(caPEM) {
-		return nil, errors.New("apiclient: CA cert file contained no valid PEM certificates")
+		return nil, errors.New("apiclient: CA cert contained no valid PEM certificates")
 	}
 	cert, err := tls.X509KeyPair(certPEM, keyPEM)
 	if err != nil {

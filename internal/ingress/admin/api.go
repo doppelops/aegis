@@ -181,7 +181,7 @@ const redactedSentinel = "[REDACTED]"
 
 func secretPointers(cfg *config.Config) []*string {
 	return []*string{
-		&cfg.Server.Admin.TokenEnv, &cfg.Server.Admin.TokenFile, &cfg.Server.Admin.TLSKeyFile, &cfg.Server.TLS.KeyFile,
+		&cfg.Server.Admin.TokenEnv, &cfg.Server.Admin.TokenFile, &cfg.Server.Admin.TLSKeyFile, &cfg.Server.Admin.TLSKeyEnv, &cfg.Server.TLS.KeyFile,
 		&cfg.Identity.TrustedSecretEnv, &cfg.Identity.TrustedSecretFile, &cfg.Challenge.Token.SigningKeysFile,
 		&cfg.CrowdSec.APIKeyEnv, &cfg.CrowdSec.APIKeyFile,
 		&cfg.CrowdSec.PasswordEnv, &cfg.CrowdSec.PasswordFile,

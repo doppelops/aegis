@@ -29,16 +29,30 @@ type hs256KeyRec struct {
 func runKeygen(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("aegis keygen", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	var outPath string
-	var force, adminToken bool
+	var outPath, outDir, hosts string
+	var force, adminToken, mtls bool
+	var validFor time.Duration
 	fs.StringVar(&outPath, "out", "", "output file path written with 0600 permissions (recommended over stdout redirection)")
-	fs.BoolVar(&force, "force", false, "atomically replace an existing --out file (discards prior keys)")
+	fs.BoolVar(&force, "force", false, "atomically replace an existing --out or --mtls file (discards prior keys)")
 	fs.BoolVar(&adminToken, "admin-token", false, "generate a 256-bit aegis_adm_ bearer token instead of keys.json")
+	fs.BoolVar(&mtls, "mtls", false, "generate a dedicated P-384 admin mTLS bundle (CA, server, and client certs/keys) in --out-dir")
+	fs.StringVar(&outDir, "out-dir", "", "output directory for --mtls PEM files (written with 0600 permissions)")
+	fs.StringVar(&hosts, "hosts", "localhost,127.0.0.1,::1", "comma-separated DNS names and IPs for --mtls server certificate SANs")
+	fs.DurationVar(&validFor, "valid-for", defaultMTLSValidFor, "leaf certificate validity duration for --mtls (default 8760h / 365d)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {
 		return fmt.Errorf("keygen: unexpected positional arguments: %v", fs.Args())
+	}
+	if mtls {
+		if adminToken || outPath != "" {
+			return errors.New("keygen: --mtls cannot be combined with --admin-token or --out")
+		}
+		return runMTLSKeygen(outDir, hosts, validFor, force, stdout)
+	}
+	if outDir != "" {
+		return errors.New("keygen: --out-dir is only valid with --mtls")
 	}
 	var outFlagSet bool
 	fs.Visit(func(f *flag.Flag) {

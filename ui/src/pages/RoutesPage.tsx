@@ -12,6 +12,7 @@ import {
   Select,
   SimpleGrid,
   Stack,
+  Switch,
   Table,
   Text,
   Textarea,
@@ -71,6 +72,7 @@ export function RoutesPage({ cfg, canApply, saving, onSave, onValidate }: Props)
   const [rHosts, setRHosts] = useState('');
   const [rPaths, setRPaths] = useState('');
   const [rProfile, setRProfile] = useState('default');
+  const [rRewriteHost, setRRewriteHost] = useState(false);
   const [modalErr, setModalErr] = useState<string | null>(null);
 
   useEffect(() => {
@@ -114,6 +116,7 @@ export function RoutesPage({ cfg, canApply, saving, onSave, onValidate }: Props)
     setRHosts('');
     setRPaths('');
     setRProfile(profileNames[0] ?? 'default');
+    setRRewriteHost(false);
     setModalErr(null);
     open();
   };
@@ -126,6 +129,7 @@ export function RoutesPage({ cfg, canApply, saving, onSave, onValidate }: Props)
     setRHosts((r.hosts ?? []).join(', '));
     setRPaths((r.paths ?? []).join(', '));
     setRProfile(r.profile || 'default');
+    setRRewriteHost(Boolean(r.rewrite_host));
     setModalErr(null);
     open();
   };
@@ -143,6 +147,7 @@ export function RoutesPage({ cfg, canApply, saving, onSave, onValidate }: Props)
       upstream,
       profile: rProfile.trim() || 'default',
     };
+    if (rRewriteHost) r.rewrite_host = true;
     const hosts = splitLinesOrCommas(rHosts);
     const paths = splitLinesOrCommas(rPaths);
     if (hosts.length) r.hosts = hosts;
@@ -469,6 +474,12 @@ export function RoutesPage({ cfg, canApply, saving, onSave, onValidate }: Props)
               data={profileNames}
               value={rProfile}
               onChange={(v) => v && setRProfile(v)}
+            />
+            <Switch
+              label="Rewrite outbound Host header to upstream host"
+              description="Required when proxying to Render, Fly, Cloud Run, or SNI-routed HTTPS upstreams"
+              checked={rRewriteHost}
+              onChange={(e) => setRRewriteHost(e.currentTarget.checked)}
             />
             <Group justify="flex-end" mt="sm">
               <Button variant="default" onClick={close}>Cancel</Button>

@@ -71,9 +71,10 @@ Download signed tarballs from [GitHub Releases](https://github.com/doppelops/aeg
 CGO_ENABLED=0 go build -o bin/aegis ./cmd/aegis
 CGO_ENABLED=0 go build -o bin/aegisctl ./cmd/aegisctl
 
-# Generate 0600 signing keys and an admin bearer token
+# Generate 0600 signing keys, an admin bearer token, and an optional P-384 mTLS bundle
 ./bin/aegis keygen --out keys.json
 ./bin/aegis keygen --admin-token --out admin.tokens
+./bin/aegis keygen --mtls --hosts aegis,localhost,127.0.0.1 --out-dir ./certs
 
 # Run Aegis and inspect live state with aegisctl
 ./bin/aegis --config examples/basic.yaml
@@ -88,9 +89,10 @@ CGO_ENABLED=0 go build -o bin/aegisctl ./cmd/aegisctl
 - [examples/verified-crawlers.yaml](examples/verified-crawlers.yaml): verified crawler presets and RFC 9421 Web Bot Auth
 - [examples/presets.yaml](examples/presets.yaml): built-in AI-scraper, probe, and link-preview presets
 - [examples/forward-auth.yaml](examples/forward-auth.yaml): Traefik, Nginx, and Caddy `forward-auth` with redirect challenges
+- [examples/remote-mtls.yaml](examples/remote-mtls.yaml): separate-server or PaaS deployment with TLS 1.3 mTLS Control API loaded from env vars
 - [deploy/systemd/aegis.service](deploy/systemd/aegis.service): hardened `DynamicUser=yes` systemd unit (`LoadCredential=` ready)
 
-> **Kubernetes and admin listener:** Plaintext `admin_listen` (`/healthz`, `/readyz`, `/metrics`, `/api/v1/*`) binds to loopback (`127.0.0.1:9090`). Non-loopback admin access requires TLS 1.3 mTLS ([ADR-0006](docs/adr/0006-crypto-agility-pq-readiness-and-admin-auth.md)). For Kubernetes pods running the `distroless/static:nonroot` image, use a `tcpSocket` probe or a co-located sidecar in the same pod network namespace.
+> **Remote admin and PaaS deployments:** Plaintext `admin_listen` (`/healthz`, `/readyz`, `/metrics`, `/api/v1/*`) binds only to loopback (`127.0.0.1:9090`). When `aegis` and `aegis-ui` (or `aegisctl`) run on separate servers or PaaS services (such as Render, Railway, or Fly), generate a P-384 mTLS bundle with `aegis keygen --mtls --hosts <aegis-host> --out-dir ./certs` and supply the PEMs via files (`*_file`) or env vars (`mtls_client_ca_env`, `tls_cert_env`, `tls_key_env` on `aegis`; `AEGIS_CA_CERT_PEM`, `AEGIS_CLIENT_CERT_PEM`, `AEGIS_CLIENT_KEY_PEM` on `aegis-ui` and `aegisctl`, accepting raw PEM or base64). See [examples/remote-mtls.yaml](examples/remote-mtls.yaml) and [ADR-0006](docs/adr/0006-crypto-agility-pq-readiness-and-admin-auth.md). For Kubernetes pods running `distroless/static:nonroot`, use a `tcpSocket` probe or a co-located sidecar in the same pod network namespace.
 
 ---
 

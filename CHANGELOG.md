@@ -2,6 +2,13 @@
 
 All notable changes to Aegis are documented in this file. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- **One-command P-384 mTLS bundle generator:** `aegis keygen --mtls --hosts <names/ips> --out-dir <dir>` creates a dedicated `0600` P-384 CA, server cert/key, and client cert/key using Go stdlib only.
+- **Env-var mTLS PEM support for separate-server and PaaS deployments:** Added `server.admin.mtls_client_ca_env`, `tls_cert_env`, and `tls_key_env` (redacted in `/api/v1/config`) on `aegis`, plus `AEGIS_CA_CERT_PEM`, `AEGIS_CLIENT_CERT_PEM`, and `AEGIS_CLIENT_KEY_PEM` on `aegis-ui` and `aegisctl` (accepting raw PEM, `\n`-escaped PEM, or base64 PEM), alongside [examples/remote-mtls.yaml](examples/remote-mtls.yaml).
+- **Per-route outbound `Host` rewriting:** Added `server.proxy.routes[].rewrite_host` (default `false`) in config and the Web Console Routes editor so Aegis can proxy cleanly to Render, Fly, Cloud Run, and SNI-routed HTTPS upstreams while preserving `X-Forwarded-Host`.
+
 ## [0.3.0] - 2026-12-08
 
 ### Added

@@ -2,13 +2,24 @@ package main
 
 import (
 	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/base64"
+	"encoding/pem"
 	"io"
+	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestBFFSecurityHostRebindingTransportCSRFLogoutAndSSE(t *testing.T) {
@@ -165,4 +176,99 @@ func TestBFFSecurityHostRebindingTransportCSRFLogoutAndSSE(t *testing.T) {
 	if recHTTPSOrigin.Code == http.StatusForbidden {
 		t.Fatalf("anonymous cookieSecure=true https Origin = %d, want non-403", recHTTPSOrigin.Code)
 	}
+}
+
+func TestBFFMTLSEnvPEMHandshake(t *testing.T) {
+	staticDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(staticDir, "index.html"), []byte("<html>ok</html>"), 0o600); err != nil {
+		t.Fatalf("write index.html: %v", err)
+	}
+	caPEM, srvCert, cliCertPEM, cliKeyPEM := makeTestMTLS(t)
+
+	// Mutual exclusion: setting both file path and PEM env must fail closed.
+	if _, err := newServer(config{
+		listen: "127.0.0.1:9095", aegisAddr: "https://127.0.0.1:9090", staticDir: staticDir,
+		caCert: "/tmp/ca.crt", caCertPEM: string(caPEM), clientCertPEM: string(cliCertPEM), clientKeyPEM: string(cliKeyPEM),
+	}, nil); err == nil {
+		t.Fatal("expected error when both caCert and caCertPEM are set")
+	}
+
+	caPool := x509.NewCertPool()
+	caPool.AppendCertsFromPEM(caPEM)
+	upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 || r.Header.Get("Authorization") != "Bearer tok-123" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"ready":true}`)
+	}))
+	upstream.TLS = &tls.Config{
+		MinVersion:   tls.VersionTLS13,
+		ClientAuth:   tls.RequireAndVerifyClientCert,
+		ClientCAs:    caPool,
+		Certificates: []tls.Certificate{srvCert},
+	}
+	upstream.StartTLS()
+	defer upstream.Close()
+
+	srv, err := newServer(config{
+		listen:        "127.0.0.1:9095",
+		aegisAddr:     upstream.URL,
+		tokenEnv:      "tok-123",
+		caCertPEM:     base64.StdEncoding.EncodeToString(caPEM),
+		clientCertPEM: strings.ReplaceAll(string(cliCertPEM), "\n", `\n`),
+		clientKeyPEM:  string(cliKeyPEM),
+		staticDir:     staticDir,
+	}, nil)
+	if err != nil {
+		t.Fatalf("newServer mTLS env PEM: %v", err)
+	}
+	defer func() { _ = srv.Close() }()
+
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:9095/api/v1/status", nil)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"ready":true`) {
+		t.Fatalf("mTLS env PEM status = (%d, %q), want 200 ready=true", rec.Code, rec.Body.String())
+	}
+}
+
+func makeTestMTLS(t *testing.T) ([]byte, tls.Certificate, []byte, []byte) {
+	t.Helper()
+	now := time.Now().UTC()
+	caKey, _ := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	caTmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "test-ca"},
+		NotBefore: now.Add(-time.Minute), NotAfter: now.Add(time.Hour),
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
+	}
+	caDER, err := x509.CreateCertificate(rand.Reader, caTmpl, caTmpl, &caKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatalf("create ca: %v", err)
+	}
+	caCert, _ := x509.ParseCertificate(caDER)
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER})
+
+	issue := func(serial int64, eku x509.ExtKeyUsage, ips []net.IP) ([]byte, []byte) {
+		k, _ := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+		tmpl := &x509.Certificate{
+			SerialNumber: big.NewInt(serial), Subject: pkix.Name{CommonName: "leaf"},
+			NotBefore: now.Add(-time.Minute), NotAfter: now.Add(time.Hour),
+			KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{eku}, IPAddresses: ips,
+		}
+		der, err := x509.CreateCertificate(rand.Reader, tmpl, caCert, &k.PublicKey, caKey)
+		if err != nil {
+			t.Fatalf("create leaf: %v", err)
+		}
+		kDER, _ := x509.MarshalPKCS8PrivateKey(k)
+		return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: kDER})
+	}
+	srvCertPEM, srvKeyPEM := issue(2, x509.ExtKeyUsageServerAuth, []net.IP{net.ParseIP("127.0.0.1")})
+	srvTLS, err := tls.X509KeyPair(srvCertPEM, srvKeyPEM)
+	if err != nil {
+		t.Fatalf("server keypair: %v", err)
+	}
+	cliCertPEM, cliKeyPEM := issue(3, x509.ExtKeyUsageClientAuth, nil)
+	return caPEM, srvTLS, cliCertPEM, cliKeyPEM
 }

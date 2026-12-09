@@ -10,7 +10,7 @@ This guide explains how `aegis.yaml` works at runtime: evaluation precedence, st
 ## 1. Design principles
 
 1. **Strict schema (`KnownFields(true)`):** Unknown YAML keys fail startup and reject reloads. Use [docs/reference/config.schema.json](reference/config.schema.json) for editor autocomplete and validation.
-2. **No inline secrets:** Every secret uses `*_file` (path to a `0600` regular file, compatible with systemd `LoadCredential` and Kubernetes Secrets) or `*_env` (environment variable name). `GET /api/v1/config` redacts all secret references to `"[REDACTED]"`.
+2. **No inline secrets:** Every secret uses `*_file` (path to a `0600` regular file, compatible with systemd `LoadCredential`, Render Secret Files, and Kubernetes Secrets) or `*_env` (environment variable name; admin mTLS `*_env` fields accept raw multiline PEM, `\n`-escaped PEM, or base64-encoded PEM). `GET /api/v1/config` redacts all secret references to `"[REDACTED]"`.
 3. **Explicit `enforce` vs. `shadow` mode:** Set globally (`server.enforcement`), per route profile, or per terminal (`allow`/`deny`) rule. In `shadow` mode, Aegis runs the full pipeline, writes structured audit logs and `mode="shadow"` metrics, and forwards the request to the origin.
 
 ---

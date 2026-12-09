@@ -20,10 +20,22 @@ type MTLSListener struct {
 	cfg atomic.Pointer[tls.Config]
 }
 
-// NewMTLSListener validates and loads server cert/key and client CA bundle, returning a TLS 1.3 mTLS listener.
+// MTLSSources selects PEM files or env vars for admin TLS 1.3 mutual authentication.
+type MTLSSources struct {
+	CertFile, CertEnv string
+	KeyFile, KeyEnv   string
+	CAFile, CAEnv     string
+}
+
+// NewMTLSListener validates and loads server cert/key and client CA bundle from files, returning a TLS 1.3 mTLS listener.
 func NewMTLSListener(inner net.Listener, certFile, keyFile, caFile string) (*MTLSListener, error) {
+	return NewMTLSListenerFromSources(inner, MTLSSources{CertFile: certFile, KeyFile: keyFile, CAFile: caFile})
+}
+
+// NewMTLSListenerFromSources validates and loads admin mTLS PEMs from files or env vars, returning a TLS 1.3 mTLS listener.
+func NewMTLSListenerFromSources(inner net.Listener, src MTLSSources) (*MTLSListener, error) {
 	l := &MTLSListener{}
-	commit, err := l.PrepareReload(certFile, keyFile, caFile)
+	commit, err := l.PrepareReloadSources(src)
 	if err != nil {
 		return nil, err
 	}
@@ -37,17 +49,22 @@ func NewMTLSListener(inner net.Listener, certFile, keyFile, caFile string) (*MTL
 	return l, nil
 }
 
-// PrepareReload loads and validates a replacement server cert/key and client CA pool without disrupting live traffic.
+// PrepareReload loads and validates replacement mTLS PEM files without disrupting live traffic.
 func (l *MTLSListener) PrepareReload(certFile, keyFile, caFile string) (func(), error) {
-	certPEM, err := config.ReadBoundedRegularFile(certFile, maxPEMFileBytes)
+	return l.PrepareReloadSources(MTLSSources{CertFile: certFile, KeyFile: keyFile, CAFile: caFile})
+}
+
+// PrepareReloadSources loads and validates replacement mTLS PEMs (file or env) without disrupting live traffic.
+func (l *MTLSListener) PrepareReloadSources(src MTLSSources) (func(), error) {
+	certPEM, err := config.ResolvePEM(src.CertEnv, src.CertFile, maxPEMFileBytes)
 	if err != nil {
 		return nil, fmt.Errorf("admin mTLS cert: %w", err)
 	}
-	keyPEM, err := config.ReadBoundedRegularFile(keyFile, maxPEMFileBytes)
+	keyPEM, err := config.ResolvePEM(src.KeyEnv, src.KeyFile, maxPEMFileBytes)
 	if err != nil {
 		return nil, fmt.Errorf("admin mTLS key: %w", err)
 	}
-	caPEM, err := config.ReadBoundedRegularFile(caFile, maxPEMFileBytes)
+	caPEM, err := config.ResolvePEM(src.CAEnv, src.CAFile, maxPEMFileBytes)
 	if err != nil {
 		return nil, fmt.Errorf("admin mTLS client CA: %w", err)
 	}

@@ -25,7 +25,7 @@ Three design constraints shape Aegis's cryptography and control plane:
    - Web Bot Auth (RFC 9421) uses stdlib `crypto/ed25519` with `alg` and `kid` JWK directory envelopes.
 4. **Machine-only `/api/v1/*` auth in `cmd/aegis`:**
    - `cmd/aegis` ships without embedded UI or TUI dependencies; `cmd/aegisctl` and `ui/` are separate processes.
-   - `/api/v1/*` accepts a Unix domain socket (`0660`), loopback TCP (`127.0.0.1` or `[::1]`) with a 256-bit Bearer token (SHA-256 digest compared with `crypto/subtle.ConstantTimeCompare`, required for writes), or non-loopback TCP with TLS 1.3 mTLS (`mtls_client_ca_file`, `tls_cert_file`, `tls_key_file`). Cleartext non-loopback TCP fails closed at startup.
+   - `/api/v1/*` accepts a Unix domain socket (`0660`), loopback TCP (`127.0.0.1` or `[::1]`) with a 256-bit Bearer token (SHA-256 digest compared with `crypto/subtle.ConstantTimeCompare`, required for writes), or non-loopback TCP with TLS 1.3 mTLS (`mtls_client_ca_file`/`_env`, `tls_cert_file`/`_env`, `tls_key_file`/`_env`) plus Bearer auth, enabling `aegis`, `aegis-ui`, and `aegisctl` to run on separate servers or PaaS services without cleartext admin traffic. `aegis keygen --mtls` generates a dedicated P-384 CA, server, and client bundle in one command. Cleartext non-loopback TCP fails closed at startup.
    - Rejects cookies on `/api/v1/*`, enforces strict `Host` checks against DNS rebinding, and denies CORS unless `cors_allowed_origins` is set.
 
 ## Consequences

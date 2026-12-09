@@ -59,6 +59,36 @@ func TestProxyExtractErrorReturns400(t *testing.T) {
 	}
 }
 
+func TestProxyRewriteHostOption(t *testing.T) {
+	var gotHost, gotXFH string
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotHost, gotXFH = r.Host, r.Header.Get("X-Forwarded-Host")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer origin.Close()
+	wantUpstreamHost := strings.TrimPrefix(origin.URL, "http://")
+
+	h, err := proxy.New(engine.New(nil, nil), rawPathExtractor{}, telemetry.NewMetrics(), nil, proxy.Options{})
+	if err != nil {
+		t.Fatalf("proxy.New: %v", err)
+	}
+	if err := h.Reload(engine.RuntimeSnapshot{
+		Routes: []engine.Route{
+			{Name: "preserve", Paths: []string{"/preserve"}, Upstream: origin.URL, RewriteHost: false},
+			{Name: "rewrite", Paths: []string{"/rewrite"}, Upstream: origin.URL, RewriteHost: true},
+		},
+	}); err != nil {
+		t.Fatalf("Reload: %v", err)
+	}
+
+	if rec := doRequest(h, "edge.example.com", "/preserve"); rec.Code != http.StatusOK || gotHost != "edge.example.com" {
+		t.Fatalf("preserve route: status=%d host=%q, want 200 edge.example.com", rec.Code, gotHost)
+	}
+	if rec := doRequest(h, "edge.example.com", "/rewrite"); rec.Code != http.StatusOK || gotHost != wantUpstreamHost || gotXFH != "edge.example.com" {
+		t.Fatalf("rewrite route: status=%d host=%q xfh=%q, want 200 %q edge.example.com", rec.Code, gotHost, gotXFH, wantUpstreamHost)
+	}
+}
+
 func TestProxyNewRequiresEngineAndExtractor(t *testing.T) {
 	if _, err := proxy.New(nil, rawPathExtractor{}, nil, nil, proxy.Options{}); err == nil {
 		t.Fatal("expected error when engine is nil")

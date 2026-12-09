@@ -62,9 +62,9 @@ Global flags (place before <command>):
 	socket := fs.String("socket", "", "Unix domain socket path (or AEGIS_SOCKET)")
 	addr := fs.String("addr", "", "Control API URL (loopback or remote https:// with mTLS; or AEGIS_ADDR)")
 	tokenFile := fs.String("token-file", "", "file containing admin bearer token (or AEGIS_TOKEN_FILE)")
-	caCert := fs.String("ca-cert", "", "PEM CA certificate for remote admin mTLS (or AEGIS_CA_CERT)")
-	clientCert := fs.String("client-cert", "", "PEM client certificate for remote admin mTLS (or AEGIS_CLIENT_CERT)")
-	clientKey := fs.String("client-key", "", "PEM client private key for remote admin mTLS (or AEGIS_CLIENT_KEY)")
+	caCert := fs.String("ca-cert", "", "PEM CA certificate path for remote admin mTLS (or AEGIS_CA_CERT / AEGIS_CA_CERT_PEM)")
+	clientCert := fs.String("client-cert", "", "PEM client certificate path for remote admin mTLS (or AEGIS_CLIENT_CERT / AEGIS_CLIENT_CERT_PEM)")
+	clientKey := fs.String("client-key", "", "PEM client private key path for remote admin mTLS (or AEGIS_CLIENT_KEY / AEGIS_CLIENT_KEY_PEM)")
 	jsonOut := fs.Bool("json", false, "output raw JSON (place global flags before subcommand)")
 	showVersion := fs.Bool("version", false, "print build version and exit")
 	if err := fs.Parse(args); err != nil {
@@ -124,20 +124,20 @@ func resolveClientConfig(fs *flag.FlagSet, cfg apiclient.Config, tokenFile strin
 	return cfg, nil
 }
 
-// applyMTLSEnv fills unset mTLS cert paths from env unless Unix socket or explicit --addr http://... is selected.
+// applyMTLSEnv fills unset mTLS cert paths/PEMs from env unless Unix socket or explicit --addr http://... is selected.
 func applyMTLSEnv(cfg *apiclient.Config, set map[string]bool, getenv func(string) string) {
 	explicitHTTP := set["addr"] && strings.HasPrefix(strings.ToLower(strings.TrimSpace(cfg.BaseURL)), "http://")
 	if cfg.Socket != "" || explicitHTTP {
 		return
 	}
 	if !set["ca-cert"] {
-		cfg.TLSCACert = getenv("AEGIS_CA_CERT")
+		cfg.TLSCACert, cfg.TLSCACertPEM = getenv("AEGIS_CA_CERT"), getenv("AEGIS_CA_CERT_PEM")
 	}
 	if !set["client-cert"] {
-		cfg.TLSCert = getenv("AEGIS_CLIENT_CERT")
+		cfg.TLSCert, cfg.TLSCertPEM = getenv("AEGIS_CLIENT_CERT"), getenv("AEGIS_CLIENT_CERT_PEM")
 	}
 	if !set["client-key"] {
-		cfg.TLSKey = getenv("AEGIS_CLIENT_KEY")
+		cfg.TLSKey, cfg.TLSKeyPEM = getenv("AEGIS_CLIENT_KEY"), getenv("AEGIS_CLIENT_KEY_PEM")
 	}
 }
 

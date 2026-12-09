@@ -22,9 +22,12 @@ Generated from `internal/config.Config` and `config.Default()`. Unknown keys are
 | `server.admin.writable` | `bool` | `false` | Enable POST/DELETE /api/v1/decisions (requires bearer token over TCP). |
 | `server.admin.token_env` | `string` | `""` | Environment variable name holding admin bearer token. |
 | `server.admin.token_file` | `string` | `""` | Path to 0600 file holding admin bearer token(s). |
-| `server.admin.mtls_client_ca_file` | `string` | `""` | Optional PEM client CA bundle enabling TLS 1.3 mTLS on admin_listen (allows non-loopback bind). |
+| `server.admin.mtls_client_ca_file` | `string` | `""` | Path to PEM client CA bundle enabling TLS 1.3 mTLS on admin_listen (allows non-loopback bind). |
+| `server.admin.mtls_client_ca_env` | `string` | `""` | Env var holding PEM (or base64 PEM) client CA bundle for admin_listen mTLS. |
 | `server.admin.tls_cert_file` | `string` | `""` | Path to PEM server certificate chain for admin_listen mTLS. |
+| `server.admin.tls_cert_env` | `string` | `""` | Env var holding PEM (or base64 PEM) server certificate chain for admin_listen mTLS. |
 | `server.admin.tls_key_file` | `string` | `""` | Path to PEM private key for admin_listen mTLS (recommended 0600; redacted in /api/v1/config). |
+| `server.admin.tls_key_env` | `string` | `""` | Env var holding PEM (or base64 PEM) private key for admin_listen mTLS (redacted in /api/v1/config). |
 | `server.admin.cors_allowed_origins` | `[]string` | `[]` | Explicitly allowed CORS origins (empty denies CORS). |
 | `server.admin.max_recent_events` | `int` | `1000` | Bounded ring buffer capacity for /api/v1/events. |
 | `server.tls` | `object` | — | Direct static-certificate TLS termination settings. |
@@ -40,6 +43,7 @@ Generated from `internal/config.Config` and `config.Default()`. Unknown keys are
 | `server.proxy.routes[].paths` | `[]string` | — | Path match patterns (exact or /prefix/*). |
 | `server.proxy.routes[].upstream` | `string` | — | Upstream http(s) origin URL (no userinfo). |
 | `server.proxy.routes[].profile` | `string` | — | Named policy profile attached to this route. |
+| `server.proxy.routes[].rewrite_host` | `bool` | — | Rewrite outbound Host header to the upstream URL host (required for Render, Fly, Cloud Run, and SNI-routed HTTPS upstreams). |
 | `server.forward_auth` | `object` | — | Forward-auth endpoint path and redirect challenge settings. |
 | `server.forward_auth.auth_path` | `string` | `"/_aegis/auth"` | Forward-auth verification path. |
 | `server.forward_auth.challenge_base_url` | `string` | `""` | Public base URL (https:// or loopback http://) for forward-auth challenge redirects. |

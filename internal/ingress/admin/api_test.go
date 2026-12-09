@@ -214,6 +214,9 @@ func TestControlAPIApplyRestoresRedactedSecrets(t *testing.T) {
 	cfg := config.Default()
 	cfg.Server.Admin.Writable = true
 	cfg.Server.Admin.TokenEnv = "AEGIS_REDACT_APPLY_TOK"
+	cfg.Server.Admin.MTLSClientCAEnv = "AEGIS_ADMIN_CA_PEM"
+	cfg.Server.Admin.TLSCertEnv = "AEGIS_ADMIN_CERT_PEM"
+	cfg.Server.Admin.TLSKeyEnv = "AEGIS_ADMIN_KEY_PEM"
 	cfg.Challenge.Token.SigningKeysFile = "/etc/aegis/keys.json"
 	cfg.Store.Redis.PasswordFile = "/etc/aegis/redis.pass"
 	cfg.Store.Redis.TLSEnabled = true
@@ -261,10 +264,11 @@ func TestControlAPIApplyRestoresRedactedSecrets(t *testing.T) {
 		t.Fatalf("PUT redacted config = %d (%s), want 200", putRec.Code, putRec.Body.String())
 	}
 	if gotCfg.Server.Enforcement != "shadow" || gotCfg.Challenge.Token.SigningKeysFile != "/etc/aegis/keys.json" ||
+		gotCfg.Server.Admin.TLSKeyEnv != "AEGIS_ADMIN_KEY_PEM" ||
 		gotCfg.Store.Redis.PasswordFile != "/etc/aegis/redis.pass" || gotCfg.Store.Redis.TLSKeyFile != "/etc/aegis/redis.key" ||
 		!strings.Contains(gotRaw, "/etc/aegis/keys.json") {
-		t.Fatalf("restored config mismatch: enforcement=%q keys=%q redisPass=%q redisKey=%q",
-			gotCfg.Server.Enforcement, gotCfg.Challenge.Token.SigningKeysFile, gotCfg.Store.Redis.PasswordFile, gotCfg.Store.Redis.TLSKeyFile)
+		t.Fatalf("restored config mismatch: enforcement=%q keys=%q adminKeyEnv=%q redisPass=%q redisKey=%q",
+			gotCfg.Server.Enforcement, gotCfg.Challenge.Token.SigningKeysFile, gotCfg.Server.Admin.TLSKeyEnv, gotCfg.Store.Redis.PasswordFile, gotCfg.Store.Redis.TLSKeyFile)
 	}
 
 	// Submitting [REDACTED] for a secret field that is unset in live config must fail closed (400).

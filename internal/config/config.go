@@ -110,9 +110,12 @@ type ServerConfig struct {
 		Writable           bool       `yaml:"writable" json:"writable" doc:"Enable POST/DELETE /api/v1/decisions (requires bearer token over TCP)."`
 		TokenEnv           string     `yaml:"token_env" json:"token_env" doc:"Environment variable name holding admin bearer token."`
 		TokenFile          string     `yaml:"token_file" json:"token_file" doc:"Path to 0600 file holding admin bearer token(s)."`
-		MTLSClientCAFile   string     `yaml:"mtls_client_ca_file" json:"mtls_client_ca_file" doc:"Optional PEM client CA bundle enabling TLS 1.3 mTLS on admin_listen (allows non-loopback bind)."`
+		MTLSClientCAFile   string     `yaml:"mtls_client_ca_file" json:"mtls_client_ca_file" doc:"Path to PEM client CA bundle enabling TLS 1.3 mTLS on admin_listen (allows non-loopback bind)."`
+		MTLSClientCAEnv    string     `yaml:"mtls_client_ca_env" json:"mtls_client_ca_env" doc:"Env var holding PEM (or base64 PEM) client CA bundle for admin_listen mTLS."`
 		TLSCertFile        string     `yaml:"tls_cert_file" json:"tls_cert_file" doc:"Path to PEM server certificate chain for admin_listen mTLS."`
+		TLSCertEnv         string     `yaml:"tls_cert_env" json:"tls_cert_env" doc:"Env var holding PEM (or base64 PEM) server certificate chain for admin_listen mTLS."`
 		TLSKeyFile         string     `yaml:"tls_key_file" json:"tls_key_file" doc:"Path to PEM private key for admin_listen mTLS (recommended 0600; redacted in /api/v1/config)."`
+		TLSKeyEnv          string     `yaml:"tls_key_env" json:"tls_key_env" doc:"Env var holding PEM (or base64 PEM) private key for admin_listen mTLS (redacted in /api/v1/config)."`
 		CORSAllowedOrigins StringList `yaml:"cors_allowed_origins" json:"cors_allowed_origins" doc:"Explicitly allowed CORS origins (empty denies CORS)."`
 		MaxRecentEvents    int        `yaml:"max_recent_events" json:"max_recent_events" doc:"Bounded ring buffer capacity for /api/v1/events."`
 	} `yaml:"admin" json:"admin" doc:"Control API transport, token, mTLS, and event ring buffer settings."`
@@ -135,11 +138,12 @@ type ServerConfig struct {
 
 // RouteConfig maps host/path patterns to an upstream origin and policy profile.
 type RouteConfig struct {
-	Name     string     `yaml:"name" json:"name" doc:"Unique route identifier."`
-	Hosts    StringList `yaml:"hosts" json:"hosts" doc:"Host match patterns (or *)."`
-	Paths    StringList `yaml:"paths" json:"paths" doc:"Path match patterns (exact or /prefix/*)."`
-	Upstream string     `yaml:"upstream" json:"upstream" doc:"Upstream http(s) origin URL (no userinfo)."`
-	Profile  string     `yaml:"profile" json:"profile" doc:"Named policy profile attached to this route."`
+	Name        string     `yaml:"name" json:"name" doc:"Unique route identifier."`
+	Hosts       StringList `yaml:"hosts" json:"hosts" doc:"Host match patterns (or *)."`
+	Paths       StringList `yaml:"paths" json:"paths" doc:"Path match patterns (exact or /prefix/*)."`
+	Upstream    string     `yaml:"upstream" json:"upstream" doc:"Upstream http(s) origin URL (no userinfo)."`
+	Profile     string     `yaml:"profile" json:"profile" doc:"Named policy profile attached to this route."`
+	RewriteHost bool       `yaml:"rewrite_host,omitempty" json:"rewrite_host,omitempty" doc:"Rewrite outbound Host header to the upstream URL host (required for Render, Fly, Cloud Run, and SNI-routed HTTPS upstreams)."`
 }
 
 // IdentityConfig defines trusted proxy boundaries and client metadata extraction.
@@ -489,7 +493,7 @@ func (c Config) scoringPolicy() engine.ScoringPolicy {
 func (c Config) ToRuntimeSnapshot() engine.RuntimeSnapshot {
 	routes := make([]engine.Route, 0, len(c.Server.Proxy.Routes))
 	for _, rt := range c.Server.Proxy.Routes {
-		routes = append(routes, engine.Route{Name: rt.Name, Hosts: rt.Hosts, Paths: rt.Paths, Upstream: rt.Upstream, Profile: rt.Profile})
+		routes = append(routes, engine.Route{Name: rt.Name, Hosts: rt.Hosts, Paths: rt.Paths, Upstream: rt.Upstream, Profile: rt.Profile, RewriteHost: rt.RewriteHost})
 	}
 	baseURL, _ := ValidateChallengeBaseURL(c.Server.ForwardAuth.ChallengeBaseURL)
 	return engine.RuntimeSnapshot{

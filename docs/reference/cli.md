@@ -33,9 +33,17 @@ Usage of aegis keygen:
   -admin-token
     	generate a 256-bit aegis_adm_ bearer token instead of keys.json
   -force
-    	atomically replace an existing --out file (discards prior keys)
+    	atomically replace an existing --out or --mtls file (discards prior keys)
+  -hosts string
+    	comma-separated DNS names and IPs for --mtls server certificate SANs (default "localhost,127.0.0.1,::1")
+  -mtls
+    	generate a dedicated P-384 admin mTLS bundle (CA, server, and client certs/keys) in --out-dir
   -out string
     	output file path written with 0600 permissions (recommended over stdout redirection)
+  -out-dir string
+    	output directory for --mtls PEM files (written with 0600 permissions)
+  -valid-for duration
+    	leaf certificate validity duration for --mtls (default 8760h / 365d) (default 8760h0m0s)
 ```
 
 ## `aegisctl`
@@ -57,11 +65,11 @@ Global flags (place before <command>):
   -addr string
     	Control API URL (loopback or remote https:// with mTLS; or AEGIS_ADDR)
   -ca-cert string
-    	PEM CA certificate for remote admin mTLS (or AEGIS_CA_CERT)
+    	PEM CA certificate path for remote admin mTLS (or AEGIS_CA_CERT / AEGIS_CA_CERT_PEM)
   -client-cert string
-    	PEM client certificate for remote admin mTLS (or AEGIS_CLIENT_CERT)
+    	PEM client certificate path for remote admin mTLS (or AEGIS_CLIENT_CERT / AEGIS_CLIENT_CERT_PEM)
   -client-key string
-    	PEM client private key for remote admin mTLS (or AEGIS_CLIENT_KEY)
+    	PEM client private key path for remote admin mTLS (or AEGIS_CLIENT_KEY / AEGIS_CLIENT_KEY_PEM)
   -json
     	output raw JSON (place global flags before subcommand)
   -socket string

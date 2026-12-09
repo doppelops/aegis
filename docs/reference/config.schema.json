@@ -613,12 +613,24 @@
               "description": "Bounded ring buffer capacity for /api/v1/events.",
               "type": "integer"
             },
+            "mtls_client_ca_env": {
+              "description": "Env var holding PEM (or base64 PEM) client CA bundle for admin_listen mTLS.",
+              "type": "string"
+            },
             "mtls_client_ca_file": {
-              "description": "Optional PEM client CA bundle enabling TLS 1.3 mTLS on admin_listen (allows non-loopback bind).",
+              "description": "Path to PEM client CA bundle enabling TLS 1.3 mTLS on admin_listen (allows non-loopback bind).",
+              "type": "string"
+            },
+            "tls_cert_env": {
+              "description": "Env var holding PEM (or base64 PEM) server certificate chain for admin_listen mTLS.",
               "type": "string"
             },
             "tls_cert_file": {
               "description": "Path to PEM server certificate chain for admin_listen mTLS.",
+              "type": "string"
+            },
+            "tls_key_env": {
+              "description": "Env var holding PEM (or base64 PEM) private key for admin_listen mTLS (redacted in /api/v1/config).",
               "type": "string"
             },
             "tls_key_file": {
@@ -728,6 +740,10 @@
                   "profile": {
                     "description": "Named policy profile attached to this route.",
                     "type": "string"
+                  },
+                  "rewrite_host": {
+                    "description": "Rewrite outbound Host header to the upstream URL host (required for Render, Fly, Cloud Run, and SNI-routed HTTPS upstreams).",
+                    "type": "boolean"
                   },
                   "upstream": {
                     "description": "Upstream http(s) origin URL (no userinfo).",

@@ -1,0 +1,56 @@
+# Cross-server / PaaS Aegis configuration with remote TLS 1.3 mTLS Control API.
+# Generate secrets and a P-384 mTLS bundle in one command:
+#   aegis keygen --out keys.json
+#   aegis keygen --admin-token --out admin.tokens
+#   aegis keygen --mtls --hosts aegis,aegis.internal,127.0.0.1 --out-dir ./certs
+#
+# Load the generated PEM files into env vars (raw PEM, \n-escaped PEM, or base64 PEM):
+#   AEGIS_ADMIN_TOKEN, AEGIS_ADMIN_CA_PEM, AEGIS_ADMIN_CERT_PEM, AEGIS_ADMIN_KEY_PEM
+# On the separate aegis-ui or aegisctl host, set:
+#   AEGIS_ADDR=https://aegis:9090
+#   AEGIS_TOKEN=<admin token>
+#   AEGIS_CA_CERT_PEM=<base64 of ca.crt>
+#   AEGIS_CLIENT_CERT_PEM=<base64 of client.crt>
+#   AEGIS_CLIENT_KEY_PEM=<base64 of client.key>
+version: 1
+
+server:
+  listen: ":8080"
+  admin_listen: "0.0.0.0:9090"
+  mode: "proxy"
+  enforcement: "enforce"
+  admin:
+    writable: true
+    token_env: "AEGIS_ADMIN_TOKEN"
+    mtls_client_ca_env: "AEGIS_ADMIN_CA_PEM"
+    tls_cert_env: "AEGIS_ADMIN_CERT_PEM"
+    tls_key_env: "AEGIS_ADMIN_KEY_PEM"
+  proxy:
+    routes:
+      - name: "app"
+        upstream: "https://my-origin.onrender.com"
+        rewrite_host: true
+        profile: "default"
+
+identity:
+  trusted_proxies: ["127.0.0.1/32", "::1/128", "10.0.0.0/8", "172.16.0.0/12"]
+  client_ip_headers: ["CF-Connecting-IP", "X-Real-IP"]
+
+store:
+  backend: "bbolt"
+  path: "/var/lib/aegis/state.db"
+
+challenge:
+  token:
+    signing_keys_file: "/etc/aegis/keys.json"
+    ttl: "6h"
+    bind_fields: ["ip_prefix", "ua"]
+
+policies:
+  profiles:
+    default:
+      presets:
+        - "public-discovery"
+        - "link-previews"
+        - "common-probes"
+        - "ai-scrapers"

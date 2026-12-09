@@ -659,7 +659,11 @@ func (rt *runtimeState) prepareListenersReload(nextCfg config.Config) (func(), e
 	if rt.adminMTLS != nil {
 		a := nextCfg.Server.Admin
 		var err error
-		if commitAdminMTLS, err = rt.adminMTLS.PrepareReload(a.TLSCertFile, a.TLSKeyFile, a.MTLSClientCAFile); err != nil {
+		if commitAdminMTLS, err = rt.adminMTLS.PrepareReloadSources(admin.MTLSSources{
+			CertFile: a.TLSCertFile, CertEnv: a.TLSCertEnv,
+			KeyFile: a.TLSKeyFile, KeyEnv: a.TLSKeyEnv,
+			CAFile: a.MTLSClientCAFile, CAEnv: a.MTLSClientCAEnv,
+		}); err != nil {
 			return nil, err
 		}
 	}
@@ -1043,7 +1047,11 @@ func wrapAdminListeners(cfg config.Config, adminLn net.Listener) (net.Listener, 
 	if cfg.Server.AdminMTLSEnabled() {
 		a := cfg.Server.Admin
 		var err error
-		if mtlsLn, err = admin.NewMTLSListener(adminLn, a.TLSCertFile, a.TLSKeyFile, a.MTLSClientCAFile); err != nil {
+		if mtlsLn, err = admin.NewMTLSListenerFromSources(adminLn, admin.MTLSSources{
+			CertFile: a.TLSCertFile, CertEnv: a.TLSCertEnv,
+			KeyFile: a.TLSKeyFile, KeyEnv: a.TLSKeyEnv,
+			CAFile: a.MTLSClientCAFile, CAEnv: a.MTLSClientCAEnv,
+		}); err != nil {
 			return adminLn, nil, nil, err
 		}
 		adminLn = mtlsLn

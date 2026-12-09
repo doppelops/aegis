@@ -54,6 +54,9 @@ type config struct {
 	caCert         string
 	clientCert     string
 	clientKey      string
+	caCertPEM      string
+	clientCertPEM  string
+	clientKeyPEM   string
 	staticDir      string
 	password       string
 	passwordFile   string
@@ -117,9 +120,12 @@ func parseFlags() config {
 	flag.StringVar(&c.aegisSocket, "aegis-socket", os.Getenv("AEGIS_SOCKET"), "Aegis Control API Unix socket path")
 	flag.StringVar(&c.tokenFile, "token-file", os.Getenv("AEGIS_TOKEN_FILE"), "File holding Aegis admin bearer token")
 	flag.StringVar(&c.tokenEnv, "token", os.Getenv("AEGIS_TOKEN"), "Aegis admin bearer token")
-	flag.StringVar(&c.caCert, "ca-cert", os.Getenv("AEGIS_CA_CERT"), "mTLS CA certificate path")
-	flag.StringVar(&c.clientCert, "client-cert", os.Getenv("AEGIS_CLIENT_CERT"), "mTLS client certificate path")
-	flag.StringVar(&c.clientKey, "client-key", os.Getenv("AEGIS_CLIENT_KEY"), "mTLS client key path")
+	flag.StringVar(&c.caCert, "ca-cert", os.Getenv("AEGIS_CA_CERT"), "mTLS CA certificate path (or AEGIS_CA_CERT_PEM env)")
+	flag.StringVar(&c.clientCert, "client-cert", os.Getenv("AEGIS_CLIENT_CERT"), "mTLS client certificate path (or AEGIS_CLIENT_CERT_PEM env)")
+	flag.StringVar(&c.clientKey, "client-key", os.Getenv("AEGIS_CLIENT_KEY"), "mTLS client key path (or AEGIS_CLIENT_KEY_PEM env)")
+	c.caCertPEM = os.Getenv("AEGIS_CA_CERT_PEM")
+	c.clientCertPEM = os.Getenv("AEGIS_CLIENT_CERT_PEM")
+	c.clientKeyPEM = os.Getenv("AEGIS_CLIENT_KEY_PEM")
 	flag.StringVar(&c.staticDir, "static-dir", envOr("AEGIS_UI_STATIC_DIR", "./dist"), "Compiled SPA static directory")
 	flag.StringVar(&c.password, "password", os.Getenv("AEGIS_UI_PASSWORD"), "Optional operator login password")
 	flag.StringVar(&c.passwordFile, "password-file", os.Getenv("AEGIS_UI_PASSWORD_FILE"), "Optional file holding operator login password")
@@ -190,7 +196,8 @@ func (s *server) Close() error {
 }
 
 func buildReverseProxy(cfg config, aegisToken string) (*httputil.ReverseProxy, error) {
-	hasMTLS := cfg.caCert != "" || cfg.clientCert != "" || cfg.clientKey != ""
+	hasMTLS := cfg.caCert != "" || cfg.clientCert != "" || cfg.clientKey != "" ||
+		cfg.caCertPEM != "" || cfg.clientCertPEM != "" || cfg.clientKeyPEM != ""
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.Proxy = nil
 	tr.ResponseHeaderTimeout = 10 * time.Second
@@ -210,7 +217,7 @@ func buildReverseProxy(cfg config, aegisToken string) (*httputil.ReverseProxy, e
 			return nil, err
 		}
 		if hasMTLS {
-			tlsCfg, err := buildMTLSConfig(cfg.caCert, cfg.clientCert, cfg.clientKey)
+			tlsCfg, err := buildMTLSConfig(cfg)
 			if err != nil {
 				return nil, err
 			}
@@ -270,21 +277,72 @@ func parseAegisURL(raw string, hasMTLS bool) (*url.URL, error) {
 	return u, nil
 }
 
-func buildMTLSConfig(caPath, certPath, keyPath string) (*tls.Config, error) {
-	if caPath == "" || certPath == "" || keyPath == "" {
+func resolvePEMSource(filePath, rawPEM, label string) ([]byte, error) {
+	switch {
+	case filePath != "" && rawPEM != "":
+		return nil, fmt.Errorf("cannot set both file path and PEM env for %s", label)
+	case filePath != "":
+		data, err := readRegularFile(filePath, maxPEMBytes)
+		if err != nil {
+			return nil, fmt.Errorf("read %s: %w", label, err)
+		}
+		return data, nil
+	case rawPEM != "":
+		return decodePEMValue(rawPEM, label)
+	default:
 		return nil, errors.New("mTLS requires ca-cert, client-cert, and client-key")
 	}
-	caPEM, err := readRegularFile(caPath, maxPEMBytes)
-	if err != nil {
-		return nil, fmt.Errorf("read ca-cert: %w", err)
+}
+
+func decodePEMValue(raw, label string) ([]byte, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, fmt.Errorf("%s PEM is empty", label)
 	}
-	certPEM, err := readRegularFile(certPath, maxPEMBytes)
-	if err != nil {
-		return nil, fmt.Errorf("read client-cert: %w", err)
+	if len(trimmed) > maxPEMBytes*2 {
+		return nil, fmt.Errorf("%s PEM exceeds size limit", label)
 	}
-	keyPEM, err := readRegularFile(keyPath, maxPEMBytes)
+	if strings.Contains(trimmed, "-----BEGIN ") {
+		if !strings.Contains(trimmed, "\n") && strings.Contains(trimmed, `\n`) {
+			trimmed = strings.ReplaceAll(trimmed, `\r\n`, "\n")
+			trimmed = strings.ReplaceAll(trimmed, `\n`, "\n")
+		}
+		if len(trimmed) > maxPEMBytes {
+			return nil, fmt.Errorf("%s PEM exceeds size limit", label)
+		}
+		return []byte(trimmed), nil
+	}
+	compact := strings.Map(func(r rune) rune {
+		if r == ' ' || r == '\t' || r == '\r' || r == '\n' {
+			return -1
+		}
+		return r
+	}, trimmed)
+	decoded, err := base64.StdEncoding.DecodeString(compact)
+	if err != nil || len(decoded) > maxPEMBytes || !strings.Contains(string(decoded), "-----BEGIN ") {
+		return nil, fmt.Errorf("invalid %s PEM or base64 PEM", label)
+	}
+	return decoded, nil
+}
+
+func buildMTLSConfig(cfg config) (*tls.Config, error) {
+	hasCA := cfg.caCert != "" || cfg.caCertPEM != ""
+	hasCert := cfg.clientCert != "" || cfg.clientCertPEM != ""
+	hasKey := cfg.clientKey != "" || cfg.clientKeyPEM != ""
+	if !hasCA || !hasCert || !hasKey {
+		return nil, errors.New("mTLS requires ca-cert, client-cert, and client-key")
+	}
+	caPEM, err := resolvePEMSource(cfg.caCert, cfg.caCertPEM, "ca-cert")
 	if err != nil {
-		return nil, fmt.Errorf("read client-key: %w", err)
+		return nil, err
+	}
+	certPEM, err := resolvePEMSource(cfg.clientCert, cfg.clientCertPEM, "client-cert")
+	if err != nil {
+		return nil, err
+	}
+	keyPEM, err := resolvePEMSource(cfg.clientKey, cfg.clientKeyPEM, "client-key")
+	if err != nil {
+		return nil, err
 	}
 	pool := x509.NewCertPool()
 	if !pool.AppendCertsFromPEM(caPEM) {

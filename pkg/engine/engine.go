@@ -191,11 +191,12 @@ func DefaultScoringPolicy() ScoringPolicy {
 
 // Route defines a reverse-proxy routing rule.
 type Route struct {
-	Name     string
-	Hosts    []string
-	Paths    []string
-	Upstream string
-	Profile  string
+	Name        string
+	Hosts       []string
+	Paths       []string
+	Upstream    string
+	Profile     string
+	RewriteHost bool
 }
 
 // RuntimeSnapshot carries reloadable routing, scoring, enforcement, and forward-auth state.
