@@ -5,34 +5,34 @@
 [![Go](https://img.shields.io/badge/Go-1.26%2B-00ADD8?logo=go&logoColor=white)](https://go.dev/)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 
-**Adaptive, pure-Go HTTP edge gatekeeper.** Aegis combines risk-tiered Proof-of-Work challenges, stateful behavioral abuse detection, verified crawler & RFC 9421 Web Bot Auth support, threat feeds & edge exporters, and a real-time Web Console + OpenAPI 3.1 Control API — keeping clean browsers at **zero friction** while escalating scrapers and floods automatically.
+Aegis is a pure-Go HTTP reverse proxy and forward-auth verifier that scores incoming requests and gates scrapers and floods with Proof-of-Work challenges, behavioral rate buckets, and IP/ASN bans. Ordinary browser requests pass straight to the origin without a challenge.
 
-![Aegis Console — Edge Overview](docs/assets/console-overview.png)
+![Aegis Console: Edge Overview](docs/assets/console-overview.png)
 
 <details>
-<summary>More Web Console screenshots (Challenges & Scoring · Rules, Endpoints & UAs)</summary>
+<summary>More Web Console screenshots (Challenges and Scoring, Rules, Endpoints and UAs)</summary>
 
-![Aegis Console — Challenges & Scoring](docs/assets/console-challenges.png)
-![Aegis Console — Rules, Endpoints & UAs](docs/assets/console-rules.png)
+![Aegis Console: Challenges and Scoring](docs/assets/console-challenges.png)
+![Aegis Console: Rules, Endpoints and UAs](docs/assets/console-rules.png)
 
 </details>
 
 ---
 
-## Why Aegis?
+## What it does
 
-- **Zero friction for clean traffic:** Instead of challenging every visitor, Aegis scores each request across feeds, behavioral buckets, origin latency, and policy rules — escalating suspicious traffic through `metarefresh`, multi-threaded WebWorker SHA-256 PoW, and hard bans.
-- **Single static binary (`CGO_ENABLED=0`):** Runs inline as a reverse proxy or drop-in `forward-auth` verifier (Traefik, Nginx, Caddy) with direct TLS 1.3 + native stdlib JA4 fingerprinting, PROXY protocol v2, and optional MaxMind GeoIP MMDB enrichment.
-- **Stateful behavioral defense:** Bounded sharded leaky buckets catch bursts, 404/401 storms, challenge abandonment, and multi-binding pass-cookie replay (`jti` tracking) — closing "solve-once, scrape-fast" and solve-farm attacks.
-- **Verified crawlers & Web Bot Auth:** Built-in auto-synced presets (`googlebot`, `bingbot`, `applebot`, `openai-searchbot`), remote HTTP CIDR/JSON feeds, and pure-stdlib Ed25519 **Web Bot Auth** (RFC 9421 HTTP Message Signatures).
-- **Extensible storage & edge integrations:** Embedded `bbolt` or zero-dep **Redis/Valkey** HA decision sync, optional **Cloudflare** edge push (Custom IP List, ASN WAF rule, hysteresis Under Attack; `dry_run: true` default), and optional external threat-feed / policy-import connectors ([docs/CONFIG.md](docs/CONFIG.md)).
-- **Full operator control plane:** Frozen OpenAPI 3.1 `/api/v1/*` API (Unix socket, loopback TCP, or TLS 1.3 mTLS), zero-dep `aegisctl` CLI + `top` TUI, optional **Mantine Web Console** (`ui/`), atomic live reloads, and Prometheus + Grafana dashboards.
+- **Risk-scored challenges:** Each request accumulates a numeric score from IP/CIDR feeds, behavioral buckets, origin latency, and YAML/CEL policy rules. Low-score traffic goes straight to the origin. Higher-score traffic escalates from `metarefresh` to a multi-threaded WebWorker SHA-256 Proof-of-Work challenge and then to a hard `403` deny.
+- **Single static binary (`CGO_ENABLED=0`):** Runs inline as an HTTP/TLS reverse proxy or as a `forward-auth` verifier for Traefik, Nginx, and Caddy. Supports direct TLS 1.3 with native JA4 fingerprinting from Go stdlib `crypto/tls`, PROXY protocol v2, and optional MaxMind GeoIP MMDB lookups.
+- **Stateful behavioral buckets:** Sharded, memory-capped leaky buckets track request bursts, 404/401 storms, challenge abandonment, invalid `/verify` submissions, and pass-cookie replay across distinct client bindings (`jti` tracking). Valid pass cookies still go through hard-ban checks and `bypass_pass` burst buckets.
+- **Verified crawlers and Web Bot Auth:** Includes built-in auto-synced crawler feeds (`googlebot`, `bingbot`, `applebot`, `openai-searchbot`), local and remote HTTP CIDR/JSON feeds, and Ed25519 Web Bot Auth (RFC 9421 HTTP Message Signatures against synced JWK directories).
+- **Storage and edge exporters:** Stores bans in memory, embedded `bbolt`, or a zero-dependency Redis/Valkey backend with a local hot-path mirror. Includes an optional Cloudflare exporter (Custom IP List, one managed ASN WAF rule, and hysteresis-gated Under Attack mode, defaulting to `dry_run: true`) plus external threat-feed and policy-import connectors ([docs/CONFIG.md](docs/CONFIG.md)).
+- **Control plane, CLI, and Web Console:** Exposes an OpenAPI 3.1 `/api/v1/*` API over a Unix domain socket, loopback TCP, or TLS 1.3 mTLS. Ships with `aegisctl` (CLI and live `top` terminal view), a separate Mantine Web Console (`ui/`, `ghcr.io/doppelops/aegis-ui`), atomic live config reloads, and Prometheus metrics with a Grafana dashboard.
 
 ---
 
 ## Quickstart
 
-### 1. Full Stack with Web Console & Grafana (Docker Compose)
+### 1. Full stack with Web Console and Grafana (Docker Compose)
 
 ```bash
 git clone https://github.com/doppelops/aegis.git
@@ -42,12 +42,12 @@ docker compose -f examples/docker-compose.yml up --build
 
 | Service | URL | Notes |
 | :--- | :--- | :--- |
-| **Aegis Edge Proxy** | `http://127.0.0.1:8080` | Proxies to bundled echo origin |
-| **Aegis Web Console** | `http://127.0.0.1:9095` | Live events, bans, explain debugger & full settings |
-| **Grafana Dashboard** | `http://127.0.0.1:3000` | Auto-provisioned *Aegis Edge Overview* |
-| **Prometheus** | `http://127.0.0.1:9091` | Scrapes loopback `/metrics` |
+| Aegis Edge Proxy | `http://127.0.0.1:8080` | Proxies to bundled `traefik/whoami` origin |
+| Aegis Web Console | `http://127.0.0.1:9095` | Live events, bans, explain debugger, and settings |
+| Grafana Dashboard | `http://127.0.0.1:3000` | Pre-provisioned *Aegis Edge Overview* dashboard |
+| Prometheus | `http://127.0.0.1:9091` | Scrapes loopback `/metrics` |
 
-### 2. Single Container (`ghcr.io/doppelops/aegis`)
+### 2. Single container (`ghcr.io/doppelops/aegis`)
 
 ```bash
 # Proxy to a service on host port 3000
@@ -61,15 +61,17 @@ docker run --rm --stop-timeout 20 -p 8080:8080 \
   ghcr.io/doppelops/aegis:0.3 --config /etc/aegis/aegis.yaml
 ```
 
-### 3. Static Binaries / Build from Source
+The standalone Web Console container is published at `ghcr.io/doppelops/aegis-ui:0.3`.
 
-Download signed tarballs from [GitHub Releases](https://github.com/doppelops/aegis/releases/latest), or build with Go 1.26+:
+### 3. Static binaries or build from source
+
+Download signed tarballs from [GitHub Releases](https://github.com/doppelops/aegis/releases/latest) (`linux/amd64`, `linux/arm64`, `darwin/arm64`, `freebsd/amd64`), or build with Go 1.26+:
 
 ```bash
 CGO_ENABLED=0 go build -o bin/aegis ./cmd/aegis
 CGO_ENABLED=0 go build -o bin/aegisctl ./cmd/aegisctl
 
-# Generate 0600 signing keys and admin bearer token
+# Generate 0600 signing keys and an admin bearer token
 ./bin/aegis keygen --out keys.json
 ./bin/aegis keygen --admin-token --out admin.tokens
 
@@ -79,36 +81,36 @@ CGO_ENABLED=0 go build -o bin/aegisctl ./cmd/aegisctl
 ./bin/aegisctl explain --ip 203.0.113.10 --path / --ua "Mozilla/5.0"
 ```
 
-### Example Configurations
+### Example configurations
 
-- [examples/basic.yaml](examples/basic.yaml) — Minimal reverse proxy starter
-- [examples/production.yaml](examples/production.yaml) — Full production stack (verified crawlers, policy presets, behavioral buckets, backpressure, external threat-feed & Cloudflare `dry_run: true` integrations)
-- [examples/verified-crawlers.yaml](examples/verified-crawlers.yaml) — Verified crawler presets + RFC 9421 Web Bot Auth
-- [examples/presets.yaml](examples/presets.yaml) — Built-in AI-scraper / probe / link-preview presets
-- [examples/forward-auth.yaml](examples/forward-auth.yaml) — Traefik / Nginx / Caddy `forward-auth` with redirect challenges
-- [deploy/systemd/aegis.service](deploy/systemd/aegis.service) — Hardened `DynamicUser=yes` systemd unit (`LoadCredential=` ready)
+- [examples/basic.yaml](examples/basic.yaml): minimal reverse proxy starter
+- [examples/production.yaml](examples/production.yaml): full production stack (verified crawlers, policy presets, behavioral buckets, backpressure, external threat-feed, and Cloudflare `dry_run: true`)
+- [examples/verified-crawlers.yaml](examples/verified-crawlers.yaml): verified crawler presets and RFC 9421 Web Bot Auth
+- [examples/presets.yaml](examples/presets.yaml): built-in AI-scraper, probe, and link-preview presets
+- [examples/forward-auth.yaml](examples/forward-auth.yaml): Traefik, Nginx, and Caddy `forward-auth` with redirect challenges
+- [deploy/systemd/aegis.service](deploy/systemd/aegis.service): hardened `DynamicUser=yes` systemd unit (`LoadCredential=` ready)
 
-> **Kubernetes & Admin Plane:** Plaintext `admin_listen` (`/healthz`, `/readyz`, `/metrics`, `/api/v1/*`) binds strictly to loopback (`127.0.0.1:9090`); non-loopback admin access requires TLS 1.3 mTLS ([ADR-0006](docs/adr/0006-crypto-agility-pq-readiness-and-admin-auth.md)). For Kubernetes pods using the `distroless/static:nonroot` image, use a `tcpSocket` probe or a co-located sidecar sharing the pod network namespace.
+> **Kubernetes and admin listener:** Plaintext `admin_listen` (`/healthz`, `/readyz`, `/metrics`, `/api/v1/*`) binds to loopback (`127.0.0.1:9090`). Non-loopback admin access requires TLS 1.3 mTLS ([ADR-0006](docs/adr/0006-crypto-agility-pq-readiness-and-admin-auth.md)). For Kubernetes pods running the `distroless/static:nonroot` image, use a `tcpSocket` probe or a co-located sidecar in the same pod network namespace.
 
 ---
 
 ## Documentation
 
 ### Guides
-- [Configuration & Policy Guide](docs/CONFIG.md) — Evaluation precedence, CEL variables, integrations & live reload
-- [Architecture](docs/ARCHITECTURE.md) — Package layout, request lifecycle & concurrency invariants
-- [Threat Model & Failure-Mode Matrix](docs/THREAT_MODEL.md) — Adversary mitigations & fail-open/fail-closed guarantees
+- [Configuration and Policy Guide](docs/CONFIG.md): evaluation precedence, CEL variables, integrations, and live reload
+- [Architecture](docs/ARCHITECTURE.md): package layout, request lifecycle, and concurrency invariants
+- [Threat Model and Failure-Mode Matrix](docs/THREAT_MODEL.md): adversary mitigations and fail-open/fail-closed behavior
 
-### Auto-Generated References (Zero-Drift via `go generate ./...`)
-- [Configuration Reference](docs/reference/config.md) & [JSON Schema](docs/reference/config.schema.json)
+### Auto-generated references (`go generate ./...`)
+- [Configuration Reference](docs/reference/config.md) and [JSON Schema](docs/reference/config.schema.json)
 - [Control API v1 OpenAPI 3.1 Spec](docs/reference/openapi.yaml)
 - [Prometheus Metrics Reference](docs/reference/metrics.md)
-- [CLI Reference (`aegis` & `aegisctl`)](docs/reference/cli.md)
+- [CLI Reference (`aegis` and `aegisctl`)](docs/reference/cli.md)
 
-### Engineering & Governance
+### Engineering and governance
 - [Architecture Decision Records (ADRs)](docs/adr/)
-- [Engineering & Testing Standards](docs/ENGINEERING.md)
-- [Contributing](CONTRIBUTING.md) · [Security Policy](SECURITY.md) · [Changelog](CHANGELOG.md)
+- [Engineering and Testing Standards](docs/ENGINEERING.md)
+- [Contributing](CONTRIBUTING.md), [Security Policy](SECURITY.md), and [Changelog](CHANGELOG.md)
 
 ---
 

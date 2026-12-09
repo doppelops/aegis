@@ -1,25 +1,24 @@
 # Security Policy
 
-## Supported Versions
+## Supported versions
 
 | Version | Supported |
 | :--- | :---: |
 | `0.3.x` | Yes |
-| `< 0.3.0` | No (please upgrade to the latest `0.3.x` release) |
+| `< 0.3.0` | No (upgrade to the latest `0.3.x` release) |
 
-## Reporting a Vulnerability
+## Reporting a vulnerability
 
-**Please do not report security vulnerabilities through public GitHub issues.**
+Do not report security vulnerabilities through public GitHub issues.
 
-Report suspected vulnerabilities privately using [GitHub Security Advisories](https://github.com/doppelops/aegis/security/advisories/new).
+Report suspected vulnerabilities privately using [GitHub Security Advisories](https://github.com/doppelops/aegis/security/advisories/new). Include:
 
-Please include:
-- A clear description of the vulnerability and affected component/version
+- A description of the vulnerability and the affected component and version
 - Minimal reproduction steps or a proof-of-concept
-- Potential impact (e.g., bypass of `trusted_proxies`, challenge/token forgery, memory exhaustion, or Control API auth bypass)
+- Expected impact (such as `trusted_proxies` bypass, challenge or token forgery, memory exhaustion, or Control API auth bypass)
 
-We aim to acknowledge reports within **48 hours** and provide an initial assessment or remediation timeline within **5 business days**.
+We aim to acknowledge reports within 48 hours and send an initial assessment within 5 business days.
 
-## Security Architecture
+## Security architecture
 
-See [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) for Aegis's documented adversary model, cryptographic key rotation design, and fail-open / fail-closed guarantees.
+See [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) for the adversary model, key rotation behavior, and fail-open/fail-closed matrix.

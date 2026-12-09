@@ -1,19 +1,19 @@
-# ADR-0004: Parallel PR CI Budget & Deterministic `allocs/op` Benchmark Gating
+# ADR-0004: Parallel CI jobs and deterministic allocation gating
 
 - **Status:** Accepted
 - **Related:** [ENGINEERING.md](../ENGINEERING.md)
 
 ## Context
 
-Running `golangci-lint`, `go test -race`, four `testing.F` fuzz targets (`5s` each), four cross-compiles, `govulncheck`, docs-drift checks, `lychee`, and hot-path benchmarks sequentially exceeds the ~2-minute PR feedback target. Furthermore, wall-clock `ns/op` benchmark assertions on shared GitHub Actions runners suffer from CPU noisy-neighbor variance and cause flaky PR failures.
+Running `golangci-lint`, `go test -race`, 24 `testing.F` fuzz targets, four cross-compiles, `govulncheck`, docs-drift checks, `lychee`, GoReleaser, and multi-arch container builds sequentially slows PR feedback. Wall-clock `ns/op` benchmark assertions also flake on shared GitHub Actions runners due to noisy-neighbor CPU variance.
 
 ## Decision
 
-1. **Parallelize PR CI jobs:** Split PR CI into concurrent jobs (`lint-and-size`, `test-build-security`, and `packaging`) and run PR fuzz smoke at `-fuzztime=3s` per target with `concurrency` cancellation on superseded PR pushes so wall-clock PR feedback stays fast.
-2. **Gate PRs on deterministic `allocs/op`, not `ns/op`:** Enforce allocation budgets in PR CI (e.g., `0 allocs/op` for CIDR radix-tree lookup; bounded `allocs/op` for clean-path `engine.Evaluate` and `HS256` token verify), which are invariant across shared runner CPU jitter.
-3. **Track `ns/op` as advisory / nightly regression checks:** Keep latency targets (`< 200 ns/op` CIDR lookup, `< 2 µs/op` `HS256` token verify, `< 5 µs/op` clean `Evaluate`) as documented targets checked via `benchstat` on scheduled/nightly runs rather than hard PR failure gates.
+1. **Split CI into three parallel jobs:** `.github/workflows/ci.yml` runs `Lint, Boundaries & PR Size`, `Tests, Fuzz, Cross-Build, Security & Docs`, and `Packaging & Multi-Arch Container Check` in parallel, cancelling superseded PR runs via `concurrency`. PRs run fast single-arch builds (`linux/amd64`); pushes to `main` run the 24 fuzz targets (`-fuzztime=3s` each), four-target cross-builds, GoReleaser snapshots, and multi-arch container builds.
+2. **Gate PRs on deterministic allocation counts, not `ns/op`:** Enforce hot-path allocation budgets via `testing.AllocsPerRun` tests inside `go test -race` (0 allocs/op on CIDR table lookup and policy evaluation, `<= 1` alloc/op on clean `engine.Evaluate`, bounded allocs on `HS256` token verify). Allocation counts do not vary with runner CPU load.
+3. **Keep `Benchmark*` suites for local profiling:** Hot-path `Benchmark*` functions remain in `pkg/engine`, `internal/feeds`, `internal/policy`, `internal/challenge`, and `internal/behavior` for manual profiling with `go test -bench -benchmem`.
 
 ## Consequences
 
-- **Easier / Safer:** Fast, flake-free PR CI while still mechanically blocking hot-path allocation regressions (the #1 cause of Go GC pressure under DDoS).
-- **Harder / Trade-offs:** Pure CPU-bound regressions that allocate zero bytes are caught by nightly `benchstat` + human review rather than blocking PR merge immediately.
+- **Easier / safer:** Fast, deterministic PR checks that catch hot-path allocation regressions (the main driver of Go GC pressure under flood) without CPU-jitter flakes.
+- **Harder / trade-offs:** Pure CPU-bound regressions that allocate zero bytes are caught by code review and local benchmarks rather than a PR runner wall-clock gate.
