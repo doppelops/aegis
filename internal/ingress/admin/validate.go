@@ -124,6 +124,11 @@ func (h *Handler) handleValidateConfig(w http.ResponseWriter, r *http.Request, _
 	if h.bootCfg.Version != 0 {
 		warnings = config.DiffRestartRequired(h.bootCfg, cfg)
 	}
+	warnings = append(warnings, cfg.Lint()...)
+	// Dry-run stays valid (it reads nothing), but says what Save would refuse.
+	for _, name := range serverOnlyChanges(h.state.Load().cfg, cfg) {
+		warnings = append(warnings, name+" can only be changed in aegis.yaml on the server; Save will refuse it")
+	}
 	writeJSON(w, http.StatusOK, validateConfigResp{Valid: true, Warnings: warnings})
 }
 
@@ -139,6 +144,10 @@ func (h *Handler) handleApplyConfig(w http.ResponseWriter, r *http.Request, _ ap
 		return
 	}
 	defer release()
+	if err := CheckServerOnlyFields(h.state.Load().cfg, cfg); err != nil {
+		writeJSON(w, http.StatusBadRequest, applyConfigResp{Applied: false, Error: err.Error()})
+		return
+	}
 	warnings, err := h.applyConfig(raw, cfg)
 	if err != nil {
 		code := http.StatusBadRequest

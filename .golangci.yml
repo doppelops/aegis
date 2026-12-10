@@ -127,6 +127,8 @@ linters:
             - github.com/doppelops/aegis/internal/telemetry$
             - github.com/doppelops/aegis/internal/ingress$
             - github.com/doppelops/aegis/internal/ingress/admin$
+            - github.com/doppelops/aegis/internal/integrations/cloudflare$
+            - github.com/doppelops/aegis/internal/domains$
         internal-ingress-forwardauth:
           list-mode: strict
           files:
@@ -172,23 +174,11 @@ linters:
             - github.com/doppelops/aegis/internal/telemetry$
             - github.com/doppelops/aegis/internal/feeds$
             - github.com/doppelops/aegis/internal/feeds/webbotauth$
-        internal-feeds-crowdsec:
-          list-mode: strict
-          files:
-            - "**/internal/feeds/crowdsec/**"
-          allow:
-            - $gostd
-            - github.com/doppelops/aegis/pkg/engine$
-            - github.com/doppelops/aegis/internal/config$
-            - github.com/doppelops/aegis/internal/telemetry$
-            - github.com/doppelops/aegis/internal/feeds$
-            - github.com/doppelops/aegis/internal/feeds/crowdsec$
         internal-feeds:
           list-mode: strict
           files:
             - "**/internal/feeds/**"
             - "!**/internal/feeds/webbotauth/**"
-            - "!**/internal/feeds/crowdsec/**"
           allow:
             - $gostd
             - github.com/doppelops/aegis/pkg/engine$
@@ -216,6 +206,7 @@ linters:
             - github.com/doppelops/aegis/internal/config$
             - github.com/doppelops/aegis/internal/telemetry$
             - github.com/doppelops/aegis/internal/challenge$
+            - golang.org/x/crypto/argon2$
         internal-store-bbolt:
           list-mode: strict
           files:
@@ -228,6 +219,42 @@ linters:
             - github.com/doppelops/aegis/internal/telemetry$
             - github.com/doppelops/aegis/internal/store$
             - github.com/doppelops/aegis/internal/store/bbolt$
+        internal-events:
+          list-mode: strict
+          files:
+            - "**/internal/events/**"
+            - "!**/internal/events/bolthistory/**"
+            - "!**/internal/events/sqlhistory/drivers/**"
+          allow:
+            - $gostd
+            - github.com/doppelops/aegis/pkg/engine$
+            - github.com/doppelops/aegis/internal/events$
+            - github.com/doppelops/aegis/internal/events/sqlhistory$
+            - github.com/doppelops/aegis/internal/events/sqlhistory/drivers$
+            - github.com/pressly/goose/v3$
+            - github.com/DeRuina/timberjack$
+            - github.com/pressly/goose/v3/lock$
+        internal-events-sqlhistory-drivers:
+          list-mode: strict
+          files:
+            - "**/internal/events/sqlhistory/drivers/**"
+          allow:
+            - $gostd
+            - github.com/doppelops/aegis/internal/events/sqlhistory$
+            - github.com/ClickHouse/clickhouse-go/v2$
+            - github.com/go-sql-driver/mysql$
+            - github.com/jackc/pgx/v5/stdlib$
+            - modernc.org/sqlite$
+        internal-events-bolthistory:
+          list-mode: strict
+          files:
+            - "**/internal/events/bolthistory/**"
+          allow:
+            - $gostd
+            - go.etcd.io/bbolt
+            - github.com/doppelops/aegis/pkg/engine$
+            - github.com/doppelops/aegis/internal/events$
+            - github.com/doppelops/aegis/internal/events/bolthistory$
         internal-store-redis:
           list-mode: strict
           files:
@@ -261,40 +288,23 @@ linters:
             - github.com/doppelops/aegis/internal/config$
             - github.com/doppelops/aegis/internal/telemetry$
             - github.com/doppelops/aegis/internal/behavior$
-        internal-exporters-crowdsec:
+        internal-integrations-cloudflare:
           list-mode: strict
           files:
-            - "**/internal/exporters/crowdsec/**"
+            - "**/internal/integrations/cloudflare/**"
           allow:
             - $gostd
             - github.com/doppelops/aegis/pkg/engine$
             - github.com/doppelops/aegis/internal/config$
-            - github.com/doppelops/aegis/internal/telemetry$
-            - github.com/doppelops/aegis/internal/exporters$
-            - github.com/doppelops/aegis/internal/exporters/crowdsec$
-        internal-exporters-cloudflare:
+            - github.com/doppelops/aegis/internal/integrations/cloudflare$
+        internal-domains:
           list-mode: strict
           files:
-            - "**/internal/exporters/cloudflare/**"
+            - "**/internal/domains/**"
           allow:
             - $gostd
-            - github.com/doppelops/aegis/pkg/engine$
-            - github.com/doppelops/aegis/internal/config$
-            - github.com/doppelops/aegis/internal/telemetry$
-            - github.com/doppelops/aegis/internal/exporters$
-            - github.com/doppelops/aegis/internal/exporters/cloudflare$
-        internal-exporters:
-          list-mode: strict
-          files:
-            - "**/internal/exporters/**"
-            - "!**/internal/exporters/crowdsec/**"
-            - "!**/internal/exporters/cloudflare/**"
-          allow:
-            - $gostd
-            - github.com/doppelops/aegis/pkg/engine$
-            - github.com/doppelops/aegis/internal/config$
-            - github.com/doppelops/aegis/internal/telemetry$
-            - github.com/doppelops/aegis/internal/exporters$
+            - golang.org/x/net/publicsuffix$
+            - github.com/doppelops/aegis/internal/domains$
         internal-tui:
           list-mode: strict
           files:
@@ -304,6 +314,17 @@ linters:
             - github.com/doppelops/aegis/pkg/engine$
             - github.com/doppelops/aegis/internal/apiclient$
             - github.com/doppelops/aegis/internal/tui$
+        internal-waf:
+          list-mode: strict
+          files:
+            - "**/internal/waf/**"
+          allow:
+            - $gostd
+            - github.com/corazawaf/coraza/v3$
+            - github.com/corazawaf/coraza/v3/types$
+            - github.com/corazawaf/coraza-coreruleset/v4$
+            - github.com/doppelops/aegis/internal/config$
+            - github.com/doppelops/aegis/internal/waf$
         internal-default:
           list-mode: strict
           files:
@@ -318,7 +339,11 @@ linters:
             - "!**/internal/store/**"
             - "!**/internal/behavior/**"
             - "!**/internal/exporters/**"
+            - "!**/internal/events/**"
+            - "!**/internal/domains/**"
+            - "!**/internal/integrations/**"
             - "!**/internal/tui/**"
+            - "!**/internal/waf/**"
           allow:
             - $gostd
             - github.com/doppelops/aegis/pkg/engine$

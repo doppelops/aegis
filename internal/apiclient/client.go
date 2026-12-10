@@ -77,11 +77,55 @@ type ConfigApplyResult struct {
 
 // Status describes GET /api/v1/status.
 type Status struct {
-	Ready         bool   `json:"ready"`
-	Mode          string `json:"mode"`
-	Enforcement   string `json:"enforcement"`
-	Routes        int    `json:"routes"`
-	UptimeSeconds int64  `json:"uptime_seconds"`
+	Ready         bool          `json:"ready"`
+	Mode          string        `json:"mode"`
+	Enforcement   string        `json:"enforcement"`
+	Routes        int           `json:"routes"`
+	UptimeSeconds int64         `json:"uptime_seconds"`
+	RouteActivity []RouteStatus `json:"route_activity"`
+	Unmatched     struct {
+		Requests uint64          `json:"requests"`
+		Hosts    []UnmatchedHost `json:"hosts"`
+	} `json:"unmatched"`
+	Integrations *engine.IntegrationsStatus `json:"integrations,omitempty"`
+}
+
+// RouteStatus is one configured route's mode and traffic in GET /api/v1/status.
+type RouteStatus struct {
+	Name          string    `json:"name"`
+	Hosts         []string  `json:"hosts"`
+	Mode          string    `json:"mode"`
+	Requests      uint64    `json:"requests"`
+	LastRequestAt time.Time `json:"last_request_at"`
+}
+
+// UnmatchedHost is a Host that reached Aegis without matching any route.
+type UnmatchedHost struct {
+	Host          string    `json:"host"`
+	Requests      uint64    `json:"requests"`
+	LastRequestAt time.Time `json:"last_request_at"`
+}
+
+// SiteCheck is the result of POST /api/v1/check: whether a hostname's public traffic reaches this Aegis.
+type SiteCheck struct {
+	Host            string `json:"host"`
+	Route           string `json:"route"`
+	URL             string `json:"url"`
+	BehindAegis     bool   `json:"behind_aegis"`
+	HTTPStatus      int    `json:"http_status"`
+	AnsweredByAegis bool   `json:"answered_by_aegis"`
+	ThisInstance    bool   `json:"this_instance"`
+	Seen            *struct {
+		Host        string    `json:"host"`
+		Route       string    `json:"route"`
+		Profile     string    `json:"profile"`
+		Peer        string    `json:"peer"`
+		TrustedPeer bool      `json:"trusted_peer"`
+		ClientIP    string    `json:"client_ip"`
+		At          time.Time `json:"at"`
+	} `json:"seen"`
+	Mode     string   `json:"mode"`
+	Problems []string `json:"problems"`
 }
 
 // PutDecisionRequest is the JSON payload for POST /api/v1/decisions.
@@ -310,6 +354,18 @@ func (c *Client) DeleteDecision(ctx context.Context, scope engine.Scope, key str
 	return c.doJSON(ctx, http.MethodDelete, "/api/v1/decisions?"+q, nil, nil)
 }
 
+// SiteCheck asks Aegis to fetch host's check address from outside via POST /api/v1/check.
+func (c *Client) SiteCheck(ctx context.Context, host string) (SiteCheck, error) {
+	var out SiteCheck
+	return out, c.doJSON(ctx, http.MethodPost, "/api/v1/check", map[string]string{"host": host}, &out)
+}
+
+// TestIntegration runs POST /api/v1/integrations/test for "cloudflare".
+func (c *Client) TestIntegration(ctx context.Context, name string) (engine.IntegrationCheck, error) {
+	var out engine.IntegrationCheck
+	return out, c.doJSON(ctx, http.MethodPost, "/api/v1/integrations/test", map[string]string{"name": name}, &out)
+}
+
 // Config returns the redacted active configuration JSON from GET /api/v1/config.
 func (c *Client) Config(ctx context.Context) (json.RawMessage, error) {
 	var out json.RawMessage
@@ -381,6 +437,37 @@ func (c *Client) StreamEvents(ctx context.Context, onEvent func(engine.Event) er
 		return err
 	}
 	return errors.New("apiclient: event stream closed by server")
+}
+
+// CloudflareExport fetches GET /api/v1/export/cloudflare raw (format "json" or "csv").
+func (c *Client) CloudflareExport(ctx context.Context, format string, manualOnly bool, listName string) ([]byte, error) {
+	q := url.Values{"format": {format}}
+	if manualOnly {
+		q.Set("manual_only", "true")
+	}
+	if listName != "" {
+		q.Set("list_name", listName)
+	}
+	req, err := c.newRequest(ctx, http.MethodGet, "/api/v1/export/cloudflare?"+q.Encode(), nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, decodeAPIError(resp)
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > maxResponseBytes {
+		return nil, errors.New("apiclient: response exceeds 32 MiB limit")
+	}
+	return raw, nil
 }
 
 func (c *Client) newRequest(ctx context.Context, method, path string, body io.Reader) (*http.Request, error) {

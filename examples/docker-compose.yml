@@ -1,12 +1,15 @@
 # Local end-to-end Aegis stack: Aegis reverse proxy + echo origin + sidecar Prometheus + Grafana.
+# On first start, aegis-init generates 0600 signing keys inside the aegis-data volume (skipped if
+# keys.json already exists) so PoW challenges and built-in policy presets work out of the box.
 # Run from the repository root:
 #   docker compose -f examples/docker-compose.yml up --build
 #
 # Endpoints:
-#   http://127.0.0.1:8080  -> Aegis edge proxy (forwarding to traefik/whoami origin)
-#   http://127.0.0.1:9095  -> Aegis Console (Mantine Web UI over loopback Control API)
-#   http://127.0.0.1:9091  -> Prometheus UI (scrapes Aegis loopback 127.0.0.1:9090/metrics via shared netns)
-#   http://127.0.0.1:3000  -> Grafana with pre-provisioned "Aegis Edge Overview" dashboard
+#   http://127.0.0.1:8080              -> Aegis edge proxy (ordinary browser traffic passes to traefik/whoami)
+#   http://127.0.0.1:8080/challenge-me -> Demo route that triggers the SHA-256 PoW challenge
+#   http://127.0.0.1:9095              -> Aegis Console (Mantine Web UI over loopback Control API)
+#   http://127.0.0.1:9091              -> Prometheus UI (scrapes Aegis loopback 127.0.0.1:9090/metrics via shared netns)
+#   http://127.0.0.1:3000              -> Grafana with pre-provisioned "Aegis Edge Overview" dashboard
 
 services:
   origin:
@@ -16,11 +19,29 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
 
+  # One-shot init service generating 0600 signing keys as nonroot into aegis-data on first start.
+  aegis-init:
+    image: aegis:local
+    build:
+      context: ..
+    command: ["keygen", "--if-missing", "--out", "/var/lib/aegis/keys.json"]
+    restart: "no"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - aegis-data:/var/lib/aegis
+
   aegis:
+    image: aegis:local
     build:
       context: ..
     command: ["--config", "/etc/aegis/aegis.yaml"]
-    depends_on: [origin]
+    depends_on:
+      origin:
+        condition: service_started
+      aegis-init:
+        condition: service_completed_successfully
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
@@ -42,6 +63,7 @@ services:
     environment:
       AEGIS_UI_LISTEN: "0.0.0.0:9095"
       AEGIS_UI_ALLOW_ANONYMOUS: "true" # Localhost port-published only (127.0.0.1:9095); set AEGIS_UI_PASSWORD for remote use.
+      # AEGIS_UI_ALLOWED_HOSTS: "192.168.1.50,console.example.com" # Required for off-loopback Host headers (or --allowed-hosts).
       AEGIS_UI_COOKIE_SECURE: "false"
       AEGIS_ADDR: "http://127.0.0.1:9090"
     read_only: true
@@ -79,7 +101,7 @@ services:
     volumes:
       - ./compose/grafana-datasources.yml:/etc/grafana/provisioning/datasources/prometheus.yml:ro
       - ./compose/grafana-dashboards.yml:/etc/grafana/provisioning/dashboards/aegis.yml:ro
-      - ../deploy/grafana/aegis-overview.json:/var/lib/grafana/dashboards/aegis-overview.json:ro
+      - ../deploy/grafana:/var/lib/grafana/dashboards:ro # a folder: a git checkout that replaces the file stays visible
 
 volumes:
   aegis-data:

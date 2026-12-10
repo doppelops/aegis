@@ -1,0 +1,105 @@
+package admin_test
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/doppelops/aegis/internal/ingress/admin"
+	"github.com/doppelops/aegis/pkg/engine"
+)
+
+var t0 = time.Date(2026, 12, 9, 15, 0, 0, 0, time.UTC)
+
+func seedRing(r *admin.EventRing) {
+	r.Seed([]engine.Event{
+		{Kind: engine.EventChallengeIssued, Timestamp: t0, Host: "a.example", Score: 1},
+		{Kind: engine.EventRequestAllowed, Timestamp: t0.Add(30 * time.Second), Host: "a.example", Score: 2},
+		{Kind: engine.EventRequestDenied, Timestamp: t0.Add(90 * time.Second), Host: "B.example", Score: 3},
+		{Kind: engine.EventRequestDenied, Timestamp: t0.Add(150 * time.Second), Host: "a.example", Score: 4},
+	})
+}
+
+func TestEventRingSeedAndQuery(t *testing.T) {
+	r := admin.NewEventRing(10)
+	seedRing(r)
+	cases := []struct {
+		name string
+		q    engine.EventQuery
+		want []int
+	}{
+		{"all", engine.EventQuery{}, []int{1, 2, 3, 4}},
+		{"since", engine.EventQuery{Since: t0.Add(time.Minute)}, []int{3, 4}},
+		{"until is exclusive", engine.EventQuery{Until: t0.Add(90 * time.Second)}, []int{1, 2}},
+		{"kind", engine.EventQuery{Kinds: []engine.EventKind{engine.EventRequestDenied}}, []int{3, 4}},
+		{"host ignores case", engine.EventQuery{Host: "b.EXAMPLE"}, []int{3}},
+		{"limit keeps newest", engine.EventQuery{Limit: 2}, []int{3, 4}},
+	}
+	for _, tc := range cases {
+		got, err := r.QueryEvents(context.Background(), tc.q)
+		if err != nil || !equalInts(ringScores(got), tc.want) {
+			t.Fatalf("%s: got %v %v, want %v", tc.name, ringScores(got), err, tc.want)
+		}
+	}
+	counts, _ := r.QueryCounts(context.Background(), t0, t0.Add(time.Hour))
+	if len(counts) != 4 || counts[0].Minute != t0 || counts[0].Kind != engine.EventChallengeIssued || counts[2].Host != "b.example" {
+		t.Fatalf("counts = %+v", counts)
+	}
+}
+
+func equalInts(a, b []int) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func TestEventsEndpointTimeRangeAndFilters(t *testing.T) {
+	ring, srv := newEventsServer(t)
+	seedRing(ring)
+	code, body := getStatusBody(t, srv.URL+"/api/v1/events?since=2026-12-09T15:01:00Z&kind=request.denied&host=a.example")
+	var resp struct{ Events []engine.Event }
+	if code != http.StatusOK || json.Unmarshal([]byte(body), &resp) != nil || len(resp.Events) != 1 || resp.Events[0].Score != 4 {
+		t.Fatalf("filtered events = %d %s", code, body)
+	}
+	if code, body := getStatusBody(t, srv.URL+"/api/v1/events?host=none.example"); code != http.StatusOK || !strings.Contains(body, `"events":[]`) {
+		t.Fatalf("no match = %d %s, want an empty list", code, body)
+	}
+	for _, q := range []string{"since=yesterday", "until=2026-13-01T00:00:00Z", "kind=nope", "since=2026-12-09T16:00:00Z&until=2026-12-09T15:00:00Z", "kind=request.denied&limit=-1", "host=x&limit=10001"} {
+		if code, _ := getStatusBody(t, srv.URL+"/api/v1/events?"+q); code != http.StatusBadRequest {
+			t.Fatalf("GET events?%s = %d, want 400", q, code)
+		}
+	}
+}
+
+func TestEventCountsEndpoint(t *testing.T) {
+	ring, srv := newEventsServer(t)
+	seedRing(ring)
+	code, body := getStatusBody(t, srv.URL+"/api/v1/events/counts?since=2026-12-09T15:00:00Z&until=2026-12-09T15:02:00Z")
+	var resp struct{ Counts []engine.EventCount }
+	if code != http.StatusOK || json.Unmarshal([]byte(body), &resp) != nil || len(resp.Counts) != 3 {
+		t.Fatalf("counts = %d %s, want the 3 kind/host groups in the first two minutes", code, body)
+	}
+	for q, want := range map[string]int{"&kind=request.denied": 1, "&host=b.EXAMPLE": 1, "&kind=request.denied&host=nope.example": 0} {
+		code, body := getStatusBody(t, srv.URL+"/api/v1/events/counts?since=2026-12-09T15:00:00Z&until=2026-12-09T15:02:00Z"+q)
+		if code != http.StatusOK || json.Unmarshal([]byte(body), &resp) != nil || len(resp.Counts) != want {
+			t.Fatalf("counts%s = %d %s, want %d groups", q, code, body, want)
+		}
+	}
+	if code, _ := getStatusBody(t, srv.URL+"/api/v1/events?since=2026-12-09T15:00:00Z&limit=0"); code != http.StatusOK {
+		t.Fatalf("limit=0 with a time range = %d, want 200 (the default limit)", code)
+	}
+	for _, q := range []string{"since=bad", "kind=request.maybe", "since=2026-12-09T15:00:00Z&until=2026-12-09T14:00:00Z", "since=2026-10-01T00:00:00Z&until=2026-12-09T00:00:00Z"} {
+		if code, _ := getStatusBody(t, srv.URL+"/api/v1/events/counts?"+q); code != http.StatusBadRequest {
+			t.Fatalf("GET counts?%s = %d, want 400", q, code)
+		}
+	}
+}

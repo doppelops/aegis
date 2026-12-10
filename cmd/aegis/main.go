@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -21,19 +22,19 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/doppelops/aegis/internal/alerts"
 	"github.com/doppelops/aegis/internal/behavior"
 	"github.com/doppelops/aegis/internal/challenge"
 	"github.com/doppelops/aegis/internal/config"
-	cfExporter "github.com/doppelops/aegis/internal/exporters/cloudflare"
-	csExporter "github.com/doppelops/aegis/internal/exporters/crowdsec"
 	"github.com/doppelops/aegis/internal/feeds"
-	"github.com/doppelops/aegis/internal/feeds/crowdsec"
 	"github.com/doppelops/aegis/internal/feeds/webbotauth"
 	"github.com/doppelops/aegis/internal/identity"
+	"github.com/doppelops/aegis/internal/ingress"
 	"github.com/doppelops/aegis/internal/ingress/admin"
 	"github.com/doppelops/aegis/internal/ingress/forwardauth"
 	"github.com/doppelops/aegis/internal/ingress/listener"
 	"github.com/doppelops/aegis/internal/ingress/proxy"
+	"github.com/doppelops/aegis/internal/integrations/cloudflare"
 	"github.com/doppelops/aegis/internal/policy"
 	"github.com/doppelops/aegis/internal/store"
 	"github.com/doppelops/aegis/internal/store/bbolt"
@@ -80,6 +81,8 @@ func runCLI(args []string, getenv func(string) string, stdout, stderr io.Writer)
 		switch args[0] {
 		case "keygen":
 			return runKeygen(args[1:], stdout, stderr)
+		case "cloudflare":
+			return errCloudflareSetupRemoved
 		case "version":
 			return runVersion(args[1:], stdout, stderr)
 		}
@@ -157,15 +160,15 @@ func parseFlags(args []string, getenv func(string) string, stderr io.Writer) (cl
 }
 
 type runtimeState struct {
+	siteMonitor   *ingress.SiteMonitor
 	configPath    string
 	bootCfg       config.Config
 	liveCfg       config.Config
 	eng           *engine.Engine
 	feedStore     *feeds.Store
 	webBotAuth    *webbotauth.Verifier
-	crowdSec      *crowdsec.Provider
-	crowdSecExp   *csExporter.Exporter
-	cloudflareExp *cfExporter.Exporter
+	cloudflare    *cloudflare.Client
+	alerts        *alerts.Dispatcher
 	behavior      *behavior.Engine
 	loadTracker   *behavior.LoadTracker
 	policy        *policy.Evaluator
@@ -185,6 +188,7 @@ type runtimeState struct {
 	watcher       *fileWatcher
 	watchSyncCh   chan struct{}
 	reloadMu      sync.Mutex
+	setIngested   func(engine.IngestedPolicy) // applies events.history.ingested on reload
 }
 
 func run(ctx context.Context, stop context.CancelFunc, cfg cliConfig, hooks runHooks) error {
@@ -197,22 +201,22 @@ func run(ctx context.Context, stop context.CancelFunc, cfg cliConfig, hooks runH
 	watcher := newFileWatcher(cfg.configPath, bootCfg, preCfgSnaps)
 	logger := telemetry.NewLogger(bootCfg.Server.LogFormat, hooks.logOut)
 	metrics := telemetry.NewMetrics()
-	adminDigests, err := admin.LoadBearerTokens(bootCfg.Server.Admin.TokenEnv, bootCfg.Server.Admin.TokenFile)
+	adminDigests, cfClient, err := loadCredentials(bootCfg)
 	if err != nil {
 		return err
 	}
-	ring, bus, csExp, cfExp, err := newEventBusWithExporters(bootCfg, metrics, logger)
+	ring, bus, evStores, err := newEventBusWithSinks(bootCfg, hooks.logOut, metrics, logger)
 	if err != nil {
 		return err
 	}
 	// Detached from ctx so events published while draining in-flight requests are still delivered;
-	// the deferred Stop runs after all servers have shut down.
-	defer bus.Start(context.WithoutCancel(ctx))()
+	// the deferred stop runs after all servers have shut down, then flushes history and outputs.
+	defer evStores.startBus(context.WithoutCancel(ctx), bus, logger)()
 	rt, err := buildProxy(ctx, bootCfg, metrics, logger, bus)
 	if err != nil {
 		return err
 	}
-	rt.attachRuntime(cfg.configPath, watcher, csExp, cfExp)
+	rt.attachRuntime(cfg.configPath, watcher, evStores, cfClient)
 	defer rt.close()
 	adminLn, proxyLn, err := openListeners(bootCfg.Server.AdminListen, bootCfg.Server.Listen, bootCfg.Server.AdminMTLSEnabled(), hooks.listen)
 	if err != nil {
@@ -231,12 +235,15 @@ func run(ctx context.Context, stop context.CancelFunc, cfg cliConfig, hooks runH
 	// Registered after rt.close so LIFO stops remote feeds and drains queued auto-bans before bbolt closes.
 	defer rt.startBackground(ctx)()
 	adminHandler := admin.New(metrics, admin.Options{
-		Store: rt.stateStore, Config: bootCfg, BearerDigests: adminDigests, Engine: rt.eng, Events: ring,
+		Store: rt.stateStore, Config: bootCfg, BearerDigests: adminDigests, Engine: rt.eng, Events: ring, History: evStores.historyOr(ring), PublishEvent: bus.Publish, LookupIP: rt.idExt.LookupIPInfo, IsDatacenter: rt.feedStore.IsDatacenter,
 		ValidateConfig:    func(c config.Config) error { return dryRunValidateConfig(bootCfg, c) },
 		ApplyConfig:       rt.applyConfigHook(),
+		ManageConfig:      rt.manageConfigHook(),
 		MTLS:              rt.adminMTLS,
-		OnDecisionDeleted: func(s engine.Scope, k string) { rt.behavior.ClearKey(s, k); cfExp.ClearKey(s, k) },
-		OnDecisionChanged: cfExp.TriggerSync,
+		OnDecisionDeleted: rt.behavior.ClearKey,
+		Monitor:           rt.siteMonitor,
+		Integrations:      rt.integrationsStatus,
+		TestIntegration:   rt.testIntegration,
 	})
 	rt.adminHandler = adminHandler
 	adminSrv, unixSrv := newHTTPServer(adminHandler, logger), newAdminUnixServer(adminHandler, logger)
@@ -248,8 +255,7 @@ func run(ctx context.Context, stop context.CancelFunc, cfg cliConfig, hooks runH
 	go serve(proxySrv, proxyLn, errCh)
 	go serve(adminSrv, adminLn, errCh)
 	go serve(unixSrv, unixLn, errCh)
-	logger.Info("aegis started", "version", version, "listen", proxyLn.Addr().String(), "admin_listen", adminLn.Addr().String(),
-		"admin_unix_socket", bootCfg.Server.Admin.UnixSocket, "tls", bootCfg.Server.TLS.Enabled)
+	logStarted(logger, bootCfg, proxyLn.Addr(), adminLn.Addr())
 
 	serveErr := rt.waitForShutdown(ctx, stop, hooks, errCh)
 
@@ -266,11 +272,24 @@ func run(ctx context.Context, stop context.CancelFunc, cfg cliConfig, hooks runH
 	return errors.Join(serveErr, proxySrv.Shutdown(shutCtx), adminSrv.Shutdown(shutCtx), unixSrv.Shutdown(shutCtx))
 }
 
+// loadCredentials reads the admin bearer tokens and builds the read-only Cloudflare client.
+func loadCredentials(cfg config.Config) ([][32]byte, *cloudflare.Client, error) {
+	digests, err := admin.LoadBearerTokens(cfg.Server.Admin.TokenEnv, cfg.Server.Admin.TokenFile)
+	if err != nil {
+		return nil, nil, err
+	}
+	cf, err := cloudflare.New(cfg.Cloudflare, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	return digests, cf, nil
+}
+
 func wrapProxyListener(cfg config.Config, proxyLn net.Listener, proxySrv *http.Server, metrics *telemetry.Metrics, logger *slog.Logger) (net.Listener, *listener.ProxyProtoListener, *listener.TLSListener, error) {
 	var ppLn *listener.ProxyProtoListener
 	if cfg.Identity.ProxyProtocol {
 		var err error
-		ppLn, err = listener.NewProxyProtoListener(proxyLn, cfg.Identity.TrustedProxies, func(peer net.Addr, rejErr error) {
+		ppLn, err = listener.NewProxyProtoListener(proxyLn, config.ExpandTrustedProxies(cfg.Identity.TrustedProxies), func(peer net.Addr, rejErr error) {
 			reason := "invalid_header"
 			if errors.Is(rejErr, listener.ErrUntrustedProxyPeer) {
 				reason = "untrusted_peer"
@@ -414,6 +433,7 @@ func (rt *runtimeState) reloadWithPreSnapshotLocked() (*config.Config, map[strin
 	}
 	rt.liveCfg = nextCfg
 	rt.logger.Info("config reloaded", "routes", len(nextCfg.Server.Proxy.Routes), "enforcement", nextCfg.Server.Enforcement)
+	logConfigWarnings(rt.logger, nextCfg.Lint())
 	return nil, preSnaps
 }
 
@@ -422,6 +442,14 @@ func (rt *runtimeState) reloadWithPreSnapshotLocked() (*config.Config, map[strin
 func (rt *runtimeState) applyRemoteConfig(raw []byte, nextCfg config.Config) ([]string, error) {
 	rt.reloadMu.Lock()
 	defer rt.reloadMu.Unlock()
+	if err := admin.CheckServerOnlyFields(rt.liveCfg, nextCfg); err != nil {
+		return nil, err
+	}
+	return rt.applyConfigLocked(raw, nextCfg)
+}
+
+// applyConfigLocked is applyRemoteConfig for a caller that already holds reloadMu.
+func (rt *runtimeState) applyConfigLocked(raw []byte, nextCfg config.Config) ([]string, error) {
 	if rt.configPath == "" {
 		return nil, admin.ErrConfigUnavailable
 	}
@@ -463,7 +491,23 @@ func (rt *runtimeState) applyRemoteConfig(raw []byte, nextCfg config.Config) ([]
 		rt.logger.Warn("remote config apply ignored restart-only fields", "fields", warnings)
 	}
 	rt.logger.Info("config applied via Control API", "routes", len(nextCfg.Server.Proxy.Routes), "enforcement", nextCfg.Server.Enforcement)
-	return warnings, nil
+	lint := nextCfg.Lint()
+	logConfigWarnings(rt.logger, lint)
+	return append(warnings, lint...), nil
+}
+
+// logStarted logs the config warnings for the boot config, then the started line.
+func logStarted(logger *slog.Logger, cfg config.Config, proxyAddr, adminAddr net.Addr) {
+	logConfigWarnings(logger, cfg.Lint())
+	logger.Info("aegis started", "version", version, "listen", proxyAddr.String(), "admin_listen", adminAddr.String(),
+		"admin_unix_socket", cfg.Server.Admin.UnixSocket, "tls", cfg.Server.TLS.Enabled)
+}
+
+// logConfigWarnings logs each config.Lint warning: settings that load but are probably wrong.
+func logConfigWarnings(logger *slog.Logger, warnings []string) {
+	for _, w := range warnings {
+		logger.Warn("config warning", "warning", w)
+	}
 }
 
 func writeConfigAtomic(path string, data []byte) (err error) {
@@ -557,7 +601,7 @@ func (rt *runtimeState) prepareReload(nextCfg config.Config) (commit func(), abo
 	if err != nil {
 		return nil, nil, err
 	}
-	commitTemplates, err := rt.challenger.PrepareTemplates(nextCfg.Challenge.TemplatesDir)
+	commitTemplates, err := prepareChallengePages(rt.challenger, nextCfg)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -566,6 +610,10 @@ func (rt *runtimeState) prepareReload(nextCfg config.Config) (commit func(), abo
 		return nil, nil, err
 	}
 	commitCore, commitForwardAuth, err := rt.prepareIngressReload(snap)
+	if err != nil {
+		return nil, nil, err
+	}
+	commitFirewall, err := prepareFirewall(rt.proxyHandler, nextCfg)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -581,6 +629,9 @@ func (rt *runtimeState) prepareReload(nextCfg config.Config) (commit func(), abo
 		rt.challenger.SetRedirectConfig(nextCfg.Server.ForwardAuth.ChallengeBaseURL, nextCfg.Server.ForwardAuth.AllowedRedirectHosts)
 		commitForwardAuth()
 		commitIdentity()
+		rt.proxyHandler.SetTraps(nextCfg.Traps, nextCfg.Identity.TrustedProxies)
+		commitFirewall()
+		rt.applyIngested(nextCfg)
 		if rt.adminHandler != nil {
 			rt.adminHandler.UpdateState(nextCfg, adminDigests)
 		}
@@ -618,18 +669,15 @@ func (rt *runtimeState) prepareSignalsReload(nextCfg config.Config) (func(), err
 	if err != nil {
 		return nil, err
 	}
-	commitCS, err := rt.crowdSec.PrepareReload(nextCfg.CrowdSec)
-	if err != nil {
-		return nil, err
-	}
-	commitCSExp, commitCFExp := func() {}, func() {}
-	if rt.crowdSecExp != nil {
-		if commitCSExp, err = rt.crowdSecExp.PrepareReload(nextCfg.CrowdSec); err != nil {
+	commitCFExp := func() {}
+	if rt.cloudflare != nil {
+		if commitCFExp, err = rt.cloudflare.PrepareReload(nextCfg.Cloudflare); err != nil {
 			return nil, err
 		}
 	}
-	if rt.cloudflareExp != nil {
-		if commitCFExp, err = rt.cloudflareExp.PrepareReload(nextCfg.Cloudflare); err != nil {
+	commitAlerts := func() {}
+	if rt.alerts != nil {
+		if commitAlerts, err = rt.alerts.PrepareReload(nextCfg.Alerts); err != nil {
 			return nil, err
 		}
 	}
@@ -645,7 +693,15 @@ func (rt *runtimeState) prepareSignalsReload(nextCfg config.Config) (func(), err
 	if err != nil {
 		return nil, err
 	}
-	return func() { commitPolicy(); commitFeeds(); commitWBA(); commitCS(); commitCSExp(); commitCFExp(); commitBehavior(); commitLoad() }, nil
+	return func() {
+		commitPolicy()
+		commitFeeds()
+		commitWBA()
+		commitCFExp()
+		commitAlerts()
+		commitBehavior()
+		commitLoad()
+	}, nil
 }
 
 func (rt *runtimeState) prepareListenersReload(nextCfg config.Config) (func(), error) {
@@ -669,7 +725,7 @@ func (rt *runtimeState) prepareListenersReload(nextCfg config.Config) (func(), e
 	}
 	if rt.ppLn != nil {
 		var err error
-		if commitPP, err = rt.ppLn.PrepareReload(nextCfg.Identity.TrustedProxies); err != nil {
+		if commitPP, err = rt.ppLn.PrepareReload(config.ExpandTrustedProxies(nextCfg.Identity.TrustedProxies)); err != nil {
 			return nil, err
 		}
 	}
@@ -721,6 +777,22 @@ func prepareChallengeReload(codec *challenge.HS256Codec, cfg config.Config, tlsA
 		if !strong {
 			logger.Warn("pass-token binding is header-only; add ip_prefix to challenge.token.bind_fields or enable TLS/JA4/ASN", "bind_fields", cfg.Challenge.Token.BindFields)
 		}
+	}, nil
+}
+
+// prepareChallengePages loads custom templates and branding; commit swaps both in.
+func prepareChallengePages(chal *challenge.Challenger, cfg config.Config) (func(), error) {
+	commitTemplates, err := chal.PrepareTemplates(cfg.Challenge.TemplatesDir)
+	if err != nil {
+		return nil, err
+	}
+	commitBranding, err := chal.PrepareBranding(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return func() {
+		commitTemplates()
+		commitBranding()
 	}, nil
 }
 
@@ -824,57 +896,57 @@ func buildRedisTLSConfig(r config.RedisStoreConfig) (*tls.Config, error) {
 	return cfg, nil
 }
 
-func newEventBusWithExporters(cfg config.Config, metrics *telemetry.Metrics, logger *slog.Logger) (*admin.EventRing, *engine.EventBus, *csExporter.Exporter, *cfExporter.Exporter, error) {
-	ring := admin.NewEventRing(cfg.Server.Admin.MaxRecentEvents)
-	csExp, err := csExporter.New(cfg.CrowdSec, csExporter.Options{
-		OnPushed: metrics.IncCrowdSecAlertPushed,
-		OnError: func(csErr error) {
-			metrics.IncCrowdSecError()
-			logger.Warn("crowdsec outbound alert push failed", "error", csErr)
-		},
-	})
+// newEventBusWithSinks builds the event bus with its sinks: the console ring, webhook alerts, and
+// the history and outputs from cfg.Events (stdout receives stdout outputs).
+func newEventBusWithSinks(cfg config.Config, stdout io.Writer, metrics *telemetry.Metrics, logger *slog.Logger) (*admin.EventRing, *engine.EventBus, *eventStores, error) {
+	evStores, err := newEventStores(cfg, stdout, metrics, logger)
 	if err != nil {
-		return nil, nil, nil, nil, err
+		return nil, nil, nil, err
 	}
-	cfExp, err := cfExporter.New(cfg.Cloudflare, cfExporter.Options{
-		OnAction: func(action, mode string) {
-			metrics.IncCloudflareAction(action, mode)
-			logger.Info("cloudflare edge exporter reconciled", "action", action, "mode", mode)
-		},
-		OnError: func(cfErr error) {
-			metrics.IncCloudflareError()
-			logger.Warn("cloudflare edge exporter sync failed; retrying with backoff", "error", cfErr)
-		},
-	})
+	ring, bus, err := newBusSinks(cfg, metrics, logger, evStores)
 	if err != nil {
-		return nil, nil, nil, nil, err
+		return nil, nil, nil, errors.Join(err, evStores.close())
 	}
-	return ring, engine.NewEventBus(0, metrics.IncEventsDropped, ring, csExp, cfExp), csExp, cfExp, nil
+	return ring, bus, evStores, nil
 }
 
-func (rt *runtimeState) attachRuntime(configPath string, watcher *fileWatcher, csExp *csExporter.Exporter, cfExp *cfExporter.Exporter) {
-	cfExp.SetStore(rt.stateStore)
-	rt.configPath, rt.watcher, rt.watchSyncCh, rt.crowdSecExp, rt.cloudflareExp = configPath, watcher, make(chan struct{}, 1), csExp, cfExp
+func newBusSinks(cfg config.Config, metrics *telemetry.Metrics, logger *slog.Logger, evStores *eventStores) (*admin.EventRing, *engine.EventBus, error) {
+	ring := admin.NewEventRing(cfg.Server.Admin.MaxRecentEvents)
+	alertDisp, err := alerts.NewDispatcher(cfg.Alerts, alerts.Options{
+		Logger:  logger,
+		OnDrop:  func() { metrics.IncEventSinkDropped("alerts") },
+		OnError: func(error) { metrics.IncEventSinkError("alerts") },
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	evStores.alerts = alertDisp
+	ring.Seed(evStores.seed)
+	sinks := append([]engine.EventSink{ring, alertDisp}, evStores.busSinks()...)
+	return ring, engine.NewEventBus(0, metrics.IncEventsDropped, sinks...), nil
+}
+
+func (rt *runtimeState) attachRuntime(configPath string, watcher *fileWatcher, stores *eventStores, cfClient *cloudflare.Client) {
+	rt.configPath, rt.watcher, rt.watchSyncCh, rt.alerts, rt.cloudflare = configPath, watcher, make(chan struct{}, 1), stores.alerts, cfClient
+	rt.setIngested = stores.setIngested
+}
+
+// applyIngested hands a reloaded events.history.ingested to the running history.
+func (rt *runtimeState) applyIngested(cfg config.Config) {
+	if rt.setIngested != nil {
+		rt.setIngested(cfg.Events.History.IngestedPolicy())
+	}
 }
 
 func (rt *runtimeState) startBackground(ctx context.Context) func() {
 	stopBehavior := rt.behavior.Start(context.WithoutCancel(ctx))
+	stopGeoIP := rt.idExt.Start(ctx)
 	stopFeeds := rt.feedStore.Start(ctx)
 	stopWBA := rt.webBotAuth.Start(ctx)
-	stopCS := rt.crowdSec.Start(ctx)
-	stopCSExp, stopCFExp := func() {}, func() {}
-	if rt.crowdSecExp != nil {
-		stopCSExp = rt.crowdSecExp.Start(ctx)
-	}
-	if rt.cloudflareExp != nil {
-		stopCFExp = rt.cloudflareExp.Start(ctx)
-	}
 	return func() {
-		stopCFExp()
-		stopCSExp()
-		stopCS()
 		stopWBA()
 		stopFeeds()
+		stopGeoIP()
 		stopBehavior()
 	}
 }
@@ -884,7 +956,7 @@ func (rt *runtimeState) close() {
 	_ = rt.stateStore.Close()
 }
 
-func newFeedProviders(cfg config.Config, metrics *telemetry.Metrics, logger *slog.Logger) (*feeds.Store, *webbotauth.Verifier, *crowdsec.Provider, error) {
+func newFeedProviders(cfg config.Config, metrics *telemetry.Metrics, logger *slog.Logger) (*feeds.Store, *webbotauth.Verifier, error) {
 	feedStore, err := feeds.NewWithOptions(cfg.Feeds, feeds.Options{
 		OnRefreshErr: func(feed string, refreshErr error) {
 			metrics.IncFeedRefreshError(feed)
@@ -893,7 +965,7 @@ func newFeedProviders(cfg config.Config, metrics *telemetry.Metrics, logger *slo
 		OnFeedEntries: metrics.SetFeedEntries,
 	})
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
 	wba, err := webbotauth.New(cfg.WebBotAuth, webbotauth.Options{
 		OnVerify: metrics.ObserveWebBotAuth,
@@ -903,23 +975,35 @@ func newFeedProviders(cfg config.Config, metrics *telemetry.Metrics, logger *slo
 		},
 	})
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
-	cs, err := crowdsec.New(cfg.CrowdSec, crowdsec.Options{
-		OnError: func(csErr error) {
-			metrics.IncCrowdSecError()
-			logger.Warn("crowdsec LAPI poll failed; retaining unexpired cached decisions", "error", csErr)
+	return feedStore, wba, nil
+}
+
+// newIdentity builds the client identity extractor and warns, at most hourly per sender network, when a
+// sender outside trusted_proxies supplies a visitor-IP header that is then ignored.
+func newIdentity(cfg config.IdentityConfig, metrics *telemetry.Metrics, logger *slog.Logger) (*identity.Extractor, error) {
+	idExt, err := identity.NewWithOptions(cfg, identity.GeoIPOptions{
+		OnRefresh: func(slot string, buildTime time.Time, sizeBytes int) {
+			logger.Info("geoip mmdb loaded", "slot", slot, "build_time", buildTime.Format(time.RFC3339), "bytes", sizeBytes)
 		},
-		OnDecisions: metrics.SetCrowdSecDecisions,
+		OnRefreshErr: func(slot string, refreshErr error) {
+			logger.Warn("geoip mmdb refresh failed; retaining previous database", "slot", slot, "error", refreshErr)
+		},
 	})
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, err
 	}
-	return feedStore, wba, cs, nil
+	warner := identity.NewUntrustedHeaderWarner(nil, func(peer netip.Addr, network netip.Prefix, header string) {
+		logger.Warn("visitor-IP header from a sender outside identity.trusted_proxies was ignored: if this sender is your proxy or tunnel, add its network to trusted_proxies, otherwise a client is trying to set its own IP",
+			"peer", peer.String(), "network", network.String(), "header", header)
+	}, metrics.IncUntrustedClientIPHeader)
+	idExt.SetUntrustedHeaderHook(warner.Observe)
+	return idExt, nil
 }
 
 func buildProxy(ctx context.Context, cfg config.Config, metrics *telemetry.Metrics, logger *slog.Logger, bus *engine.EventBus) (*runtimeState, error) {
-	feedStore, wba, cs, err := newFeedProviders(cfg, metrics, logger)
+	feedStore, wba, err := newFeedProviders(cfg, metrics, logger)
 	if err != nil {
 		return nil, err
 	}
@@ -932,7 +1016,7 @@ func buildProxy(ctx context.Context, cfg config.Config, metrics *telemetry.Metri
 	if err != nil {
 		return nil, err
 	}
-	idExt, err := identity.New(cfg.Identity)
+	idExt, err := newIdentity(cfg.Identity, metrics, logger)
 	if err != nil {
 		return nil, err
 	}
@@ -966,23 +1050,23 @@ func buildProxy(ctx context.Context, cfg config.Config, metrics *telemetry.Metri
 		_ = st.Close()
 		return nil, err
 	}
-	// Manual operator Deny in StateStore runs ahead of safelist feeds and Web Bot Auth, then Feeds -> WebBotAuth -> CrowdSec -> Automated StateStore -> Behavior -> Load -> Policy (docs/CONFIG.md §3).
-	eng := engine.New(engine.SystemClock{}, pol, store.NewDecisionProvider(st), feedStore, wba, cs, store.NewAutomatedDecisionProvider(st), beh, loadTracker)
+	// Manual operator Deny in StateStore runs ahead of safelist feeds and Web Bot Auth, then Feeds -> WebBotAuth -> Automated StateStore -> Behavior -> Load -> Policy (docs/CONFIG.md §3).
+	eng := engine.New(engine.SystemClock{}, pol, store.NewDecisionProvider(st), feedStore, wba, store.NewAutomatedDecisionProvider(st), beh, loadTracker)
 	chal := challenge.NewChallenger(tokenCodec, challenge.NewNonceCache(engine.SystemClock{}, 0, metrics.IncNonceCacheFull), metrics, cfg.Challenge)
-	commitTemplates, err := chal.PrepareTemplates(cfg.Challenge.TemplatesDir)
+	commitTemplates, err := prepareChallengePages(chal, cfg)
 	if err != nil {
 		_ = idExt.Close()
 		_ = st.Close()
 		return nil, err
 	}
 	chal.SetRedirectConfig(cfg.Server.ForwardAuth.ChallengeBaseURL, cfg.Server.ForwardAuth.AllowedRedirectHosts)
-	snap := cfg.ToRuntimeSnapshot()
+	snap, mon := cfg.ToRuntimeSnapshot(), ingress.NewSiteMonitor(nil)
 	if err := eng.Reload(snap); err != nil {
 		_ = idExt.Close()
 		_ = st.Close()
 		return nil, err
 	}
-	px, fa, pub, err := buildPublicHandlers(cfg, eng, idExt, metrics, logger, bus, chal, beh, loadTracker.RecordLatency, snap)
+	px, fa, pub, err := buildPublicHandlers(cfg, eng, idExt, metrics, logger, bus, chal, beh, loadTracker.RecordLatency, snap, mon, st)
 	if err != nil {
 		_ = idExt.Close()
 		_ = st.Close()
@@ -993,17 +1077,17 @@ func buildProxy(ctx context.Context, cfg config.Config, metrics *telemetry.Metri
 	metrics.SetBuildInfo(version, commit)
 	metrics.SetConfigReloadSuccess(time.Now())
 	return &runtimeState{
-		bootCfg: cfg, liveCfg: cfg, eng: eng, feedStore: feedStore, webBotAuth: wba, crowdSec: cs, behavior: beh, loadTracker: loadTracker, policy: pol, tokenCodec: tokenCodec, challenger: chal, stateStore: st, idExt: idExt,
-		proxyHandler: px, faHandler: fa, publicHandler: pub, metrics: metrics, logger: logger,
+		bootCfg: cfg, liveCfg: cfg, eng: eng, feedStore: feedStore, webBotAuth: wba, behavior: beh, loadTracker: loadTracker, policy: pol, tokenCodec: tokenCodec, challenger: chal, stateStore: st, idExt: idExt,
+		proxyHandler: px, faHandler: fa, publicHandler: pub, metrics: metrics, logger: logger, siteMonitor: mon,
 	}, nil
 }
 
-func buildPublicHandlers(cfg config.Config, eng *engine.Engine, idExt *identity.Extractor, metrics *telemetry.Metrics, logger *slog.Logger, bus *engine.EventBus, chal engine.Challenger, rec engine.OutcomeRecorder, onLatency func(time.Duration), snap engine.RuntimeSnapshot) (*proxy.Handler, *forwardauth.Handler, http.Handler, error) {
+func buildPublicHandlers(cfg config.Config, eng *engine.Engine, idExt *identity.Extractor, metrics *telemetry.Metrics, logger *slog.Logger, bus *engine.EventBus, chal engine.Challenger, rec engine.OutcomeRecorder, onLatency func(time.Duration), snap engine.RuntimeSnapshot, mon *ingress.SiteMonitor, st engine.StateStore) (*proxy.Handler, *forwardauth.Handler, http.Handler, error) {
 	var px *proxy.Handler
 	var fa *forwardauth.Handler
 	var err error
 	if cfg.Server.Mode == "proxy" || cfg.Server.Mode == "both" {
-		opts := proxy.Options{DialTimeout: cfg.Server.Proxy.DialTimeout.Duration(), ResponseHeaderTimeout: cfg.Server.Proxy.ResponseHeaderTimeout.Duration(), EventBus: bus, Challenger: chal, Recorder: rec, OnOriginLatency: onLatency}
+		opts := proxy.Options{DialTimeout: cfg.Server.Proxy.DialTimeout.Duration(), ResponseHeaderTimeout: cfg.Server.Proxy.ResponseHeaderTimeout.Duration(), EventBus: bus, Challenger: chal, Recorder: rec, OnOriginLatency: onLatency, AccessLog: cfg.Server.AccessLog, Monitor: mon}
 		px, err = proxy.New(eng, idExt, metrics, logger, opts)
 		if err == nil {
 			err = px.Reload(snap)
@@ -1011,6 +1095,13 @@ func buildPublicHandlers(cfg config.Config, eng *engine.Engine, idExt *identity.
 		if err != nil {
 			return nil, nil, nil, err
 		}
+		px.SetBanStore(st)
+		px.SetTraps(cfg.Traps, cfg.Identity.TrustedProxies)
+		commitFirewall, err := prepareFirewall(px, cfg)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		commitFirewall()
 	}
 	if cfg.Server.Mode == "forward-auth" || cfg.Server.Mode == "both" {
 		faCfg := cfg.Server.ForwardAuth
@@ -1091,7 +1182,7 @@ func newHTTPServer(h http.Handler, logger *slog.Logger) *http.Server {
 		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelWarn),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       60 * time.Second,
-		MaxHeaderBytes:    1 << 20,
+		MaxHeaderBytes:    64 << 10,
 	}
 }
 
@@ -1124,3 +1215,7 @@ func waitDrain(fn func(time.Duration), d time.Duration) {
 	defer t.Stop()
 	<-t.C
 }
+
+// errCloudflareSetupRemoved answers the removed "aegis cloudflare setup" command.
+var errCloudflareSetupRemoved = errors.New("aegis cloudflare setup was removed: Aegis no longer writes to Cloudflare. " +
+	"Add the zones to the cloudflare: block yourself and use a read-only token (see docs/CONFIG.md, Cloudflare)")

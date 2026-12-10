@@ -226,6 +226,13 @@ func newDirHTTPClient(allowInsecureHTTP bool, base *http.Client) *http.Client {
 			timeout = base.Timeout
 		}
 	}
+	if transport == nil {
+		policy := config.DialPublicOnly
+		if allowInsecureHTTP {
+			policy = config.DialAllowLoopback
+		}
+		transport = config.SafeTransport(policy)
+	}
 	return &http.Client{
 		Transport: transport,
 		Timeout:   timeout,

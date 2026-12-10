@@ -3,35 +3,21 @@ package config_test
 import (
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/doppelops/aegis/internal/config"
 )
 
 func TestValidateCloudflareConfig(t *testing.T) {
-	// YAML decoding defaults dry_run=true and writer_enabled=true when omitted.
-	decoded, err := config.Decode(strings.NewReader("version: 1\nserver:\n  proxy: {routes: [{name: app, upstream: \"http://127.0.0.1:8080\"}]}\ncloudflare:\n  enabled: true\n  account_id: acct_01\n  list_id: list-01\n"))
+	const base = "version: 1\nserver:\n  proxy: {routes: [{name: app, upstream: \"http://127.0.0.1:8080\"}]}\n"
+	decoded, err := config.Decode(strings.NewReader(base + "cloudflare:\n  enabled: true\n  api_token_env: CF_TOKEN\n  zones: [{name: example.com, zone_id: z1}]\n"))
 	if err != nil {
-		t.Fatalf("Decode dry-run default config failed: %v", err)
+		t.Fatalf("Decode read-only config: %v", err)
 	}
-	if !decoded.Cloudflare.DryRun || !decoded.Cloudflare.WriterEnabled {
-		t.Fatalf("YAML defaults: dry_run=%v writer=%v, want (true, true)", decoded.Cloudflare.DryRun, decoded.Cloudflare.WriterEnabled)
-	}
-
-	// Standby replica (writer_enabled=false) with dry_run=false requires no API token.
-	standby := config.CloudflareConfig{Enabled: true, DryRun: false, WriterEnabled: false, AccountID: "acct_01", ListID: "list-01"}
-	if err := config.ValidateCloudflare(standby); err != nil {
-		t.Fatalf("standby config rejected: %v", err)
+	if !decoded.Cloudflare.Enabled || len(decoded.Cloudflare.Zones) != 1 {
+		t.Fatalf("decoded = %+v", decoded.Cloudflare)
 	}
 
-	// Live writer with valid token env and custom HTTPS base URL passes.
-	live := config.CloudflareConfig{
-		Enabled: true, DryRun: false, WriterEnabled: true, AccountID: "acct_01", ListID: "list-01",
-		APITokenEnv: "CF_TOKEN", APIBaseURL: "https://api.cloudflare.com/client/v4",
-	}
-	if err := config.ValidateCloudflare(live); err != nil {
-		t.Fatalf("live config rejected: %v", err)
-	}
+	assertRemovedKeysIgnored(t, base)
 
 	cases := []struct {
 		name string
@@ -39,22 +25,9 @@ func TestValidateCloudflareConfig(t *testing.T) {
 		want string
 	}{
 		{"both token sources", config.CloudflareConfig{APITokenEnv: "A", APITokenFile: "/b"}, "only one of api_token_env"},
-		{"max_items too high", config.CloudflareConfig{MaxItems: 10001}, "max_items"},
-		{"item_ttl too short", config.CloudflareConfig{ItemTTL: config.Duration(10 * time.Second)}, "item_ttl"},
-		{"reconcile_interval too short", config.CloudflareConfig{ReconcileInterval: config.Duration(time.Second)}, "reconcile_interval"},
-		{"missing ids", config.CloudflareConfig{Enabled: true, DryRun: true, WriterEnabled: true}, "account_id and list_id"},
-		{"path traversal account_id", config.CloudflareConfig{Enabled: true, DryRun: true, WriterEnabled: true, AccountID: "../evil", ListID: "l1"}, "account_id and list_id"},
-		{"query in api_base_url", config.CloudflareConfig{Enabled: true, DryRun: true, WriterEnabled: true, AccountID: "a1", ListID: "l1", APIBaseURL: "https://api.cloudflare.com/client/v4?x=1"}, "query string"},
-		{"insecure http blocked", config.CloudflareConfig{Enabled: true, DryRun: true, WriterEnabled: true, AccountID: "a1", ListID: "l1", APIBaseURL: "http://127.0.0.1:8080"}, "https"},
-		{"live writer missing token", config.CloudflareConfig{Enabled: true, DryRun: false, WriterEnabled: true, AccountID: "a1", ListID: "l1"}, "api_token_env or api_token_file"},
-		{"asn_rule bad action", config.CloudflareConfig{ASNRule: config.CloudflareASNRuleConfig{Action: "allow"}}, "asn_rule.action"},
-		{"asn_rule missing ids", config.CloudflareConfig{ASNRule: config.CloudflareASNRuleConfig{Enabled: true, ZoneID: "z1"}}, "zone_id, ruleset_id, and rule_id"},
-		{"asn_rule max_asns too high", config.CloudflareConfig{ASNRule: config.CloudflareASNRuleConfig{MaxASNs: 201}}, "max_asns"},
-		{"under_attack disable >= enable", config.CloudflareConfig{UnderAttack: config.CloudflareUnderAttackConfig{EnableThreshold: 50, DisableThreshold: 50}}, "disable_threshold"},
-		{"under_attack disable >= default enable", config.CloudflareConfig{UnderAttack: config.CloudflareUnderAttackConfig{DisableThreshold: 500}}, "disable_threshold"},
-		{"under_attack invalid baseline", config.CloudflareConfig{UnderAttack: config.CloudflareUnderAttackConfig{BaselineSecurityLevel: "under_attack"}}, "baseline_security_level"},
-		{"under_attack missing zone_id", config.CloudflareConfig{UnderAttack: config.CloudflareUnderAttackConfig{Enabled: true}}, "under_attack.enabled requires valid zone_id"},
-		{"under_attack short min_hold", config.CloudflareConfig{UnderAttack: config.CloudflareUnderAttackConfig{MinHold: config.Duration(10 * time.Second)}}, "min_hold"},
+		{"path traversal account_id", config.CloudflareConfig{Enabled: true, AccountID: "../evil"}, "account_id"},
+		{"query in api_base_url", config.CloudflareConfig{Enabled: true, APIBaseURL: "https://api.cloudflare.com/client/v4?x=1"}, "query string"},
+		{"insecure http blocked", config.CloudflareConfig{Enabled: true, APIBaseURL: "http://127.0.0.1:8080"}, "https"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -63,5 +36,51 @@ func TestValidateCloudflareConfig(t *testing.T) {
 				t.Fatalf("ValidateCloudflare = %v, want substring %q", err, tc.want)
 			}
 		})
+	}
+}
+
+// assertRemovedKeysIgnored checks that settings of the removed write integration (for example in a
+// config the console saved whole) are dropped with a warning, never a failed start: a proxy that
+// will not start takes sites down.
+func assertRemovedKeysIgnored(t *testing.T, base string) {
+	t.Helper()
+	for old, want := range map[string]string{
+		"cloudflare:\n  dry_run: false\n  enabled: true\n":                                                  "cloudflare.dry_run",
+		"cloudflare:\n  list_id: l1\n":                                                                      "cloudflare.list_id",
+		"cloudflare:\n  under_attack: {enabled: true}\n":                                                    "cloudflare.under_attack",
+		"cloudflare:\n  zones: [{name: example.com, zone_id: z1, asn_rule: {ruleset_id: r, rule_id: r}}]\n": "cloudflare.zones[].asn_rule",
+	} {
+		cfg, err := config.Decode(strings.NewReader(base + old))
+		if err != nil {
+			t.Errorf("%q: %v, want it accepted", old, err)
+			continue
+		}
+		if lint := strings.Join(cfg.Lint(), "\n"); !strings.Contains(lint, want+" is no longer used and was ignored") {
+			t.Errorf("%q: lint = %q, want a warning naming %s", old, lint, want)
+		}
+	}
+	kept, err := config.Decode(strings.NewReader(base + "cloudflare:\n  enabled: true\n  dry_run: true\n  zones: [{name: example.com, zone_id: z1, under_attack: true}]\n"))
+	if err != nil || !kept.Cloudflare.Enabled || len(kept.Cloudflare.Zones) != 1 || kept.Cloudflare.Zones[0].ZoneID != "z1" {
+		t.Fatalf("settings next to removed ones were lost: %+v, %v", kept.Cloudflare, err)
+	}
+	// Other unknown keys still fail, and a second document is still refused.
+	for _, bad := range []string{"cloudflare:\n  dry_run: true\n  typo_key: 1\n", "cloudflare:\n  dry_run: true\n---\nversion: 1\n"} {
+		if _, err := config.Decode(strings.NewReader(base + bad)); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}
+
+// A config that still has the removed CrowdSec block loads, keeps everything else, and says so.
+func TestRemovedCrowdSecBlockIsIgnored(t *testing.T) {
+	cfg, err := config.Decode(strings.NewReader("version: 1\nserver:\n  proxy: {routes: [{name: app, upstream: \"http://127.0.0.1:8080\"}]}\ncrowdsec:\n  enabled: true\n  lapi_url: \"https://lapi.example\"\n  api_key_file: /etc/aegis/crowdsec.key\n  ban_action: challenge\ncloudflare:\n  account_id: abc123\n"))
+	if err != nil {
+		t.Fatalf("Decode: %v", err)
+	}
+	if cfg.Cloudflare.AccountID != "abc123" || len(cfg.Server.Proxy.Routes) != 1 {
+		t.Fatalf("settings next to the removed block were lost: %+v", cfg)
+	}
+	if lint := strings.Join(cfg.Lint(), "\n"); !strings.Contains(lint, "crowdsec is no longer used and was ignored: CrowdSec support was removed") {
+		t.Fatalf("lint = %q", lint)
 	}
 }

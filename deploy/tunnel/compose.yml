@@ -1,0 +1,141 @@
+# Public Aegis behind a Cloudflare Tunnel: no inbound ports. Cloudflare sends each public hostname
+# to http://aegis:8080, and Aegis routes it by Host to that site's origin. Console, Prometheus and
+# Grafana bind to AEGIS_LAN_BIND only. See README.md in this folder.
+#
+#   cp deploy/tunnel/env.example deploy/tunnel/.env           # set TUNNEL_TOKEN, AEGIS_LAN_BIND
+#   mkdir -p deploy/tunnel/config && cp deploy/tunnel/aegis.example.yaml deploy/tunnel/config/aegis.yaml
+#   docker compose -f deploy/tunnel/compose.yml up -d
+#
+# Runs the published release images (AEGIS_VERSION in .env). To run this checkout instead, add
+# -f deploy/tunnel/compose.build.yml and --build.
+name: ${COMPOSE_PROJECT_NAME:-aegis}
+
+networks:
+  default:
+    ipam:
+      config:
+        # Fixed so identity.trusted_proxies in aegis.yaml can name it: cloudflared connects from here.
+        - subnet: ${AEGIS_SUBNET:-10.213.77.0/24}
+
+x-hardening: &hardening
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  logging:
+    driver: json-file
+    options: {max-size: "50m", max-file: "5"}
+
+services:
+  # Echo origin for test routes; remove it when every route points at a real site.
+  origin:
+    <<: *hardening
+    image: docker.io/traefik/whoami:v1.10
+    command: ["--port", "8081"]
+    restart: unless-stopped
+
+  # Generates 0600 signing keys in the data volume on first start; a no-op once keys.json exists.
+  aegis-init:
+    <<: *hardening
+    image: ghcr.io/doppelops/aegis:${AEGIS_VERSION:-latest}
+    command: ["keygen", "--if-missing", "--out", "/var/lib/aegis/keys.json"]
+    restart: "no"
+    volumes:
+      - aegis-data:/var/lib/aegis
+
+  # Generates the 0600 admin bearer token the console uses to save settings; a no-op once it exists.
+  aegis-admin-token:
+    <<: *hardening
+    image: ghcr.io/doppelops/aegis:${AEGIS_VERSION:-latest}
+    command: ["keygen", "--admin-token", "--if-missing", "--out", "/var/lib/aegis/admin.token"]
+    restart: "no"
+    volumes:
+      - aegis-data:/var/lib/aegis
+
+  aegis:
+    <<: *hardening
+    image: ghcr.io/doppelops/aegis:${AEGIS_VERSION:-latest}
+    command: ["--config", "/etc/aegis/aegis.yaml"]
+    restart: unless-stopped
+    stop_grace_period: 20s
+    depends_on:
+      aegis-init:
+        condition: service_completed_successfully
+      aegis-admin-token:
+        condition: service_completed_successfully
+    ports:
+      - "${AEGIS_LAN_BIND:-127.0.0.1}:${AEGIS_CONSOLE_PORT:-9095}:9095" # console (aegis-ui shares this netns)
+      - "${AEGIS_LAN_BIND:-127.0.0.1}:${AEGIS_PROMETHEUS_PORT:-9091}:9091" # Prometheus (shares this netns)
+    volumes:
+      # Writable so console saves (PUT /api/v1/config) can replace aegis.yaml; the folder must be owned by
+      # uid 65532 for that (see README). Read-only works too: the console then shows settings but cannot save.
+      - ${AEGIS_CONFIG_DIR:-./config}:/etc/aegis
+      - aegis-data:/var/lib/aegis
+    tmpfs:
+      - /tmp # the web application firewall (waf:) needs a writable temporary directory
+
+  # Console sidecar in Aegis's netns, so the plaintext admin API stays on loopback (ADR-0006).
+  aegis-ui:
+    <<: *hardening
+    image: ghcr.io/doppelops/aegis-ui:${AEGIS_VERSION:-latest}
+    network_mode: "service:aegis"
+    restart: unless-stopped
+    depends_on: [aegis]
+    volumes:
+      - aegis-data:/var/lib/aegis:ro # admin.token only
+    environment:
+      AEGIS_UI_LISTEN: "0.0.0.0:9095"
+      AEGIS_ADDR: "http://127.0.0.1:9090"
+      AEGIS_TOKEN_FILE: "/var/lib/aegis/admin.token"
+      AEGIS_UI_ALLOWED_HOSTS: "${AEGIS_UI_ALLOWED_HOSTS:-}"
+      AEGIS_UI_TRUSTED_PROXIES: "${AEGIS_UI_TRUSTED_PROXIES:-}"
+      AEGIS_UI_PASSWORD: "${AEGIS_UI_PASSWORD:-}"
+      AEGIS_UI_ALLOW_ANONYMOUS: "${AEGIS_UI_ALLOW_ANONYMOUS:-false}"
+      AEGIS_UI_COOKIE_SECURE: "false"
+
+  prometheus:
+    <<: *hardening
+    image: docker.io/prom/prometheus:v3.2.1
+    network_mode: "service:aegis"
+    restart: unless-stopped
+    depends_on: [aegis]
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--storage.tsdb.retention.time=${PROMETHEUS_RETENTION:-30d}"
+      - "--storage.tsdb.retention.size=1GB"
+      - "--web.listen-address=0.0.0.0:9091"
+    volumes:
+      - ../../examples/compose/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+
+  grafana:
+    <<: *hardening
+    image: docker.io/grafana/grafana:11.5.2
+    read_only: false # Grafana writes its own state under /var/lib/grafana and plugins
+    restart: unless-stopped
+    depends_on: [prometheus]
+    ports:
+      - "${AEGIS_LAN_BIND:-127.0.0.1}:${AEGIS_GRAFANA_PORT:-3000}:3000"
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: "Viewer"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: "/var/lib/grafana/dashboards/aegis-overview.json"
+    volumes:
+      - ../../examples/compose/grafana-datasources.yml:/etc/grafana/provisioning/datasources/prometheus.yml:ro
+      - ../../examples/compose/grafana-dashboards.yml:/etc/grafana/provisioning/dashboards/aegis.yml:ro
+      - ../grafana:/var/lib/grafana/dashboards:ro # a folder: a git checkout that replaces the file stays visible
+      - grafana-data:/var/lib/grafana
+
+  cloudflared:
+    <<: *hardening
+    image: docker.io/cloudflare/cloudflared:2025.11.1
+    command: ["tunnel", "--no-autoupdate", "run"]
+    restart: unless-stopped
+    depends_on: [aegis]
+    environment:
+      TUNNEL_TOKEN: "${TUNNEL_TOKEN:?set TUNNEL_TOKEN in deploy/tunnel/.env}"
+
+volumes:
+  aegis-data:
+  prometheus-data:
+  grafana-data:

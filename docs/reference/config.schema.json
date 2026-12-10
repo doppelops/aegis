@@ -2,6 +2,70 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {
+    "alerts": {
+      "additionalProperties": false,
+      "description": "Optional webhook alerts for denial, token-replay, or firewall-drop spikes.",
+      "properties": {
+        "enabled": {
+          "description": "Enable outbound webhook alerts (default false).",
+          "type": "boolean"
+        },
+        "webhooks": {
+          "description": "Configured webhook destinations and rate-spike thresholds.",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "allow_insecure_http": {
+                "description": "Allow plaintext http:// webhook URLs for LAN/test receivers (server-only).",
+                "type": "boolean"
+              },
+              "cooldown": {
+                "description": "Minimum interval between repeated alerts per trigger [10s,24h] (default 15m).",
+                "type": "string"
+              },
+              "format": {
+                "description": "Payload format: json (default), slack, or discord.",
+                "type": "string"
+              },
+              "name": {
+                "description": "Unique webhook identifier [a-zA-Z0-9_-]{1,64}.",
+                "type": "string"
+              },
+              "threshold": {
+                "description": "Matching events within window before alerting [1,100000] (default 20).",
+                "type": "integer"
+              },
+              "triggers": {
+                "description": "Event triggers: denial_spike, replay_spike, and/or firewall_spike (default [denial_spike, replay_spike]).",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "url": {
+                "description": "Webhook URL (https:// required unless allow_insecure_http is true; server-only and redacted in /api/v1/config).",
+                "type": "string"
+              },
+              "url_env": {
+                "description": "Environment variable holding the webhook URL (mutually exclusive with url and url_file; server-only).",
+                "type": "string"
+              },
+              "url_file": {
+                "description": "Path to file holding the webhook URL (mutually exclusive with url and url_env; server-only).",
+                "type": "string"
+              },
+              "window": {
+                "description": "Sliding window for counting matching events [10s,24h] (default 5m).",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
     "behavior": {
       "additionalProperties": false,
       "description": "Sharded, memory-bounded behavioral leaky buckets (v0.2).",
@@ -20,7 +84,7 @@
                 "type": "boolean"
               },
               "event": {
-                "description": "Optional event counted: challenge.failed, challenge.abandoned, or token.replayed.",
+                "description": "Optional event counted: challenge.failed, challenge.abandoned, token.replayed, or verify.probe (a tokenless GET of the verify address: a weak link-scanner signal, so no ban_ttl).",
                 "type": "string"
               },
               "limit": {
@@ -78,12 +142,46 @@
       "additionalProperties": false,
       "description": "Challenge delivery, non-browser fallback, and pass-token settings.",
       "properties": {
+        "automation": {
+          "additionalProperties": false,
+          "description": "Checks for automated browsers (Playwright, Puppeteer, Selenium) when a proof-of-work answer arrives.",
+          "properties": {
+            "mode": {
+              "description": "off (default), observe (let them through, but count them and mark the event) or enforce (refuse the answer). Only catches tools that do not hide.",
+              "type": "string"
+            },
+            "threshold": {
+              "description": "Score that counts as automated [20,200] (default 80). webdriver, a HeadlessChrome User-Agent or an automation variable score 100 each; a zero-size window, no languages, or missing or unreadable signals score 40 each.",
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        },
+        "branding": {
+          "additionalProperties": false,
+          "description": "Name, logo and footer shown on the challenge page.",
+          "properties": {
+            "hide_footer": {
+              "description": "Hide the 'Protected by Aegis' line at the foot of the challenge page.",
+              "type": "boolean"
+            },
+            "logo_file": {
+              "description": "PNG, JPEG, GIF, WebP or SVG file shown above the name, at most 64 KiB; inlined into the page and reloaded when it changes.",
+              "type": "string"
+            },
+            "name": {
+              "description": "Name shown on the challenge page in place of the hostname (a route's display_name wins). At most 64 characters.",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
         "challenge_ttl": {
           "description": "Validity window for issued challenge nonces.",
           "type": "string"
         },
         "default_kind": {
-          "description": "Default challenge type: pow-sha256 or metarefresh.",
+          "description": "Default challenge type: pow-sha256, pow-argon2id (memory-hard WebAssembly solver) or metarefresh.",
           "type": "string"
         },
         "delivery": {
@@ -97,6 +195,45 @@
         "path_prefix": {
           "description": "Internal challenge verification path prefix.",
           "type": "string"
+        },
+        "pow": {
+          "additionalProperties": false,
+          "description": "Proof-of-work parameters and /verify limits.",
+          "properties": {
+            "argon2_bits": {
+              "description": "Leading zero bits a pow-argon2id answer needs [1,12] (default 4, about 16 guesses). scoring.pow_difficulty applies to pow-sha256 only.",
+              "type": "integer"
+            },
+            "argon2_max_concurrent": {
+              "description": "Most pow-argon2id answers checked at once [0,16]; 0 means the CPU count, at most 4. Extra answers get 503.",
+              "type": "integer"
+            },
+            "argon2_memory_kib": {
+              "description": "pow-argon2id memory per guess in KiB [1024,16384] (default 4096). The server uses the same amount to check one answer.",
+              "type": "integer"
+            },
+            "argon2_parallelism": {
+              "description": "pow-argon2id lanes [1,2] (default 1).",
+              "type": "integer"
+            },
+            "argon2_time": {
+              "description": "pow-argon2id passes over memory [1,4] (default 1).",
+              "type": "integer"
+            },
+            "verify_rate_limit": {
+              "description": "Answers accepted per client IP (IPv6: per /64) per minute [1,600] (default 30). Extra answers get 429.",
+              "type": "integer"
+            },
+            "wasm_fallback": {
+              "description": "What a browser without WebAssembly may send for pow-argon2id instead: reject (default), sha256_harder (SHA-256 two bits harder, up to 24) or sha256 (scoring difficulty, 16 bits if none). Enabling a fallback is easier for bots than Argon2id, and any client can ask for it.",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "self_test": {
+          "description": "Serve \u003cpath_prefix\u003e/test on every host (proxy mode): it always challenges (PoW, or metarefresh with ?kind=metarefresh), even on watch-only routes, and once passed shows an Aegis page instead of the site.",
+          "type": "boolean"
         },
         "templates_dir": {
           "description": "Optional directory for custom HTML challenge templates.",
@@ -137,10 +274,10 @@
     },
     "cloudflare": {
       "additionalProperties": false,
-      "description": "Optional Cloudflare edge exporter pushing high-confidence bans to a Custom IP List (ADR-0009).",
+      "description": "Optional read-only Cloudflare integration (ADR-0012): Aegis only reads, it never changes the Cloudflare account.",
       "properties": {
         "account_id": {
-          "description": "Cloudflare Account ID owning the target Custom IP List.",
+          "description": "Optional Cloudflare account ID, for account-owned tokens and account-level reads.",
           "type": "string"
         },
         "allow_insecure_http": {
@@ -152,165 +289,158 @@
           "type": "string"
         },
         "api_token_env": {
-          "description": "Environment variable holding a minimally scoped Cloudflare API Bearer token (mutually exclusive with api_token_file).",
+          "description": "Environment variable holding a read-only Cloudflare API token (mutually exclusive with api_token_file).",
           "type": "string"
         },
         "api_token_file": {
-          "description": "Path to file holding a minimally scoped Cloudflare API Bearer token (mutually exclusive with api_token_env).",
+          "description": "Path to a file holding a read-only Cloudflare API token (mutually exclusive with api_token_env).",
           "type": "string"
-        },
-        "asn_rule": {
-          "additionalProperties": false,
-          "description": "Optional single Aegis-owned Cloudflare Custom WAF rule updated from manual ASN bans.",
-          "properties": {
-            "action": {
-              "description": "Cloudflare rule action: managed_challenge (default), js_challenge, or block.",
-              "type": "string"
-            },
-            "enabled": {
-              "description": "Enable syncing manual ASN bans to a single designated Cloudflare Custom WAF rule (default false).",
-              "type": "boolean"
-            },
-            "max_asns": {
-              "description": "Maximum manual banned ASNs included in the rule expression [1,200] (default 50).",
-              "type": "integer"
-            },
-            "rule_id": {
-              "description": "Pre-created Aegis-owned rule ID inside ruleset_id.",
-              "type": "string"
-            },
-            "ruleset_id": {
-              "description": "Cloudflare Custom WAF ruleset ID.",
-              "type": "string"
-            },
-            "zone_id": {
-              "description": "Cloudflare Zone ID owning the Custom WAF ruleset.",
-              "type": "string"
-            }
-          },
-          "type": "object"
-        },
-        "dry_run": {
-          "description": "Log and meter Cloudflare writes without mutating the Cloudflare API (default true).",
-          "type": "boolean"
         },
         "enabled": {
-          "description": "Enable the Cloudflare edge exporter (default false).",
+          "description": "Enable the read-only Cloudflare integration (default false). Aegis only reads from Cloudflare; it never changes the account.",
           "type": "boolean"
         },
-        "item_ttl": {
-          "description": "Local TTL for automated token.replayed IP/prefix entries [1m,24h] (default 1h).",
-          "type": "string"
-        },
-        "list_id": {
-          "description": "Pre-created Cloudflare Custom IP List ID managed by Aegis.",
-          "type": "string"
-        },
-        "max_items": {
-          "description": "Plan-aware cap on synced Custom IP List items [1,10000] (default 1000).",
-          "type": "integer"
-        },
-        "reconcile_interval": {
-          "description": "Background reconciliation interval [5s,10m] (default 30s).",
-          "type": "string"
-        },
-        "under_attack": {
-          "additionalProperties": false,
-          "description": "Optional hysteresis-gated Cloudflare Under Attack security-level trigger.",
-          "properties": {
-            "baseline_security_level": {
-              "description": "Security level restored after an attack subsides: off, essentially_off, low, medium, or high (default high).",
-              "type": "string"
+        "zones": {
+          "description": "Cloudflare zones (domains) Aegis reads, and which Aegis hosts belong to each.",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "hosts": {
+                "description": "Aegis hostnames served through this zone (default: all).",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "name": {
+                "description": "The zone's domain, for example example.com.",
+                "type": "string"
+              },
+              "zone_id": {
+                "description": "Cloudflare Zone ID (dashboard: the domain's Overview page).",
+                "type": "string"
+              }
             },
-            "disable_threshold": {
-              "description": "Event count at or below which baseline_security_level is restored after min_hold (\u003c enable_threshold; default 40).",
-              "type": "integer"
-            },
-            "enable_threshold": {
-              "description": "High-confidence abuse events within window to enable under_attack [1,100000] (default 200).",
-              "type": "integer"
-            },
-            "enabled": {
-              "description": "Enable hysteresis-gated Under Attack security-level toggling (default false).",
-              "type": "boolean"
-            },
-            "min_hold": {
-              "description": "Minimum time to remain in under_attack before restoring baseline [1m,24h] (default 15m).",
-              "type": "string"
-            },
-            "window": {
-              "description": "Sliding observation window for Under Attack hysteresis [10s,30m] (default 1m).",
-              "type": "string"
-            },
-            "zone_id": {
-              "description": "Cloudflare Zone ID whose security_level setting is managed.",
-              "type": "string"
-            }
+            "type": "object"
           },
-          "type": "object"
-        },
-        "writer_enabled": {
-          "description": "Single-writer HA ownership flag: allow this node to write Cloudflare resources (default true; set false on standby replicas).",
-          "type": "boolean"
+          "type": "array"
         }
       },
       "type": "object"
     },
-    "crowdsec": {
+    "events": {
       "additionalProperties": false,
-      "description": "CrowdSec LAPI integration (inbound decision stream and optional outbound alert reporting).",
+      "description": "Event history (memory or on disk) and optional JSON-lines copies for log shippers.",
       "properties": {
-        "alert_decision_ttl": {
-          "description": "Ban decision duration attached to pushed CrowdSec alerts [1m,24h] (default 1h).",
-          "type": "string"
+        "history": {
+          "additionalProperties": false,
+          "description": "Where the console's event history is kept.",
+          "properties": {
+            "backend": {
+              "description": "memory (default: the last server.admin.max_recent_events, lost on restart), file (the built-in database file), sqlite, postgres, mysql (also MariaDB) or clickhouse (ADR-0014).",
+              "type": "string"
+            },
+            "dsn_env": {
+              "description": "Environment variable holding the connection string for a server database backend (it usually holds a password).",
+              "type": "string"
+            },
+            "dsn_file": {
+              "description": "File holding the connection string for a server database backend (instead of dsn_env).",
+              "type": "string"
+            },
+            "ingested": {
+              "additionalProperties": false,
+              "description": "Router and firewall logs sent to POST /api/v1/events: whether history saves them, and their own limits. Changes apply without a restart.",
+              "properties": {
+                "enabled": {
+                  "description": "Save them in history. Not set: saved when record.kinds lists firewall.drop. Off, they still show live, count in charts, raise alerts and ban.",
+                  "type": "boolean"
+                },
+                "keep": {
+                  "description": "How long to keep them [1h,8760h]. Not set: the same as history.keep. Not for backend clickhouse.",
+                  "type": "string"
+                },
+                "max_events": {
+                  "description": "Most of them backend file or sqlite keeps, apart from other events [100,1000000]. Not set: they share history.max_events.",
+                  "type": "integer"
+                }
+              },
+              "type": "object"
+            },
+            "keep": {
+              "description": "How long history is kept [1h,8760h] (default 168h). Backends postgres and clickhouse also allow 0: Aegis deletes nothing and the database's own retention applies.",
+              "type": "string"
+            },
+            "max_events": {
+              "description": "Most events backend file or sqlite keeps; the oldest go first [1000,10000000] (default 100000).",
+              "type": "integer"
+            },
+            "path": {
+              "description": "Database file for backend file (default /var/lib/aegis/events.db) or sqlite (default /var/lib/aegis/events.sqlite).",
+              "type": "string"
+            },
+            "record": {
+              "additionalProperties": false,
+              "description": "Which events are kept one by one. Per-minute counts of every event are always kept, so totals stay exact.",
+              "properties": {
+                "allowed_sample_percent": {
+                  "description": "Percent of allowed visits (request.allowed) kept when that kind is not listed in kinds [0,100]. Not set: 1 for backend file, 100 for a database.",
+                  "type": "integer"
+                },
+                "kinds": {
+                  "description": "Event kinds always kept (default: every kind except request.allowed).",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              },
+              "type": "object"
+            },
+            "table_prefix": {
+              "description": "Prefix of the tables Aegis creates in a database backend, so installs can share a database (default aegis_).",
+              "type": "string"
+            }
+          },
+          "type": "object"
         },
-        "alert_threshold": {
-          "description": "Minimum challenge.failed events per IP within alert_window before pushing an alert [1,1000] (default 5).",
-          "type": "integer"
-        },
-        "alert_window": {
-          "description": "Window for counting challenge.failed events and deduplicating outbound alerts [10s,1h] (default 5m).",
-          "type": "string"
-        },
-        "allow_insecure_http": {
-          "description": "Allow plaintext http:// LAPI URLs for loopback/LAN deployments.",
-          "type": "boolean"
-        },
-        "api_key_env": {
-          "description": "Environment variable holding the CrowdSec bouncer X-Api-Key (mutually exclusive with api_key_file).",
-          "type": "string"
-        },
-        "api_key_file": {
-          "description": "Path to file holding the CrowdSec bouncer X-Api-Key (mutually exclusive with api_key_env).",
-          "type": "string"
-        },
-        "enabled": {
-          "description": "Enable CrowdSec LAPI decision-stream polling (default false).",
-          "type": "boolean"
-        },
-        "lapi_url": {
-          "description": "Base URL of the CrowdSec Local API (https:// required unless allow_insecure_http is true).",
-          "type": "string"
-        },
-        "machine_id": {
-          "description": "CrowdSec watcher machine_id for POST /v1/watchers/login (required when push_alerts is true).",
-          "type": "string"
-        },
-        "password_env": {
-          "description": "Environment variable holding the CrowdSec watcher password (mutually exclusive with password_file).",
-          "type": "string"
-        },
-        "password_file": {
-          "description": "Path to file holding the CrowdSec watcher password (mutually exclusive with password_env).",
-          "type": "string"
-        },
-        "poll_interval": {
-          "description": "Decision stream poll interval [5s,5m] (default 10s).",
-          "type": "string"
-        },
-        "push_alerts": {
-          "description": "Push high-confidence challenge-abuse alerts to CrowdSec LAPI POST /v1/alerts (default false).",
-          "type": "boolean"
+        "outputs": {
+          "description": "Optional extra copies of every event as JSON lines, for a log shipper (Vector, Fluent Bit, Grafana Alloy, a cloud agent) to send anywhere.",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "compression": {
+                "description": "Compress rotated files: none, gzip or zstd (default none).",
+                "type": "string"
+              },
+              "max_age_days": {
+                "description": "Delete rotated files older than this many days, checked at startup and at each rotation [0,3650] (default 0: no age limit).",
+                "type": "integer"
+              },
+              "max_files": {
+                "description": "Rotated files to keep besides the current one [1,100] (default 5).",
+                "type": "integer"
+              },
+              "max_size_mb": {
+                "description": "Rotate the file at this size [1,10240] (default 100).",
+                "type": "integer"
+              },
+              "path": {
+                "description": "File to append to (type file).",
+                "type": "string"
+              },
+              "scope": {
+                "description": "Which events to write: all (default), web (everything but ingested logs) or ingested (router and firewall logs only).",
+                "type": "string"
+              },
+              "type": {
+                "description": "stdout or file.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "type": "array"
         }
       },
       "type": "object"
@@ -335,6 +465,14 @@
             "description": "Payload format for file/http feeds: cidr (default) or json.",
             "type": "string"
           },
+          "impersonation_check": {
+            "description": "Crawler User-Agent impersonation check for built-in feed presets: score (default for safelist presets) or off.",
+            "type": "string"
+          },
+          "impersonation_score": {
+            "description": "Score delta added when a request claims this preset crawler's User-Agent from an IP outside its loaded feed (default 50; range [1,100]).",
+            "type": "integer"
+          },
           "kind": {
             "description": "Feed kind: safelist (short-circuits ahead of policies/behavior), blocklist, challengelist, or datacenter.",
             "type": "string"
@@ -348,11 +486,11 @@
             "type": "string"
           },
           "preset": {
-            "description": "Built-in verified-crawler feed preset (googlebot, bingbot, applebot, openai-searchbot default to kind: safelist \u0026 12h refresh; openai-gptbot and openai-chatgpt-user require explicit kind).",
+            "description": "Built-in feed preset. Verified crawlers: googlebot, bingbot, applebot, openai-searchbot (default kind: safelist, 12h refresh) and openai-gptbot, openai-chatgpt-user (require explicit kind). Public threat blocklists: spamhaus-drop, spamhaus-dropv6, emergingthreats-compromised, cins-army (default kind: blocklist, 6h refresh). Hosting and cloud networks: datacenters-ipv4, server-ips (IPv4, default kind: datacenter, 12h refresh).",
             "type": "string"
           },
           "refresh_interval": {
-            "description": "Poll interval for remote http feeds (default 1h, or 12h for presets; range [1m,24h]).",
+            "description": "Poll interval for remote http feeds (default 1h, or 6h/12h for presets; range [1m,24h]).",
             "type": "string"
           },
           "type": {
@@ -387,12 +525,65 @@
           "description": "Optional trusted ISO country header name.",
           "type": "string"
         },
+        "geoip": {
+          "additionalProperties": false,
+          "description": "Optional auto-fetched remote MMDB databases held in memory (zero file management).",
+          "properties": {
+            "asn": {
+              "additionalProperties": false,
+              "description": "Optional auto-fetched ASN MMDB source (built-in preset or custom HTTPS URL).",
+              "properties": {
+                "allow_insecure_http": {
+                  "description": "Allow http:// for custom url (local tests/mirrors only; server-only).",
+                  "type": "boolean"
+                },
+                "preset": {
+                  "description": "Built-in keyless MMDB preset: iptoasn-asn, origin-asn, dbip-asn (for asn) or iptoasn-country, server-country, dbip-country (for country).",
+                  "type": "string"
+                },
+                "refresh_interval": {
+                  "description": "Background refresh interval in [1h, 168h] (default 24h).",
+                  "type": "string"
+                },
+                "url": {
+                  "description": "Custom HTTPS URL to a .mmdb or .mmdb.gz database (server-only).",
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "country": {
+              "additionalProperties": false,
+              "description": "Optional auto-fetched Country MMDB source (built-in preset or custom HTTPS URL).",
+              "properties": {
+                "allow_insecure_http": {
+                  "description": "Allow http:// for custom url (local tests/mirrors only; server-only).",
+                  "type": "boolean"
+                },
+                "preset": {
+                  "description": "Built-in keyless MMDB preset: iptoasn-asn, origin-asn, dbip-asn (for asn) or iptoasn-country, server-country, dbip-country (for country).",
+                  "type": "string"
+                },
+                "refresh_interval": {
+                  "description": "Background refresh interval in [1h, 168h] (default 24h).",
+                  "type": "string"
+                },
+                "url": {
+                  "description": "Custom HTTPS URL to a .mmdb or .mmdb.gz database (server-only).",
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            }
+          },
+          "type": "object"
+        },
         "geoip_asn_mmdb": {
-          "description": "Optional ASN MaxMind MMDB file path.",
+          "description": "Optional local ASN MaxMind MMDB file path (server-only).",
           "type": "string"
         },
         "geoip_country_mmdb": {
-          "description": "Optional Country MaxMind MMDB file path.",
+          "description": "Optional local Country MaxMind MMDB file path (server-only).",
           "type": "string"
         },
         "ipv4_prefix_bits": {
@@ -412,7 +603,7 @@
           "type": "boolean"
         },
         "trusted_proxies": {
-          "description": "Static CIDRs allowed to supply forwarding/metadata headers.",
+          "description": "Static CIDRs allowed to supply forwarding/metadata headers. The entry cloudflare stands for Cloudflare's published edge ranges (for orange-cloud proxied sites reaching Aegis directly, not through a tunnel).",
           "items": {
             "type": "string"
           },
@@ -598,6 +789,10 @@
       "additionalProperties": false,
       "description": "HTTP listeners, timeouts, TLS, proxy routes, and admin settings.",
       "properties": {
+        "access_log": {
+          "description": "Proxy mode: log one line per request to stdout (client IP, country, method, host, path without query, User-Agent, status, action, score, reason). Off by default; restart-only.",
+          "type": "boolean"
+        },
         "admin": {
           "additionalProperties": false,
           "description": "Control API transport, token, mTLS, and event ring buffer settings.",
@@ -650,7 +845,7 @@
               "type": "string"
             },
             "writable": {
-              "description": "Enable POST/DELETE /api/v1/decisions (requires bearer token over TCP).",
+              "description": "Enable Control API writes: POST/DELETE /api/v1/decisions and PUT /api/v1/config (requires a bearer token over TCP).",
               "type": "boolean"
             }
           },
@@ -719,6 +914,14 @@
               "items": {
                 "additionalProperties": false,
                 "properties": {
+                  "display_name": {
+                    "description": "Name shown on this route's challenge page in place of the hostname. At most 64 characters.",
+                    "type": "string"
+                  },
+                  "enforcement": {
+                    "description": "Optional route mode: shadow makes the site watch-only (nothing on it is challenged or blocked, whatever the profile or rules say); enforce overrides global and profile shadow. Empty inherits.",
+                    "type": "string"
+                  },
                   "hosts": {
                     "description": "Host match patterns (or *).",
                     "items": {
@@ -742,11 +945,22 @@
                     "type": "string"
                   },
                   "rewrite_host": {
-                    "description": "Rewrite outbound Host header to the upstream URL host; required for Host-routed platforms (Render, Fly, Cloud Run).",
+                    "description": "Rewrite outbound Host header to the upstream URL host; required for Host-routed platforms (Render, Fly, Cloud Run). Also drops CF-Connecting-IP, CF-Connecting-IPv6 and True-Client-IP, which Cloudflare-fronted upstreams reject (error 1000).",
                     "type": "boolean"
+                  },
+                  "strip_request_headers": {
+                    "description": "Request header names removed before proxying to this route's upstream (Host is not allowed).",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
                   },
                   "upstream": {
                     "description": "Upstream http(s) origin URL (no userinfo).",
+                    "type": "string"
+                  },
+                  "waf": {
+                    "description": "Web application firewall on this route when waf.enabled is true: off, observe or enforce. Empty uses waf.mode.",
                     "type": "string"
                   }
                 },
@@ -869,9 +1083,87 @@
       },
       "type": "object"
     },
+    "traps": {
+      "additionalProperties": false,
+      "description": "Trap paths that no real visitor asks for (proxy mode, off by default).",
+      "properties": {
+        "action": {
+          "description": "What a trap hit does: ban (refuse it and ban the address for ban_ttl) or deny (refuse that request only). Watch-only routes only record the hit.",
+          "type": "string"
+        },
+        "ban_ttl": {
+          "description": "How long a trap ban lasts [1m,720h] (default 24h).",
+          "type": "string"
+        },
+        "enabled": {
+          "description": "Turn on trap paths (proxy mode). Off by default. Needs at least one entry in presets or paths.",
+          "type": "boolean"
+        },
+        "never_ban": {
+          "description": "IP addresses or CIDR ranges a trap never bans. Private, loopback and trusted proxy addresses are never banned either.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "paths": {
+          "description": "Your own trap paths: an exact path, or /prefix/* for the prefix and everything under it.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "presets": {
+          "description": "Built-in trap sets: wordpress (/wp-login.php, /xmlrpc.php, /wp-admin/*, /wp-includes/*; never use it in front of a real WordPress site) and dotfiles (/.env, /.git/*, /.svn/*, /.htaccess, /.DS_Store).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "status_code": {
+          "description": "HTTP status sent for a trap hit: 403, 404 (default), 410 or 418.",
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "version": {
       "description": "Schema version (must be 1).",
       "type": "integer"
+    },
+    "waf": {
+      "additionalProperties": false,
+      "description": "Optional web application firewall (proxy mode, off by default).",
+      "properties": {
+        "enabled": {
+          "description": "Turn on the web application firewall (proxy mode): the OWASP Core Rule Set checks each request on its way to the upstream for SQL injection, cross-site scripting and similar attacks. Off by default.",
+          "type": "boolean"
+        },
+        "exclude_rules": {
+          "description": "Rule IDs to turn off, for example 911100 to allow PUT, PATCH and DELETE.",
+          "items": {
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "mode": {
+          "description": "observe (default: record what would be blocked, block nothing) or enforce (block it). Watch-only (shadow) routes are never blocked. A route can override this with its waf setting.",
+          "type": "string"
+        },
+        "paranoia_level": {
+          "description": "Core Rule Set paranoia level 1-4 (default 1). Higher levels catch more and block more legitimate requests.",
+          "type": "integer"
+        },
+        "request_body_limit": {
+          "description": "Bytes of each request body to inspect [0,10485760] (default 32768). Larger bodies are passed on whole but only this much is checked; 0 checks no bodies. Checking costs about 3 ms of CPU per KiB.",
+          "type": "integer"
+        },
+        "rules_file": {
+          "description": "Optional file of your own SecLang rules (at most 1 MiB), loaded before the Core Rule Set. Changed only on the server.",
+          "type": "string"
+        }
+      },
+      "type": "object"
     },
     "web_bot_auth": {
       "additionalProperties": false,

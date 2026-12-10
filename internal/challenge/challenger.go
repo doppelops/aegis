@@ -6,12 +6,15 @@ import (
 	"crypto/subtle"
 	"embed"
 	"encoding/base64"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"html/template"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
+	"net/url"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -22,11 +25,17 @@ import (
 )
 
 const (
-	maxVerifyBody    = 4 << 10
-	maxSolutionBytes = 16
+	maxVerifyBody     = 4 << 10
+	verifyReadTimeout = 10 * time.Second
+	maxSolutionBytes  = 16
 	// Bounds the signed next path so challenge tokens stay under maxTokenBytes (next is never JSON-escaped).
 	maxNextBytes = 1024
 	noStore      = "no-store, private"
+
+	// defaultHeavySlots caps concurrent heavy checks when challenge.pow.argon2_max_concurrent is 0.
+	// More than a few at once mostly adds latency: they compete for memory bandwidth.
+	defaultHeavySlots     = 4
+	reasonInvalidSolution = "invalid-solution"
 )
 
 //go:embed assets/*.html
@@ -45,6 +54,34 @@ type challengePayload struct {
 	Difficulty int           `json:"d,omitempty"`
 	BH         string        `json:"bh"`
 	Next       string        `json:"nx"`
+	// Set only for pow-argon2id, so pow-sha256 and metarefresh tokens are unchanged.
+	Alg         string `json:"a,omitempty"`
+	MemKiB      int    `json:"m,omitempty"`
+	Time        int    `json:"t,omitempty"`
+	Parallelism int    `json:"p,omitempty"`
+	Fallback    string `json:"fb,omitempty"` // what a browser without WebAssembly may do instead
+	// FallbackDiff is the SHA-256 bits a fallback answer needs; Difficulty counts Argon2id bits.
+	FallbackDiff int `json:"fd,omitempty"`
+}
+
+// algOK reports whether the payload names an algorithm this server can verify, with sane parameters.
+func (p challengePayload) algOK() bool {
+	if p.Kind != engine.ActionPoW {
+		return p.Alg == ""
+	}
+	v, ok := verifierFor(p.Alg)
+	return ok && v.ParamsOK(p) && (p.Alg != algArgon2id || p.fallbackOK())
+}
+
+// fallbackOK reports whether an Argon2id payload's fallback policy and difficulty agree.
+func (p challengePayload) fallbackOK() bool {
+	switch p.Fallback {
+	case fallbackSHA256, fallbackSHA256Harder:
+		return p.FallbackDiff >= 1 && p.FallbackDiff <= 32
+	case fallbackReject:
+		return p.FallbackDiff == 0
+	}
+	return false
 }
 
 // Challenger implements engine.Challenger with inline/redirect metarefresh and SHA-256 PoW pages.
@@ -55,11 +92,16 @@ type Challenger struct {
 	cfg      atomic.Pointer[config.ChallengeConfig]
 	redirect atomic.Pointer[redirectConfig]
 	pages    atomic.Pointer[pageSet]
+	brand    atomic.Pointer[branding]
+	// heavy holds one slot per heavy proof-of-work check allowed to run at once.
+	heavy   atomic.Pointer[chan struct{}]
+	limiter verifyLimiter
 }
 
 // NewChallenger wires a Challenger around codec's keys (and clock) and the /verify spent-nonce cache.
 func NewChallenger(codec *HS256Codec, nonces *NonceCache, metrics *telemetry.Metrics, cfg config.ChallengeConfig) *Challenger {
 	c := &Challenger{codec: codec, nonces: nonces, metrics: metrics}
+	c.brand.Store(&branding{})
 	c.SetConfig(cfg)
 	c.redirect.Store(&redirectConfig{})
 	c.pages.Store(&defaultPages)
@@ -67,7 +109,17 @@ func NewChallenger(codec *HS256Codec, nonces *NonceCache, metrics *telemetry.Met
 }
 
 // SetConfig atomically swaps the (already validated) challenge settings.
-func (c *Challenger) SetConfig(cfg config.ChallengeConfig) { c.cfg.Store(&cfg) }
+func (c *Challenger) SetConfig(cfg config.ChallengeConfig) {
+	slots := cfg.PoW.Argon2MaxConcurrent
+	if slots <= 0 {
+		slots = min(runtime.GOMAXPROCS(0), defaultHeavySlots)
+	}
+	if cur := c.heavy.Load(); cur == nil || cap(*cur) != slots {
+		ch := make(chan struct{}, slots) // checks already running release into the old channel
+		c.heavy.Store(&ch)
+	}
+	c.cfg.Store(&cfg)
+}
 
 // VerifyPath returns <path_prefix>/verify.
 func (c *Challenger) VerifyPath() string { return c.cfg.Load().PathPrefix + "/verify" }
@@ -96,36 +148,65 @@ func (c *Challenger) Challenge(w http.ResponseWriter, r *http.Request, meta engi
 		return writeNonBrowser(w, cfg.NonBrowserAction), false
 	}
 	w.Header().Set("Cache-Control", noStore)
-	tok, nonce, err := c.sealChallenge(cfg, meta, dec, safeNext(r.URL.RequestURI()))
+	tok, p, err := c.sealChallenge(cfg, meta, dec, safeNext(r.URL.RequestURI()))
 	if err != nil || !ok {
 		http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
 		return http.StatusServiceUnavailable, false
 	}
 	w.Header().Set("Content-Security-Policy", pg.csp)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusForbidden)
-	_ = pg.tmpl.Execute(w, map[string]any{"VerifyURL": c.VerifyPath(), "Token": tok, "Nonce": nonce, "Difficulty": dec.Difficulty})
+	_ = pg.tmpl.Execute(w, c.pageData(meta.Route, siteName("", r.Host), c.VerifyPath(), tok, p))
 	return http.StatusForbidden, true
 }
 
-func (c *Challenger) sealChallenge(cfg *config.ChallengeConfig, meta engine.RequestMeta, dec engine.Decision, next string) (string, string, error) {
+// sealChallenge mints a signed challenge and returns it with the claims it carries.
+func (c *Challenger) sealChallenge(cfg *config.ChallengeConfig, meta engine.RequestMeta, dec engine.Decision, next string) (string, challengePayload, error) {
 	bind, _ := BindingKey(meta, cfg.Token.BindFields)
-	nonce := rand.Text()
+	p := challengePayload{
+		Nonce: rand.Text(), EXP: c.codec.clock.Now().Add(cfg.ChallengeTTL.Duration()).Unix(), Kind: dec.Action,
+		Difficulty: difficultyFor(cfg, dec), Next: next,
+	}
+	if usesArgon2id(cfg, dec) {
+		p.Alg, p.Fallback = algArgon2id, cfg.PoW.WasmFallback
+		p.MemKiB, p.Time, p.Parallelism = cfg.PoW.Argon2MemoryKiB, cfg.PoW.Argon2Time, cfg.PoW.Argon2Parallelism
+		p.FallbackDiff = fallbackDifficulty(cfg.PoW.WasmFallback, dec.Difficulty)
+	}
 	tok, err := c.codec.seal(challengeDomain, func(key []byte) any {
-		return challengePayload{
-			Nonce: nonce, EXP: c.codec.clock.Now().Add(cfg.ChallengeTTL.Duration()).Unix(), Kind: dec.Action,
-			Difficulty: dec.Difficulty, BH: bindHash(key, bind), Next: next,
-		}
+		p.BH = bindHash(key, bind)
+		return p
 	})
-	return tok, nonce, err
+	return tok, p, err
 }
 
-// Verify checks a submission's signature, expiry, binding, and PoW before spending its nonce and minting a pass.
+func usesArgon2id(cfg *config.ChallengeConfig, dec engine.Decision) bool {
+	return dec.Action == engine.ActionPoW && cfg.DefaultKind == algArgon2id
+}
+
+// difficultyFor is the number of leading zero bits to ask for. dec.Difficulty is on the SHA-256 scale
+// (scoring.pow_difficulty, around 14-22 bits). Each Argon2id guess costs milliseconds, so pow-argon2id
+// uses challenge.pow.argon2_bits and ignores dec.Difficulty.
+func difficultyFor(cfg *config.ChallengeConfig, dec engine.Decision) int {
+	if usesArgon2id(cfg, dec) {
+		return cfg.PoW.Argon2Bits
+	}
+	return dec.Difficulty
+}
+
+// Verify checks a submission's signature, expiry, binding, rate limit and PoW, spends its nonce, and mints a pass.
 func (c *Challenger) Verify(w http.ResponseWriter, r *http.Request, meta engine.RequestMeta) engine.VerifyResult {
 	w.Header().Set("Cache-Control", noStore)
 	now, cfg := c.codec.clock.Now(), c.cfg.Load()
 	bind, strong := BindingKey(meta, cfg.Token.BindFields)
-	p, status, reason := c.redeem(w, r, bind, now)
+	p, status, reason := c.redeem(w, r, meta.ClientIP, bind, now)
+	var detected string
+	if status == 0 {
+		var reject bool
+		if detected, reject = c.checkAutomation(r, cfg.Automation, p.Kind); reject {
+			status, reason = http.StatusForbidden, "automation:"+detected
+		}
+	}
 	claims := engine.TokenClaims{TokenID: rand.Text(), IssuedAt: now, ExpiresAt: now.Add(cfg.Token.TTL.Duration()), ClearedTier: string(p.Kind)}
 	var tok string
 	if status == 0 {
@@ -141,10 +222,47 @@ func (c *Challenger) Verify(w http.ResponseWriter, r *http.Request, meta engine.
 	if !strong {
 		c.metrics.IncTokenWeakBinding()
 	}
+	fallback := wantsFallback(r)
+	if fallback {
+		c.metrics.ObserveWasmFallback(p.Fallback, "solved")
+	}
 	setPassCookie(w, cfg.Token.CookieName, tok, int(cfg.Token.TTL.Duration().Seconds()), meta.IsTLS || strings.HasPrefix(p.Next, "https://"))
-	w.Header().Set("Location", p.Next)
-	w.WriteHeader(http.StatusSeeOther)
-	return engine.VerifyResult{Status: http.StatusSeeOther, Solved: true, Reason: string(p.Kind), TokenID: claims.TokenID, At: now}
+	status = http.StatusSeeOther
+	if wantsJSONVerify(r) {
+		// The default page verifies with fetch() and then navigates itself: Chrome applies the page's
+		// form-action CSP to every redirect after a form POST, so a 303 to a page that the origin
+		// redirects to another host would be cancelled. A plain navigation is not subject to form-action.
+		status = http.StatusOK
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(struct {
+			Next string `json:"next"`
+		}{p.Next})
+	} else {
+		w.Header().Set("Location", p.Next)
+		w.WriteHeader(status)
+	}
+	return engine.VerifyResult{Status: status, Solved: true, Reason: solvedReason(p, fallback, detected), TokenID: claims.TokenID, At: now}
+}
+
+// solvedReason is what event history shows for a pass. An automation sighting outranks a fallback note.
+func solvedReason(p challengePayload, fallback bool, detected string) string {
+	switch {
+	case detected != "":
+		return "automation-observed:" + detected // let through, but visible
+	case fallback:
+		return "pow-fallback:" + p.Fallback
+	}
+	return string(p.Kind)
+}
+
+// wantsFallback reports an answer sent by the SHA-256 fallback instead of the challenge's own algorithm.
+func wantsFallback(r *http.Request) bool { return r.Form.Get("fallback") == "1" }
+
+// wantsJSONVerify reports a script-driven (fetch) PoW submission, which gets the next URL as JSON instead of a 303.
+func wantsJSONVerify(r *http.Request) bool {
+	return r.Method == http.MethodPost && strings.Contains(r.Header.Get("Accept"), "application/json")
 }
 
 // setPassCookie writes (or with maxAge < 0 clears) the pass cookie. Secure follows the client-facing TLS
@@ -156,37 +274,97 @@ func setPassCookie(w http.ResponseWriter, name, value string, maxAge int, secure
 }
 
 // redeem authenticates the submission and spends its nonce; a non-zero status rejects it with reason.
-func (c *Challenger) redeem(w http.ResponseWriter, r *http.Request, bind string, now time.Time) (challengePayload, int, string) {
+// Order matters: nothing is rate counted, hashed or stored until the token's signature and binding check out.
+func (c *Challenger) redeem(w http.ResponseWriter, r *http.Request, ip netip.Addr, bind string, now time.Time) (challengePayload, int, string) {
 	if r.Method != http.MethodGet && r.Method != http.MethodPost {
 		return challengePayload{}, http.StatusMethodNotAllowed, "method"
 	}
+	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(verifyReadTimeout))
 	r.Body = http.MaxBytesReader(w, r.Body, maxVerifyBody)
 	if err := r.ParseForm(); err != nil {
 		return challengePayload{}, http.StatusBadRequest, string(engine.TokenMalformed)
 	}
-	p, reason := c.checkSubmission(r.Form.Get("token"), r.Form.Get("solution"), bind, now)
+	p, reason := c.openPayload(r.Form.Get("token"), bind, now)
 	if reason != "" {
 		return p, http.StatusForbidden, reason
 	}
-	// Spending only after full verification keeps unauthenticated floods out of the bounded cache.
-	switch err := c.nonces.Spend(p.Nonce, time.Unix(p.EXP, 0)); {
-	case errors.Is(err, ErrNonceCacheFull):
-		return p, http.StatusServiceUnavailable, "nonce-cache-full"
-	case errors.Is(err, ErrNonceReplayed):
-		return p, http.StatusForbidden, "replayed"
-	case err != nil:
-		return p, http.StatusForbidden, string(engine.TokenExpired)
+	if !c.limiter.allow(ip, c.cfg.Load().PoW.VerifyRateLimit, now) {
+		return p, http.StatusTooManyRequests, "verify-rate-limit"
 	}
-	return p, 0, ""
+	if wantsFallback(r) {
+		status, reason := c.checkFallback(p, r.Form.Get("solution"))
+		return p, status, reason
+	}
+	status, reason := c.checkAndSpend(p, r.Form.Get("solution"))
+	return p, status, reason
 }
 
-// checkSubmission returns the authenticated payload, or a non-empty failure reason.
-func (c *Challenger) checkSubmission(token, solution, bind string, now time.Time) (challengePayload, string) {
-	p, reason := c.openPayload(token, bind, now)
-	if reason == "" && p.Kind == engine.ActionPoW && !powValid(p.Nonce, solution, p.Difficulty) {
-		return p, "invalid-solution"
+// checkFallback verifies the SHA-256 answer that the signed policy lets a browser send instead of
+// Argon2id. It is cheap, so it verifies before spending and takes no heavy slot. A refusal spends
+// nothing: the same challenge can still be answered with Argon2id.
+func (c *Challenger) checkFallback(p challengePayload, solution string) (int, string) {
+	if p.Kind != engine.ActionPoW || p.Alg != algArgon2id {
+		return http.StatusForbidden, "wasm-fallback-unsupported"
 	}
-	return p, reason
+	if p.Fallback == fallbackReject {
+		c.metrics.ObserveWasmFallback(p.Fallback, "rejected")
+		return http.StatusForbidden, "wasm-required"
+	}
+	if !powValid(p.Nonce, solution, p.FallbackDiff) {
+		c.metrics.ObserveWasmFallback(p.Fallback, "rejected")
+		return http.StatusForbidden, reasonInvalidSolution
+	}
+	return c.spend(p)
+}
+
+// checkAndSpend verifies the solution and spends the nonce. Cheap checks verify first, which keeps
+// wrong answers out of the bounded nonce cache. Heavy checks spend first, so one signed challenge can
+// never make the server run more than one of them. A free slot is taken before spending, so a visitor
+// turned away by a busy server can send the same answer again.
+func (c *Challenger) checkAndSpend(p challengePayload, solution string) (int, string) {
+	if p.Kind != engine.ActionPoW {
+		return c.spend(p)
+	}
+	v, ok := verifierFor(p.Alg)
+	if !ok {
+		return http.StatusForbidden, string(engine.TokenMalformed)
+	}
+	if !v.Heavy() {
+		if !v.Valid(p, solution) {
+			return http.StatusForbidden, reasonInvalidSolution
+		}
+		return c.spend(p)
+	}
+	if !wellFormedSolution(solution) {
+		return http.StatusForbidden, reasonInvalidSolution
+	}
+	slots := *c.heavy.Load()
+	select {
+	case slots <- struct{}{}:
+		defer func() { <-slots }()
+	default:
+		// A 5xx, so a busy server never counts against the visitor.
+		return http.StatusServiceUnavailable, "verify-busy"
+	}
+	if status, reason := c.spend(p); status != 0 {
+		return status, reason
+	}
+	if !v.Valid(p, solution) {
+		return http.StatusForbidden, reasonInvalidSolution
+	}
+	return 0, ""
+}
+
+func (c *Challenger) spend(p challengePayload) (int, string) {
+	switch err := c.nonces.Spend(p.Nonce, time.Unix(p.EXP, 0)); {
+	case errors.Is(err, ErrNonceCacheFull):
+		return http.StatusServiceUnavailable, "nonce-cache-full"
+	case errors.Is(err, ErrNonceReplayed):
+		return http.StatusForbidden, "replayed"
+	case err != nil:
+		return http.StatusForbidden, string(engine.TokenExpired)
+	}
+	return 0, ""
 }
 
 func (c *Challenger) openPayload(token, bind string, now time.Time) (challengePayload, string) {
@@ -198,7 +376,7 @@ func (c *Challenger) openPayload(token, bind string, now time.Time) (challengePa
 	raw, err := base64.RawURLEncoding.Strict().DecodeString(payB64)
 	switch {
 	case err != nil || json.Unmarshal(raw, &p) != nil || p.Nonce == "" || !c.isAllowedNext(p.Next) ||
-		(p.Kind != engine.ActionPoW && p.Kind != engine.ActionMetaRefresh):
+		(p.Kind != engine.ActionPoW && p.Kind != engine.ActionMetaRefresh) || !p.algOK():
 		return p, string(engine.TokenMalformed)
 	case now.Unix() >= p.EXP:
 		return p, string(engine.TokenExpired)
@@ -210,11 +388,11 @@ func (c *Challenger) openPayload(token, bind string, now time.Time) (challengePa
 
 // powValid reports whether SHA-256(nonce ":" solution) has at least bits leading zero bits.
 func powValid(nonce, solution string, bits int) bool {
-	if bits < 1 || bits > 32 || solution == "" || len(solution) > maxSolutionBytes || strings.TrimLeft(solution, "0123456789") != "" {
+	if bits < 1 || bits > 32 || !wellFormedSolution(solution) {
 		return false
 	}
 	sum := sha256.Sum256([]byte(nonce + ":" + solution))
-	return binary.BigEndian.Uint64(sum[:8])>>(64-bits) == 0
+	return hasLeadingZeroBits(sum[:], bits)
 }
 
 func writeNonBrowser(w http.ResponseWriter, action string) int {
@@ -230,6 +408,24 @@ func writeNonBrowser(w http.ResponseWriter, action string) int {
 	w.WriteHeader(status)
 	_, _ = io.WriteString(w, `{"error":"challenge_required"}`+"\n")
 	return status
+}
+
+// siteName is the host shown on the challenge page: the post-challenge target's host when it is absolute
+// (forward-auth), else the request's Host. Anything that is not a plain hostname is replaced with "this site".
+func siteName(next, host string) string {
+	if u, err := url.Parse(next); err == nil && u.Host != "" {
+		host = u.Host
+	}
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	if host == "" || len(host) > 253 || strings.ContainsFunc(host, func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '-' && r != '.'
+	}) {
+		return "this site"
+	}
+	return host
 }
 
 // safeNext keeps only same-origin relative paths: browsers treat "//", "/\", and paths with stripped

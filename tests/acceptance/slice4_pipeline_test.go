@@ -143,8 +143,8 @@ func TestSlice4a1_InlineFeedsEnforceShadowAndFailOpen(t *testing.T) {
 	}
 
 	assertMetricsContain(t, metrics,
-		`aegis_requests_total{action="deny",status_class="4xx"} 3`,
-		`aegis_requests_total{action="deny",status_class="2xx"} 1`,
+		`aegis_requests_total{action="deny",route="all",status_class="4xx"} 3`,
+		`aegis_requests_total{action="deny",route="all",status_class="2xx"} 1`,
 		`aegis_provider_errors_total{provider="flaky"} 1`,
 	)
 }

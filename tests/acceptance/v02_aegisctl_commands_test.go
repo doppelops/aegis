@@ -53,6 +53,11 @@ func TestV02AegisctlFullCommandsAndSSE(t *testing.T) {
 		t.Fatalf("decisions list missing added ban:\n%s", listOut)
 	}
 
+	// The ban can be exported for the operator to apply to Cloudflare themselves.
+	if csv := runTestAegisctl(t, ctlBin, nil, "--socket", sockPath, "export", "cloudflare"); !strings.HasPrefix(csv, "198.51.100.77,aegis manual: cli-ban; until ") {
+		t.Fatalf("export cloudflare csv = %q", csv)
+	}
+
 	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, s.public.URL+"/", nil)
 	req.Header.Set("X-Forwarded-For", "198.51.100.77")
 	assertPublicStatus(t, req, http.StatusForbidden)

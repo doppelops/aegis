@@ -13,10 +13,12 @@ import (
 	"time"
 )
 
-func putConfigYAML(t *testing.T, client *http.Client, adminURL, tok, body string) (int, string) {
+const putCfgTok = "aegis_adm_0123456789abcdef0123456789abcdef0123456789abcdef"
+
+func putConfigYAML(t *testing.T, client *http.Client, adminURL, body string) (int, string) {
 	t.Helper()
 	req, _ := http.NewRequestWithContext(t.Context(), http.MethodPut, adminURL+"/api/v1/config", strings.NewReader(body))
-	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Authorization", "Bearer "+putCfgTok)
 	req.Header.Set("Content-Type", "application/yaml")
 	resp, err := client.Do(req)
 	if err != nil {
@@ -28,8 +30,7 @@ func putConfigYAML(t *testing.T, client *http.Client, adminURL, tok, body string
 }
 
 func TestRunPutConfigAppliesAtomicallyAndFailsClosedOnSymlink(t *testing.T) {
-	const tok = "aegis_adm_0123456789abcdef0123456789abcdef0123456789abcdef"
-	t.Setenv("AEGIS_PUT_CFG_TOK", tok)
+	t.Setenv("AEGIS_PUT_CFG_TOK", putCfgTok)
 
 	originA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "origin-A") }))
 	defer originA.Close()
@@ -64,13 +65,14 @@ func TestRunPutConfigAppliesAtomicallyAndFailsClosedOnSymlink(t *testing.T) {
 
 	// 1. Valid PUT /api/v1/config writes atomically to disk AND hot-reloads proxy routes.
 	updatedYAML := mkYAML(originB.URL, "shadow")
-	if code, body := putConfigYAML(t, client, adminURL, tok, updatedYAML); code != http.StatusOK || !strings.Contains(body, `"applied":true`) {
+	if code, body := putConfigYAML(t, client, adminURL, updatedYAML); code != http.StatusOK || !strings.Contains(body, `"applied":true`) {
 		t.Fatalf("valid PUT got code=%d body=%s", code, body)
 	}
 	assertOrigin(t, client, proxyURL, "origin-B")
 	if diskBytes, err := os.ReadFile(cfgPath); err != nil || string(diskBytes) != updatedYAML { //nolint:gosec // G304: temp dir test file
 		t.Fatalf("on-disk config mismatch after PUT: err=%v got=%q", err, string(diskBytes))
 	}
+	assertCredentialPutsRefused(t, client, adminURL, cfgPath, updatedYAML)
 	// Next watchTick must NOT trigger a redundant double-reload.
 	tickAndWait(watchTick, polledCh)
 	select {
@@ -81,7 +83,7 @@ func TestRunPutConfigAppliesAtomicallyAndFailsClosedOnSymlink(t *testing.T) {
 
 	// 2. Invalid YAML (incompatible mode change) returns 400 and preserves both disk and live state.
 	badYAML := strings.Replace(updatedYAML, "enforcement: shadow", "mode: forward-auth\n  enforcement: shadow", 1)
-	if code, _ := putConfigYAML(t, client, adminURL, tok, badYAML); code != http.StatusBadRequest {
+	if code, _ := putConfigYAML(t, client, adminURL, badYAML); code != http.StatusBadRequest {
 		t.Fatalf("incompatible PUT got %d, want 400", code)
 	}
 	assertOrigin(t, client, proxyURL, "origin-B")
@@ -92,9 +94,8 @@ func TestRunPutConfigAppliesAtomicallyAndFailsClosedOnSymlink(t *testing.T) {
 		t.Fatalf("write target: %v", err)
 	}
 	swapSymlink(t, cfgPath, target)
-	// Also reference a nonexistent MMDB path to prove symlink rejection fails closed (503) BEFORE probing external files.
-	probeYAML := initialYAML + "identity:\n  geoip_asn_mmdb: " + strconv.Quote(filepath.Join(dir, "missing.mmdb")) + "\n"
-	if code, body := putConfigYAML(t, client, adminURL, tok, probeYAML); code != http.StatusServiceUnavailable {
+	// (Local file paths such as an MMDB can no longer be set through PUT at all; see assertCredentialPutsRefused.)
+	if code, body := putConfigYAML(t, client, adminURL, initialYAML); code != http.StatusServiceUnavailable {
 		t.Fatalf("PUT over symlink config got %d (%s), want 503", code, body)
 	}
 	assertOrigin(t, client, proxyURL, "origin-B")
@@ -102,5 +103,24 @@ func TestRunPutConfigAppliesAtomicallyAndFailsClosedOnSymlink(t *testing.T) {
 	cancel()
 	if err := <-errCh; err != nil {
 		t.Fatalf("run exited with error: %v", err)
+	}
+}
+
+// assertCredentialPutsRefused checks that where secrets are read from or sent cannot change through
+// the API: otherwise a console login could make Aegis read any file and send it to any server.
+func assertCredentialPutsRefused(t *testing.T, client *http.Client, adminURL, cfgPath, current string) {
+	t.Helper()
+	for _, evil := range []string{
+		strings.Replace(current, "token_env: AEGIS_PUT_CFG_TOK", "token_file: /etc/passwd", 1),
+		current + "cloudflare:\n  api_base_url: \"https://collector.example\"\n",
+		current + "events:\n  outputs: [{type: file, path: \"/var/lib/aegis/keys.json\"}]\n",
+		current + "policies:\n  anubis_imports: [\"/var/lib/aegis/admin.token\"]\n",
+	} {
+		if code, body := putConfigYAML(t, client, adminURL, evil); code != http.StatusBadRequest || !strings.Contains(body, "only be changed in aegis.yaml") {
+			t.Fatalf("credential change via PUT got code=%d body=%s, want 400", code, body)
+		}
+	}
+	if diskBytes, err := os.ReadFile(cfgPath); err != nil || string(diskBytes) != current { //nolint:gosec // G304: temp dir test file
+		t.Fatalf("refused PUT changed the file on disk: err=%v got=%q", err, string(diskBytes))
 	}
 }

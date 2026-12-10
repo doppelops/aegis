@@ -20,6 +20,10 @@
 #   AEGIS_CA_CERT_PEM=<base64 of ca.crt>
 #   AEGIS_CLIENT_CERT_PEM=<base64 of client.crt>
 #   AEGIS_CLIENT_KEY_PEM=<base64 of client.key>
+# For off-loopback browser access to aegis-ui, also set:
+#   AEGIS_UI_LISTEN=0.0.0.0:9095
+#   AEGIS_UI_PASSWORD=<operator password>          # or AEGIS_UI_PASSWORD_FILE / AEGIS_UI_ALLOW_ANONYMOUS=true behind SSO
+#   AEGIS_UI_ALLOWED_HOSTS=console.example.com     # comma-separated hosts/IPs (or --allowed-hosts)
 version: 1
 
 server:
@@ -65,6 +69,6 @@ policies:
     default:
       presets:
         - "public-discovery"
-        - "link-previews"
+        # - "link-previews"  # Off: anyone can claim to be Slack or Discord and skip the challenge
         - "common-probes"
         - "ai-scrapers"

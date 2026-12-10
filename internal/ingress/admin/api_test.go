@@ -138,12 +138,16 @@ func TestControlAPIConfigRedactionJSON(t *testing.T) {
 	cfg.Identity.TrustedSecretEnv = "ORIGIN_SECRET"
 	cfg.Challenge.Token.SigningKeysFile = "/etc/aegis/keys.json"
 	cfg.Server.TLS.KeyFile = "/etc/aegis/tls.key"
-	cfg.CrowdSec.APIKeyEnv = "CROWDSEC_SECRET_ENV"
-	cfg.CrowdSec.APIKeyFile = "/etc/aegis/crowdsec.key"
-	cfg.CrowdSec.PasswordEnv = "CROWDSEC_WATCHER_PW_ENV"
-	cfg.CrowdSec.PasswordFile = "/etc/aegis/crowdsec.pw"
 	cfg.Cloudflare.APITokenEnv = "CLOUDFLARE_API_TOKEN_ENV"
 	cfg.Cloudflare.APITokenFile = "/etc/aegis/cloudflare.token"
+	cfg.Alerts = config.AlertsConfig{
+		Enabled: true,
+		Webhooks: []config.WebhookAlertConfig{
+			{Name: "slack", URLEnv: "SLACK_WEBHOOK_URL"},
+			{Name: "discord", URL: "https://discord.com/api/webhooks/1/topsecret"},
+			{Name: "local", URLFile: "/etc/aegis/webhook.url"},
+		},
+	}
 	t.Setenv("AEGIS_ADMIN_TOKEN", testTokA)
 	digests, err := admin.LoadBearerTokens("AEGIS_ADMIN_TOKEN", "")
 	if err != nil {
@@ -159,7 +163,7 @@ func TestControlAPIConfigRedactionJSON(t *testing.T) {
 	if rec.Code != http.StatusOK || !strings.Contains(body, `"server":`) || !strings.Contains(body, `"drain_delay":"0s"`) || strings.Contains(body, `"Server"`) {
 		t.Fatalf("config JSON schema mismatch:\n%s", body)
 	}
-	for _, secret := range []string{testTokA, "AEGIS_ADMIN_TOKEN", "/etc/aegis/keys.json", "ORIGIN_SECRET", "CROWDSEC_SECRET_ENV", "/etc/aegis/crowdsec.key", "CROWDSEC_WATCHER_PW_ENV", "/etc/aegis/crowdsec.pw", "CLOUDFLARE_API_TOKEN_ENV", "/etc/aegis/cloudflare.token"} {
+	for _, secret := range []string{testTokA, "AEGIS_ADMIN_TOKEN", "/etc/aegis/keys.json", "ORIGIN_SECRET", "CLOUDFLARE_API_TOKEN_ENV", "/etc/aegis/cloudflare.token", "SLACK_WEBHOOK_URL", "topsecret", "/etc/aegis/webhook.url"} {
 		if strings.Contains(body, secret) {
 			t.Fatalf("config endpoint leaked %q:\n%s", secret, body)
 		}
@@ -222,6 +226,10 @@ func TestControlAPIApplyRestoresRedactedSecrets(t *testing.T) {
 	cfg.Store.Redis.TLSEnabled = true
 	cfg.Store.Redis.TLSCertFile = "/etc/aegis/redis.crt"
 	cfg.Store.Redis.TLSKeyFile = "/etc/aegis/redis.key"
+	cfg.Alerts = config.AlertsConfig{
+		Enabled:  true,
+		Webhooks: []config.WebhookAlertConfig{{Name: "ops", URL: "https://discord.com/api/webhooks/1/topsecret"}},
+	}
 	cfg.Server.Proxy.Routes = []config.RouteConfig{{Name: "app", Upstream: "http://127.0.0.1:3000"}}
 	t.Setenv("AEGIS_REDACT_APPLY_TOK", testTokA)
 	digests, err := admin.LoadBearerTokens("AEGIS_REDACT_APPLY_TOK", "")
@@ -266,6 +274,7 @@ func TestControlAPIApplyRestoresRedactedSecrets(t *testing.T) {
 	if gotCfg.Server.Enforcement != "shadow" || gotCfg.Challenge.Token.SigningKeysFile != "/etc/aegis/keys.json" ||
 		gotCfg.Server.Admin.TLSKeyEnv != "AEGIS_ADMIN_KEY_PEM" ||
 		gotCfg.Store.Redis.PasswordFile != "/etc/aegis/redis.pass" || gotCfg.Store.Redis.TLSKeyFile != "/etc/aegis/redis.key" ||
+		len(gotCfg.Alerts.Webhooks) != 1 || gotCfg.Alerts.Webhooks[0].URL != "https://discord.com/api/webhooks/1/topsecret" ||
 		!strings.Contains(gotRaw, "/etc/aegis/keys.json") {
 		t.Fatalf("restored config mismatch: enforcement=%q keys=%q adminKeyEnv=%q redisPass=%q redisKey=%q",
 			gotCfg.Server.Enforcement, gotCfg.Challenge.Token.SigningKeysFile, gotCfg.Server.Admin.TLSKeyEnv, gotCfg.Store.Redis.PasswordFile, gotCfg.Store.Redis.TLSKeyFile)
@@ -280,5 +289,34 @@ func TestControlAPIApplyRestoresRedactedSecrets(t *testing.T) {
 	h.ServeHTTP(badRec, badReq)
 	if badRec.Code != http.StatusBadRequest {
 		t.Fatalf("PUT unset [REDACTED] = %d (%s), want 400", badRec.Code, badRec.Body.String())
+	}
+}
+
+func TestPutAutomatedDecisionAndNosniff(t *testing.T) {
+	cfg := config.Default()
+	cfg.Server.Admin.Writable = true
+	t.Setenv("AEGIS_AUTO_DEC_TOK", testTokA)
+	digests, err := admin.LoadBearerTokens("AEGIS_AUTO_DEC_TOK", "")
+	if err != nil {
+		t.Fatalf("LoadBearerTokens: %v", err)
+	}
+	st := newMapStore()
+	h := admin.New(telemetry.NewMetrics(), admin.Options{Store: st, Config: cfg, BearerDigests: digests})
+
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:9090/api/v1/decisions",
+		strings.NewReader(`{"scope":"ip","key":"198.51.100.7","action":"deny","reason":"firewall drop","ttl":"1h","automated":true}`))
+	req.Header.Set("Authorization", "Bearer "+testTokA)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST automated decision = %d (%s), want 201", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("X-Content-Type-Options = %q, want nosniff", rec.Header().Get("X-Content-Type-Options"))
+	}
+	got, ok, err := st.GetDecision(t.Context(), engine.ScopeIP, "198.51.100.7")
+	if err != nil || !ok || !got.Automated {
+		t.Fatalf("stored decision = (%+v, %v, %v), want Automated=true", got, ok, err)
 	}
 }

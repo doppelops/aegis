@@ -1,9 +1,9 @@
 GOPATH_BIN := $(shell go env GOPATH)/bin
 export PATH := $(GOPATH_BIN):$(PATH)
 
-.PHONY: check test lint vuln docs-drift mod-tidy-check build cross-build loc clean
+.PHONY: check test test-db lint vuln docs-drift mod-tidy-check build cross-build wasm-build wasm-check loc clean
 
-check: test lint vuln docs-drift mod-tidy-check build
+check: test lint vuln docs-drift mod-tidy-check wasm-check build
 
 test:
 	go test -race -count=1 ./...
@@ -44,3 +44,13 @@ loc:
 
 clean:
 	rm -rf bin/
+
+wasm-build:
+	./scripts/build-wasm.sh
+
+wasm-check:
+	sha256sum -c internal/challenge/assets/pow-argon2id.wasm.sha256
+
+# Event history against real databases (ADR-0014), in throwaway containers; not part of make check.
+test-db:
+	./scripts/test-db.sh

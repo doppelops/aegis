@@ -211,3 +211,14 @@ func FuzzDecodeAnubisPolicies(f *testing.F) {
 		_, _ = config.DecodeAnubisPolicies(bytes.NewReader(data))
 	})
 }
+
+func TestAnubisImportErrorsNeverShowFileContent(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "admin.token")
+	if err := os.WriteFile(path, []byte("aegis_adm_s3cr3t\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := config.LoadAnubisImports([]string{path})
+	if err == nil || strings.Contains(err.Error(), "aegis_") || strings.Contains(err.Error(), "s3cr3t") {
+		t.Fatalf("error must not quote the file: %v", err)
+	}
+}

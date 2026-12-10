@@ -36,12 +36,16 @@ Usage of aegis keygen:
     	atomically replace an existing --out or --mtls file (discards prior keys)
   -hosts string
     	comma-separated DNS names and IPs for --mtls server certificate SANs (default "localhost,127.0.0.1,::1")
+  -if-missing
+    	skip without error when --out already exists as a regular file
   -mtls
     	generate a dedicated P-384 admin mTLS bundle (CA, server, and client certs/keys) in --out-dir
   -out string
     	output file path written with 0600 permissions (recommended over stdout redirection)
   -out-dir string
     	output directory for --mtls PEM files (written with 0600 permissions)
+  -secret
+    	generate a 256-bit hex secret instead of keys.json (for passwords and API keys)
   -valid-for duration
     	leaf certificate validity duration for --mtls (default 8760h / 365d) (default 8760h0m0s)
 ```
@@ -53,6 +57,9 @@ Usage: aegisctl [global flags] <command> [args]
 
 Commands:
   status        Show node readiness, mode, routes, and uptime
+  check         Check that hostnames listed in routes reach this Aegis (check <host>...)
+  integrations  Test the Cloudflare connection (integrations test [cloudflare])
+  export        Prepare bans for you to apply to Cloudflare yourself (export cloudflare [--format csv|json] [--manual-only])
   capabilities  Show Control API version, write flags, scopes, and endpoints
   decisions     Manage active decisions (list | add | delete)
   explain       Dry-run decision evaluation with score and audit trace

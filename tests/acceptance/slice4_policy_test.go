@@ -184,11 +184,11 @@ func TestSlice4b_PolicyEngineCELAndDefaultProfile(t *testing.T) {
 
 	// Datacenter (+15) + CEL weight (+30) = 45 maps to PoW; skip_challenge collapses it to allow.
 	assertMetricsContain(t, s.metrics,
-		`aegis_decisions_total{action="pow",mode="enforce"} 1`,
-		`aegis_decisions_total{action="deny",mode="shadow"} 1`,
-		`aegis_decisions_total{action="deny",mode="enforce"} 6`,
-		`aegis_requests_total{action="deny",status_class="2xx"} 1`,
-		`aegis_requests_total{action="pow",status_class="4xx"} 1`,
+		`aegis_decisions_total{action="pow",mode="enforce",route="web"} 1`,
+		`aegis_decisions_total{action="deny",mode="shadow",route="trial"} 1`,
+		`aegis_decisions_total{action="deny",mode="enforce",route="web"} 6`,
+		`aegis_requests_total{action="deny",route="trial",status_class="2xx"} 1`,
+		`aegis_requests_total{action="pow",route="web",status_class="4xx"} 1`,
 		`aegis_policy_errors_total 1`,
 	)
 	logs := s.logs.String()

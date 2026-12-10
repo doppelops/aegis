@@ -6,20 +6,19 @@ Generated directly from `internal/telemetry.NewMetrics()`. All labels are bounde
 
 | Metric | Type | Labels | Description |
 | :--- | :--- | :--- | :--- |
+| `aegis_automation_detected_total` | `counter` | `mode` | Total proof-of-work answers that looked like an automated browser, by challenge.automation.mode (observe lets them through). |
 | `aegis_behavior_auto_bans_total` | `counter` | `bucket` | Total automated persistent bans enqueued by configured behavioral bucket. |
 | `aegis_behavior_evictions_total` | `counter` | — | Total behavioral bucket entries evicted because a shard reached its behavior.max_entries share. |
 | `aegis_behavior_trips_total` | `counter` | `bucket` | Total behavioral bucket threshold trips by configured bucket name. |
 | `aegis_build_info` | `gauge` | `commit`, `version` | Build metadata for this Aegis binary (constant 1). |
+| `aegis_challenge_wasm_fallback_total` | `counter` | `outcome`, `policy` | Total SHA-256 fallback answers to Argon2id challenges, by signed policy and outcome (solved or rejected). |
 | `aegis_challenges_total` | `counter` | `kind`, `outcome` | Total challenge issuance and /verify outcomes. |
-| `aegis_cloudflare_actions_total` | `counter` | `action`, `mode` | Total Cloudflare edge exporter reconciliations by action and mode (live or dry_run). |
-| `aegis_cloudflare_errors_total` | `counter` | — | Total fail-open Cloudflare edge exporter API or parse errors. |
 | `aegis_config_last_reload_success_timestamp_seconds` | `gauge` | — | Unix timestamp of the last successful configuration load or reload. |
 | `aegis_config_reload_errors_total` | `counter` | — | Total rejected configuration reloads. |
-| `aegis_crowdsec_alerts_pushed_total` | `counter` | `scenario` | Total outbound CrowdSec LAPI challenge-abuse alerts pushed by scenario. |
-| `aegis_crowdsec_decisions` | `gauge` | `action` | Active cached CrowdSec LAPI decisions by action. |
-| `aegis_crowdsec_errors_total` | `counter` | — | Total fail-open CrowdSec LAPI request or parse errors. |
-| `aegis_decisions_total` | `counter` | `action`, `mode` | Total engine decisions by effective mode and action. |
+| `aegis_decisions_total` | `counter` | `action`, `mode`, `route` | Total engine decisions by effective mode, action and route. |
 | `aegis_eval_duration_seconds` | `histogram` | — | Latency of engine.Evaluate decisions in seconds. |
+| `aegis_event_sink_dropped_total` | `counter` | `sink` | Total events not stored or sent because an event history or output queue was full (ADR-0011). |
+| `aegis_event_sink_errors_total` | `counter` | `sink` | Total failed writes to an event history or output (ADR-0011). |
 | `aegis_events_dropped_total` | `counter` | — | Total async events dropped because the event bus was saturated or stopped. |
 | `aegis_feed_entries` | `gauge` | `feed`, `kind` | Active parsed CIDR prefix count per configured feed and kind. |
 | `aegis_feed_refresh_errors_total` | `counter` | `feed` | Total fail-open remote threat feed refresh errors by configured feed name. |
@@ -31,11 +30,13 @@ Generated directly from `internal/telemetry.NewMetrics()`. All labels are bounde
 | `aegis_provider_errors_total` | `counter` | `provider` | Total fail-open SignalProvider evaluation errors. |
 | `aegis_proxy_protocol_rejected_total` | `counter` | `reason` | Total rejected PROXY protocol v2 connections. |
 | `aegis_ready` | `gauge` | — | Readiness state (1 = ready, 0 = draining). |
-| `aegis_requests_total` | `counter` | `action`, `status_class` | Total HTTP requests handled by Aegis. |
+| `aegis_requests_total` | `counter` | `action`, `route`, `status_class` | Total HTTP requests handled by Aegis, by action, status class and matched route (empty before routing or when no route matched). |
 | `aegis_store_errors_total` | `counter` | — | Total fail-open runtime StateStore write errors. |
 | `aegis_store_fallback_active` | `gauge` | — | 1 when distributed StateStore (e.g. Redis/Valkey) is serving from local mirror fallback. |
 | `aegis_token_binding_weak` | `gauge` | — | 1 when static config degrades token binding to header-only (ADR-0003). |
 | `aegis_token_weak_bindings_total` | `counter` | — | Total pass tokens minted with zero non-empty network/TLS binding signals (ADR-0003). |
 | `aegis_tokens_total` | `counter` | `outcome` | Total aegis_pass cookie verification outcomes. |
+| `aegis_untrusted_client_ip_header_total` | `counter` | — | Total requests from a peer outside identity.trusted_proxies carrying a configured client_ip_headers header (ignored). |
+| `aegis_waf_requests_total` | `counter` | `result` | Total requests checked by the web application firewall, by result: pass, observed (would be blocked), blocked or error. |
 | `aegis_web_bot_auth_refresh_errors_total` | `counter` | `directory` | Total fail-open Web Bot Auth JWK directory refresh errors by configured directory name. |
 | `aegis_web_bot_auth_total` | `counter` | `result` | Total Web Bot Auth RFC 9421 signature verification attempts by outcome. |

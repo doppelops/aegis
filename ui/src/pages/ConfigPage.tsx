@@ -9,20 +9,22 @@ import {
   Stack,
   Text,
   Textarea,
-  Title,
 } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
 import { IconCheck, IconCopy, IconRefresh, IconUpload } from '@tabler/icons-react';
 import { api, ValidateConfigResponse } from '../api/client';
 import { AegisConfig, configToYAML } from '../api/configTypes';
+import { PageHeader } from '../components/PageHeader';
 
 interface Props {
   cfg: AegisConfig | null;
+  hasFormDraftChanges: boolean;
   configWritable: boolean;
+  canValidate?: boolean;
   onReload: () => Promise<void>;
 }
 
-export function ConfigPage({ cfg, configWritable, onReload }: Props) {
+export function ConfigPage({ cfg, hasFormDraftChanges, configWritable, canValidate = true, onReload }: Props) {
   const [yamlDraft, setYamlDraft] = useState('');
   const [validation, setValidation] = useState<ValidateConfigResponse | null>(null);
   const [validating, setValidating] = useState(false);
@@ -53,8 +55,8 @@ export function ConfigPage({ cfg, configWritable, onReload }: Props) {
       const res = await api.applyConfig(yamlDraft);
       notifications.show({
         color: 'teal',
-        title: 'Configuration Applied',
-        message: res.warnings?.length ? `Applied with ${res.warnings.length} warning(s)` : 'Reloaded atomically.',
+        title: 'Config applied',
+        message: res.warnings?.length ? `Applied with ${res.warnings.length} warning(s)` : 'Aegis reloaded cleanly.',
       });
       setValidation({ valid: true, warnings: res.warnings });
       await onReload();
@@ -69,29 +71,33 @@ export function ConfigPage({ cfg, configWritable, onReload }: Props) {
 
   return (
     <Stack gap="md">
-      <Group justify="space-between" align="center" wrap="wrap">
-        <div>
-          <Title order={2}>Raw YAML (Advanced)</Title>
-          <Text size="sm" c="dimmed">
-            Pre-loaded from active config; redacted secret paths are preserved automatically server-side on Apply
-          </Text>
-        </div>
-        <Group gap="xs">
-          <Badge color={configWritable ? 'teal' : 'gray'} variant="light">
-            {configWritable ? 'Atomic Apply Enabled' : 'Dry-Run Only'}
-          </Badge>
-          <CopyButton value={yamlDraft}>
-            {({ copied, copy }) => (
-              <Button size="xs" variant="default" leftSection={copied ? <IconCheck size={14} /> : <IconCopy size={14} />} onClick={copy}>
-                {copied ? 'Copied' : 'Copy YAML'}
-              </Button>
-            )}
-          </CopyButton>
-          <Button size="xs" variant="light" leftSection={<IconRefresh size={14} />} onClick={() => void onReload()}>
-            Reset to Live
-          </Button>
-        </Group>
-      </Group>
+      <PageHeader
+        title="Raw YAML"
+        description="Loaded from the live config. Secret sources, secret destinations, TLS files, and local file paths can only be changed in aegis.yaml on the server."
+        rightSection={
+          <Group gap="xs">
+            <Badge color={configWritable ? 'teal' : 'gray'} variant="light">
+              {configWritable ? 'Live apply enabled' : 'Dry-run only'}
+            </Badge>
+            <CopyButton value={yamlDraft}>
+              {({ copied, copy }) => (
+                <Button size="xs" variant="default" leftSection={copied ? <IconCheck size={14} /> : <IconCopy size={14} />} onClick={copy}>
+                  {copied ? 'Copied' : 'Copy YAML'}
+                </Button>
+              )}
+            </CopyButton>
+            <Button size="xs" variant="light" leftSection={<IconRefresh size={14} />} onClick={() => void onReload()}>
+              Reset to live
+            </Button>
+          </Group>
+        }
+      />
+
+      {hasFormDraftChanges && (
+        <Alert color="yellow" variant="light" py="xs">
+          You have unsaved form changes on other tabs. This editor shows the active live config; applying here replaces it.
+        </Alert>
+      )}
 
       <Card withBorder padding="md">
         <Stack gap="sm">
@@ -104,8 +110,8 @@ export function ConfigPage({ cfg, configWritable, onReload }: Props) {
             onChange={(e) => setYamlDraft(e.currentTarget.value)}
           />
           <Group justify="flex-end">
-            <Button variant="light" loading={validating} disabled={!yamlDraft.trim()} onClick={handleValidate}>
-              Dry-Run Validate
+            <Button variant="light" loading={validating} disabled={!canValidate || !yamlDraft.trim()} onClick={handleValidate}>
+              Validate
             </Button>
             <Button
               color="teal"
@@ -114,11 +120,14 @@ export function ConfigPage({ cfg, configWritable, onReload }: Props) {
               disabled={!configWritable || !yamlDraft.trim()}
               onClick={handleApply}
             >
-              Apply Atomically
+              Apply YAML
             </Button>
           </Group>
           {validation && (
-            <Alert color={validation.valid ? 'teal' : 'red'} title={validation.valid ? 'Configuration Valid' : 'Validation Failed'}>
+            <Alert
+              color={!validation.valid ? 'red' : validation.warnings?.length ? 'yellow' : 'teal'}
+              title={!validation.valid ? 'Validation failed' : validation.warnings?.length ? 'Valid, with warnings' : 'Config valid'}
+            >
               {validation.error && <Text size="sm">{validation.error}</Text>}
               {validation.warnings && validation.warnings.length > 0 && (
                 <Stack gap={4} mt="xs">
@@ -130,7 +139,7 @@ export function ConfigPage({ cfg, configWritable, onReload }: Props) {
                 </Stack>
               )}
               {validation.valid && (!validation.warnings || validation.warnings.length === 0) && (
-                <Text size="sm">Zero errors and zero restart-only warnings.</Text>
+                <Text size="sm">No errors or warnings.</Text>
               )}
             </Alert>
           )}

@@ -1,14 +1,18 @@
 import { useEffect, useState } from 'react';
 import {
   ActionIcon,
+  Alert,
   Badge,
   Button,
   Card,
   Code,
+  Divider,
   Group,
   Modal,
   MultiSelect,
   NumberInput,
+  Paper,
+  SegmentedControl,
   Select,
   SimpleGrid,
   Stack,
@@ -17,31 +21,65 @@ import {
   Text,
   Textarea,
   TextInput,
-  Title,
+  Tooltip,
 } from '@mantine/core';
 import { useDisclosure } from '@mantine/hooks';
-import { IconArrowDown, IconArrowUp, IconCheck, IconDeviceFloppy, IconEdit, IconPlus, IconTrash } from '@tabler/icons-react';
-import { AegisConfig, RuleConfig } from '../api/configTypes';
+import {
+  IconArrowDown,
+  IconArrowUp,
+  IconEdit,
+  IconPlus,
+  IconTrash,
+} from '@tabler/icons-react';
+import { AegisConfig, ProfileConfig, RuleConfig } from '../api/configTypes';
+import { FieldLabel } from '../components/FieldLabel';
+import { ConfigPageHeader } from '../components/PageHeader';
 
 interface Props {
-  cfg: AegisConfig | null;
+  draft: AegisConfig | null;
+  dirty: boolean;
   canApply: boolean;
+  isAdmin?: boolean;
   saving: boolean;
-  onSave: (next: AegisConfig) => Promise<void>;
-  onValidate: (next: AegisConfig) => Promise<void>;
+  selectedProfile: string;
+  onSelectProfile: (name: string) => void;
+  onChange: (updater: (c: AegisConfig) => void) => void;
+  onSave: () => void;
+  onValidate: () => void;
+  onDiscard: () => void;
+  onOpenSite: (routeName: string) => void;
 }
 
 const STARTER_PRESETS = [
-  { id: 'public-discovery', label: 'Public Discovery', desc: 'Allows robots.txt, sitemap.xml, llms.txt, ACME, and well-known files' },
-  { id: 'link-previews', label: 'Link Previews', desc: 'Skips challenges for Slack, Discord, Telegram, Twitter, and OpenGraph bots' },
-  { id: 'common-probes', label: 'Block Common Probes', desc: 'Hard-blocks /.env, /wp-login.php, /.git, phpMyAdmin, and scanner paths' },
-  { id: 'ai-scrapers', label: 'Challenge AI Scrapers', desc: 'Adds PoW score weight to GPTBot, ClaudeBot, CCBot, Bytespider, and headless UAs' },
+  { id: 'public-discovery', label: 'Public discovery', desc: 'Allows robots.txt, sitemap.xml, llms.txt, ACME, and well-known paths.' },
+  { id: 'link-previews', label: 'Link previews', desc: 'Skips challenges for Slack, Discord, Telegram, Twitter, and OpenGraph bots. Anyone can claim to be one, so a scraper can use this to skip challenges too.' },
+  { id: 'common-probes', label: 'Block common probes', desc: 'Denies /.env, /wp-login.php, /.git, phpMyAdmin, and common scanner paths.' },
+  { id: 'ai-scrapers', label: 'Challenge AI scrapers', desc: 'Adds score weight to GPTBot, ClaudeBot, CCBot, Bytespider, and headless browsers.' },
+  {
+    id: 'datacenter-challenge',
+    label: 'Challenge datacenter traffic',
+    desc: 'Adds +25 score to cloud/datacenter networks outside safelists (reaches PoW with a datacenter feed while keeping verified crawlers allowed).',
+  },
 ];
 
-export function PoliciesPage({ cfg, canApply, saving, onSave, onValidate }: Props) {
-  const [draft, setDraft] = useState<AegisConfig | null>(cfg);
-  const [profileName, setProfileName] = useState<string>('default');
+export function PoliciesPage({
+  draft,
+  dirty,
+  canApply,
+  isAdmin = true,
+  saving,
+  selectedProfile,
+  onSelectProfile,
+  onChange,
+  onSave,
+  onValidate,
+  onDiscard,
+  onOpenSite,
+}: Props) {
   const [modalOpen, { open, close }] = useDisclosure(false);
+  const [newProfileOpen, { open: openNewProfile, close: closeNewProfile }] = useDisclosure(false);
+  const [newProfileName, setNewProfileName] = useState('');
+  const [newProfileErr, setNewProfileErr] = useState<string | null>(null);
   const [editIdx, setEditIdx] = useState<number | null>(null);
 
   const [ruleId, setRuleId] = useState('');
@@ -55,39 +93,78 @@ export function PoliciesPage({ cfg, canApply, saving, onSave, onValidate }: Prop
   const [ruleTags, setRuleTags] = useState('');
   const [ruleCel, setRuleCel] = useState('');
 
+  const profiles = draft?.policies?.profiles ?? {};
+  const profileNames = Array.from(new Set(['default', ...Object.keys(profiles)]));
+
   useEffect(() => {
-    if (cfg) {
-      const cloned = structuredClone(cfg);
-      setDraft(cloned);
-      const names = Object.keys(cloned.policies?.profiles ?? {});
-      setProfileName((prev) => (names.length > 0 && !names.includes(prev) ? names[0] : prev));
+    if (draft && !profileNames.includes(selectedProfile)) {
+      onSelectProfile(profileNames[0] ?? 'default');
     }
-  }, [cfg]);
+  }, [draft, profileNames, selectedProfile, onSelectProfile]);
 
-  if (!draft) return <Text c="dimmed">Loading policies...</Text>;
+  if (!draft) return <Text c="dimmed">Loading profiles and rules...</Text>;
 
-  const profiles = draft.policies?.profiles ?? {};
-  const profileNames = Object.keys(profiles).length > 0 ? Object.keys(profiles) : ['default'];
-  const current = profiles[profileName] ?? { presets: [], rules: [] };
+  const profileName = profileNames.includes(selectedProfile) ? selectedProfile : profileNames[0] ?? 'default';
+  const current: ProfileConfig = profiles[profileName] ?? { presets: [], rules: [] };
   const activePresets = current.presets ?? [];
   const rules = current.rules ?? [];
 
+  const sitesUsingProfile = (draft.server?.proxy?.routes ?? []).filter(
+    (r) => (r.profile || 'default') === profileName,
+  );
+
   const updateProfile = (fn: (p: { enforcement?: string; presets: string[]; rules: RuleConfig[] }) => void) => {
-    const next = structuredClone(draft);
-    if (!next.policies) next.policies = { profiles: {} };
-    if (!next.policies.profiles) next.policies.profiles = {};
-    const prof = next.policies.profiles[profileName] ?? { presets: [], rules: [] };
-    if (!prof.presets) prof.presets = [];
-    if (!prof.rules) prof.rules = [];
-    fn(prof as { enforcement?: string; presets: string[]; rules: RuleConfig[] });
-    next.policies.profiles[profileName] = prof;
-    setDraft(next);
+    onChange((c) => {
+      if (!c.policies) c.policies = { profiles: {} };
+      if (!c.policies.profiles) c.policies.profiles = {};
+      const prof = c.policies.profiles[profileName] ?? { presets: [], rules: [] };
+      if (!prof.presets) prof.presets = [];
+      if (!prof.rules) prof.rules = [];
+      fn(prof as { enforcement?: string; presets: string[]; rules: RuleConfig[] });
+      c.policies.profiles[profileName] = prof;
+    });
   };
 
   const togglePreset = (id: string, checked: boolean) => {
     updateProfile((p) => {
       p.presets = checked ? Array.from(new Set([...p.presets, id])) : p.presets.filter((x) => x !== id);
     });
+  };
+
+  const handleCreateProfile = (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = newProfileName.trim();
+    if (!clean) {
+      setNewProfileErr('Enter a profile name.');
+      return;
+    }
+    if (!/^[a-zA-Z0-9_-]+$/.test(clean)) {
+      setNewProfileErr('Use letters, numbers, hyphens, or underscores.');
+      return;
+    }
+    if (profileNames.includes(clean)) {
+      setNewProfileErr('A profile with that name already exists.');
+      return;
+    }
+    onChange((c) => {
+      if (!c.policies) c.policies = { profiles: {} };
+      if (!c.policies.profiles) c.policies.profiles = {};
+      c.policies.profiles[clean] = { presets: ['public-discovery'], rules: [] };
+    });
+    onSelectProfile(clean);
+    setNewProfileName('');
+    setNewProfileErr(null);
+    closeNewProfile();
+  };
+
+  const handleDeleteProfile = () => {
+    if (profileName === 'default' || sitesUsingProfile.length > 0) return;
+    onChange((c) => {
+      if (c.policies?.profiles) {
+        delete c.policies.profiles[profileName];
+      }
+    });
+    onSelectProfile('default');
   };
 
   const openAdd = () => {
@@ -169,79 +246,191 @@ export function PoliciesPage({ cfg, canApply, saving, onSave, onValidate }: Prop
     });
   };
 
+  const canDeleteProfile = profileName !== 'default' && sitesUsingProfile.length === 0;
+  const deleteProfileTip =
+    profileName === 'default'
+      ? 'The default profile cannot be deleted.'
+      : sitesUsingProfile.length > 0
+        ? 'Reassign sites using this profile before deleting it.'
+        : 'Delete this profile.';
+
   return (
     <Stack gap="md">
-      <Group justify="space-between" align="center" wrap="wrap">
-        <div>
-          <Title order={2}>Rules &amp; Presets</Title>
-          <Text size="sm" c="dimmed">
-            Manage allow/deny/skip-challenge/PoW rules and built-in starter presets per route profile
-          </Text>
-        </div>
-        <Group gap="xs">
-          <Select
-            size="sm"
-            data={profileNames}
-            value={profileName}
-            onChange={(v) => v && setProfileName(v)}
-            w={180}
-          />
-          <Button variant="light" size="sm" loading={saving} leftSection={<IconCheck size={16} />} onClick={() => onValidate(draft)}>
-            Validate
-          </Button>
-          <Button size="sm" color="teal" loading={saving} disabled={!canApply} leftSection={<IconDeviceFloppy size={16} />} onClick={() => onSave(draft)}>
-            Save &amp; Apply
-          </Button>
-        </Group>
-      </Group>
+      <ConfigPageHeader
+        title="Profiles & Rules"
+        description="Reusable preset and rule sets attached to one or more sites."
+        dirty={dirty}
+        canApply={canApply}
+        canValidate={isAdmin}
+        saving={saving}
+        onValidate={onValidate}
+        onSave={onSave}
+        onDiscard={onDiscard}
+      />
 
       <Card withBorder padding="md">
-        <Text fw={600} mb="sm">Built-in Policy Presets ({profileName})</Text>
-        <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm">
-          {STARTER_PRESETS.map((p) => (
-            <Card key={p.id} withBorder padding="sm" radius="sm">
-              <Group justify="space-between" wrap="nowrap">
-                <div>
-                  <Text size="sm" fw={600}>{p.label}</Text>
-                  <Text size="xs" c="dimmed">{p.desc}</Text>
-                </div>
-                <Switch
-                  checked={activePresets.includes(p.id)}
-                  onChange={(e) => togglePreset(p.id, e.currentTarget.checked)}
+        <Stack gap="md">
+          <Group justify="space-between" align="flex-end" wrap="wrap" gap="sm">
+            <Group gap="xs" align="flex-end" wrap="wrap">
+              <Select
+                label={<FieldLabel label="Active profile" tip="Choose a policy profile to view or edit." />}
+                data={profileNames}
+                value={profileName}
+                allowDeselect={false}
+                onChange={(v) => v && onSelectProfile(v)}
+                w={220}
+              />
+              <Button
+                variant="light"
+                size="sm"
+                leftSection={<IconPlus size={14} />}
+                onClick={() => {
+                  setNewProfileName('');
+                  setNewProfileErr(null);
+                  openNewProfile();
+                }}
+              >
+                New profile
+              </Button>
+              <Tooltip label={deleteProfileTip} withArrow>
+                <span>
+                  <ActionIcon
+                    variant="subtle"
+                    color="red"
+                    size="lg"
+                    disabled={!canDeleteProfile}
+                    onClick={handleDeleteProfile}
+                    aria-label="Delete profile"
+                  >
+                    <IconTrash size={16} />
+                  </ActionIcon>
+                </span>
+              </Tooltip>
+            </Group>
+
+            <div>
+              <Text size="xs" fw={500} mb={4}>
+                <FieldLabel
+                  label="Profile mode"
+                  tip="Overrides global mode for sites using this profile, unless the site itself sets a mode."
                 />
-              </Group>
-            </Card>
-          ))}
-        </SimpleGrid>
+              </Text>
+              <SegmentedControl
+                size="xs"
+                value={current.enforcement || 'inherit'}
+                onChange={(v) =>
+                  updateProfile((p) => {
+                    if (v === 'enforce' || v === 'shadow') p.enforcement = v;
+                    else delete p.enforcement;
+                  })
+                }
+                data={[
+                  { value: 'inherit', label: 'Inherit global' },
+                  { value: 'shadow', label: 'Watch only' },
+                  { value: 'enforce', label: 'Enforce' },
+                ]}
+              />
+            </div>
+          </Group>
+
+          <Paper withBorder p="xs" radius="md">
+            <Group gap="xs" align="center" wrap="wrap">
+              <Text size="xs" c="dimmed">
+                Assigned sites:
+              </Text>
+              {sitesUsingProfile.length === 0 ? (
+                <Text size="xs" c="dimmed">
+                  None yet. Assign this profile on the Sites page.
+                </Text>
+              ) : (
+                sitesUsingProfile.map((s) => (
+                  <Badge
+                    key={s.name}
+                    size="sm"
+                    variant="light"
+                    color="indigo"
+                    style={{ cursor: 'pointer' }}
+                    onClick={() => onOpenSite(s.name)}
+                  >
+                    {s.name}
+                  </Badge>
+                ))
+              )}
+            </Group>
+          </Paper>
+        </Stack>
       </Card>
 
       <Card withBorder padding="md">
-        <Group justify="space-between" mb="sm">
+        <Stack gap="sm">
           <div>
-            <Text fw={600}>Custom Policy Rules (Evaluated Top-to-Bottom)</Text>
-            <Text size="xs" c="dimmed">Explicit rules evaluate before presets.</Text>
+            <Text fw={600}>Starter presets</Text>
+            <Text size="xs" c="dimmed">
+              Built-in rule bundles for <Code>{profileName}</Code>. Custom rules run before presets.
+            </Text>
+          </div>
+          <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm">
+            {STARTER_PRESETS.map((p) => (
+              <Paper key={p.id} withBorder p="sm" radius="md">
+                <Group justify="space-between" wrap="nowrap" gap="sm">
+                  <div>
+                    <Text size="sm" fw={600}>
+                      {p.label}
+                    </Text>
+                    <Text size="xs" c="dimmed">
+                      {p.desc}
+                    </Text>
+                  </div>
+                  <Switch
+                    checked={activePresets.includes(p.id)}
+                    onChange={(e) => togglePreset(p.id, e.currentTarget.checked)}
+                  />
+                </Group>
+              </Paper>
+            ))}
+          </SimpleGrid>
+        </Stack>
+      </Card>
+
+      <Card withBorder padding="md">
+        <Group justify="space-between" align="flex-start" mb="sm" wrap="wrap">
+          <div>
+            <Text fw={600}>Custom rules</Text>
+            <Text size="xs" c="dimmed">
+              Checked in order. The first matching allow or deny rule stops evaluation; weight rules add to the running score.
+            </Text>
           </div>
           <Button size="xs" leftSection={<IconPlus size={14} />} onClick={openAdd}>
-            Add Rule
+            Add rule
           </Button>
         </Group>
         {rules.length === 0 ? (
-          <Text size="sm" c="dimmed">No custom rules in this profile.</Text>
+          <Text size="sm" c="dimmed">
+            No custom rules in <Code>{profileName}</Code>.
+          </Text>
         ) : (
           <Table.ScrollContainer minWidth={720}>
             <Table striped highlightOnHover verticalSpacing="xs">
               <Table.Thead>
                 <Table.Tr>
-                  <Table.Th>ID</Table.Th>
+                  <Table.Th w={36}>#</Table.Th>
+                  <Table.Th>Rule</Table.Th>
                   <Table.Th>Effect</Table.Th>
-                  <Table.Th>Matchers (Paths / Methods / Tags / CEL)</Table.Th>
+                  <Table.Th>Matchers</Table.Th>
                   <Table.Th w={130}>Actions</Table.Th>
                 </Table.Tr>
               </Table.Thead>
               <Table.Tbody>
                 {rules.map((r, idx) => (
                   <Table.Tr key={`${r.id}-${idx}`}>
-                    <Table.Td><Code>{r.id}</Code></Table.Td>
+                    <Table.Td>
+                      <Text size="xs" c="dimmed" ff="monospace">
+                        {idx + 1}
+                      </Text>
+                    </Table.Td>
+                    <Table.Td>
+                      <Code>{r.id}</Code>
+                    </Table.Td>
                     <Table.Td>
                       <Group gap={4}>
                         {r.action ? (
@@ -250,39 +439,81 @@ export function PoliciesPage({ cfg, canApply, saving, onSave, onValidate }: Prop
                           </Badge>
                         ) : (
                           <Badge color={(r.weight ?? 0) > 0 ? 'orange' : 'teal'} variant="light">
-                            weight {(r.weight ?? 0) > 0 ? `+${r.weight}` : r.weight}
+                            score {(r.weight ?? 0) > 0 ? `+${r.weight}` : r.weight}
                           </Badge>
                         )}
                         {r.mode && (
-                          <Badge size="xs" color={r.mode === 'shadow' ? 'yellow' : 'indigo'} variant="outline">
-                            {r.mode}
+                          <Badge size="xs" color={r.mode === 'shadow' ? 'gray' : 'indigo'} variant="outline">
+                            {r.mode === 'shadow' ? 'watch only' : 'enforce'}
                           </Badge>
                         )}
                       </Group>
                     </Table.Td>
                     <Table.Td>
                       <Stack gap={2}>
-                        {r.paths && r.paths.length > 0 && <Text size="xs">Endpoints: <Code>{r.paths.join(', ')}</Code></Text>}
-                        {r.methods && r.methods.length > 0 && <Text size="xs">Methods: <Code>{r.methods.join(', ')}</Code></Text>}
-                        {r.asn && r.asn.length > 0 && <Text size="xs">ASNs: <Code>{r.asn.map((a) => `AS${a}`).join(', ')}</Code></Text>}
-                        {r.tags && r.tags.length > 0 && <Text size="xs">Tags: <Code>{r.tags.join(', ')}</Code></Text>}
-                        {r.cel && <Text size="xs">UA / CEL: <Code>{r.cel}</Code></Text>}
+                        {r.paths && r.paths.length > 0 && (
+                          <Text size="xs">
+                            Paths: <Code>{r.paths.join(', ')}</Code>
+                          </Text>
+                        )}
+                        {r.methods && r.methods.length > 0 && (
+                          <Text size="xs">
+                            Methods: <Code>{r.methods.join(', ')}</Code>
+                          </Text>
+                        )}
+                        {r.asn && r.asn.length > 0 && (
+                          <Text size="xs">
+                            ASNs: <Code>{r.asn.map((a) => `AS${a}`).join(', ')}</Code>
+                          </Text>
+                        )}
+                        {r.tags && r.tags.length > 0 && (
+                          <Text size="xs">
+                            Tags: <Code>{r.tags.join(', ')}</Code>
+                          </Text>
+                        )}
+                        {r.cel && (
+                          <Text size="xs">
+                            Expression: <Code>{r.cel}</Code>
+                          </Text>
+                        )}
                       </Stack>
                     </Table.Td>
                     <Table.Td>
-                      <Group gap={4}>
-                        <ActionIcon size="sm" variant="subtle" disabled={idx === 0} onClick={() => moveRule(idx, -1)}>
-                          <IconArrowUp size={14} />
-                        </ActionIcon>
-                        <ActionIcon size="sm" variant="subtle" disabled={idx === rules.length - 1} onClick={() => moveRule(idx, 1)}>
-                          <IconArrowDown size={14} />
-                        </ActionIcon>
-                        <ActionIcon size="sm" variant="subtle" onClick={() => openEdit(idx)}>
-                          <IconEdit size={14} />
-                        </ActionIcon>
-                        <ActionIcon size="sm" variant="subtle" color="red" onClick={() => updateProfile((p) => { p.rules.splice(idx, 1); })}>
-                          <IconTrash size={14} />
-                        </ActionIcon>
+                      <Group gap={2} wrap="nowrap">
+                        <Tooltip label="Move up" withArrow>
+                          <span>
+                            <ActionIcon aria-label="Move up" size="sm" variant="subtle" disabled={idx === 0} onClick={() => moveRule(idx, -1)}>
+                              <IconArrowUp size={14} />
+                            </ActionIcon>
+                          </span>
+                        </Tooltip>
+                        <Tooltip label="Move down" withArrow>
+                          <span>
+                            <ActionIcon aria-label="Move down" size="sm" variant="subtle" disabled={idx === rules.length - 1} onClick={() => moveRule(idx, 1)}>
+                              <IconArrowDown size={14} />
+                            </ActionIcon>
+                          </span>
+                        </Tooltip>
+                        <Tooltip label="Edit rule" withArrow>
+                          <ActionIcon aria-label="Edit rule" size="sm" variant="subtle" onClick={() => openEdit(idx)}>
+                            <IconEdit size={14} />
+                          </ActionIcon>
+                        </Tooltip>
+                        <Tooltip label="Delete rule" withArrow>
+                          <ActionIcon
+                            aria-label="Delete rule"
+                            size="sm"
+                            variant="subtle"
+                            color="red"
+                            onClick={() =>
+                              updateProfile((p) => {
+                                p.rules.splice(idx, 1);
+                              })
+                            }
+                          >
+                            <IconTrash size={14} />
+                          </ActionIcon>
+                        </Tooltip>
                       </Group>
                     </Table.Td>
                   </Table.Tr>
@@ -293,69 +524,145 @@ export function PoliciesPage({ cfg, canApply, saving, onSave, onValidate }: Prop
         )}
       </Card>
 
-      <Modal opened={modalOpen} onClose={close} title={editIdx === null ? 'Add Policy Rule' : 'Edit Policy Rule'} size="lg">
+      <Modal opened={newProfileOpen} onClose={closeNewProfile} title="New policy profile" size="sm">
+        <form onSubmit={handleCreateProfile}>
+          <Stack gap="sm">
+            {newProfileErr && (
+              <Alert color="red" variant="light">
+                {newProfileErr}
+              </Alert>
+            )}
+            <TextInput
+              label={<FieldLabel label="Profile name" tip="Short identifier used to assign this profile to sites." />}
+              placeholder="strict-api"
+              value={newProfileName}
+              onChange={(e) => setNewProfileName(e.currentTarget.value)}
+              required
+              autoFocus
+            />
+            <Group justify="flex-end" mt="xs">
+              <Button variant="default" onClick={closeNewProfile}>
+                Cancel
+              </Button>
+              <Button type="submit">Create profile</Button>
+            </Group>
+          </Stack>
+        </form>
+      </Modal>
+
+      <Modal opened={modalOpen} onClose={close} title={editIdx === null ? 'Add rule' : 'Edit rule'} size="lg">
         <form onSubmit={saveRule}>
           <Stack gap="sm">
-            <TextInput label="Rule ID" value={ruleId} onChange={(e) => setRuleId(e.currentTarget.value)} required />
-            <SimpleGrid cols={2}>
+            <TextInput
+              label={<FieldLabel label="Rule ID" tip="Unique name shown in logs and the request simulator." />}
+              value={ruleId}
+              onChange={(e) => setRuleId(e.currentTarget.value)}
+              required
+            />
+            <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm">
               <Select
-                label="Rule Effect"
+                label={<FieldLabel label="Effect" tip="What happens when all matchers below match a request." />}
                 data={[
-                  { value: 'weight', label: 'Add Score Weight (triggers PoW/MetaRefresh)' },
-                  { value: 'allow', label: 'Allow (bypass all friction)' },
-                  { value: 'deny', label: 'Deny (HTTP 403 block)' },
-                  { value: 'skip_challenge', label: 'Skip Challenge (keep deny rules active)' },
+                  { value: 'weight', label: 'Add score weight' },
+                  { value: 'allow', label: 'Allow immediately' },
+                  { value: 'deny', label: 'Deny (HTTP 403)' },
+                  { value: 'skip_challenge', label: 'Skip challenges (keep deny rules)' },
                 ]}
                 value={ruleAction}
+                allowDeselect={false}
                 onChange={(v) => v && setRuleAction(v)}
               />
               {ruleAction === 'weight' && (
-                <NumberInput label="Score Weight" min={-100} max={200} value={ruleWeight} onChange={(v) => typeof v === 'number' && setRuleWeight(v)} />
+                <NumberInput
+                  label={<FieldLabel label="Score delta" tip="Points added to the request risk score. Negative values lower risk." />}
+                  min={-100}
+                  max={200}
+                  value={ruleWeight}
+                  onChange={(v) => typeof v === 'number' && setRuleWeight(v)}
+                />
               )}
               {(ruleAction === 'allow' || ruleAction === 'deny') && (
                 <Select
-                  label="Mode Override"
+                  label={<FieldLabel label="Mode" tip="Optional mode override for this rule alone." />}
                   data={[
-                    { value: '', label: 'Inherit Global/Profile Mode' },
+                    { value: '', label: 'Inherit' },
                     { value: 'enforce', label: 'Enforce' },
-                    { value: 'shadow', label: 'Shadow (Observe Only)' },
+                    { value: 'shadow', label: 'Watch only' },
                   ]}
                   value={ruleMode}
+                  allowDeselect={false}
                   onChange={(v) => setRuleMode(v ?? '')}
                 />
               )}
             </SimpleGrid>
-            <TextInput label="Banned / Matched Endpoints (comma-separated globs)" placeholder="/.env, /wp-login.php, /api/admin/*" value={rulePaths} onChange={(e) => setRulePaths(e.currentTarget.value)} />
-            <SimpleGrid cols={2}>
+
+            <Divider label="Matchers (all filled fields must match)" labelPosition="left" mt="xs" />
+
+            <TextInput
+              label={<FieldLabel label="Paths" tip="Exact paths or /prefix/* globs separated by commas." />}
+              placeholder="/.env, /wp-login.php, /api/admin/*"
+              value={rulePaths}
+              onChange={(e) => setRulePaths(e.currentTarget.value)}
+            />
+            <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm">
               <MultiSelect
-                label="HTTP Methods"
+                label={<FieldLabel label="HTTP methods" tip="Leave empty to match any method." />}
                 placeholder="Any method"
                 data={['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'HEAD', 'OPTIONS']}
                 value={ruleMethods}
                 onChange={setRuleMethods}
               />
-              <TextInput label="ASNs (comma-separated)" placeholder="14061, 16276, AS24940" value={ruleASNs} onChange={(e) => setRuleASNs(e.currentTarget.value)} />
+              <TextInput
+                label={<FieldLabel label="ASNs" tip="Autonomous System Numbers separated by commas, with or without AS prefix." />}
+                placeholder="14061, 16276, AS24940"
+                value={ruleASNs}
+                onChange={(e) => setRuleASNs(e.currentTarget.value)}
+              />
             </SimpleGrid>
             <Textarea
-              label="User-Agent Substrings (one per line)"
-              description="Matches any request whose User-Agent contains one of these lines (compiles to CEL; commas preserved)"
+              label={
+                <FieldLabel
+                  label="User-Agent contains"
+                  tip="One substring per line. Matches if User-Agent contains any line (compiled into CEL)."
+                />
+              }
               placeholder={'GPTBot\nScrapy\npython-requests'}
               minRows={2}
               autosize
               value={ruleUAs}
               onChange={(e) => setRuleUAs(e.currentTarget.value)}
             />
-            <TextInput label="Signal Tags (comma-separated, ! to negate)" placeholder="feed:datacenter, !feed:safelist" value={ruleTags} onChange={(e) => setRuleTags(e.currentTarget.value)} />
             <TextInput
-              label="Advanced CEL Expression (optional)"
+              label={
+                <FieldLabel
+                  label="Signal tags"
+                  tip="All listed tags must match. Prefix a tag with ! to require its absence, separated by commas."
+                />
+              }
+              placeholder="feed:datacenter, !feed:safelist"
+              value={ruleTags}
+              onChange={(e) => setRuleTags(e.currentTarget.value)}
+            />
+
+            <Divider label="Advanced" labelPosition="left" mt="xs" />
+
+            <TextInput
+              label={
+                <FieldLabel
+                  label="CEL expression"
+                  tip="Optional Common Expression Language predicate with req.*, headers, tags, and score."
+                />
+              }
               placeholder='req.ua.contains("Scrapy") || "X-Api-Key" in headers'
               styles={{ input: { fontFamily: 'var(--mantine-font-family-monospace)' } }}
               value={ruleCel}
               onChange={(e) => setRuleCel(e.currentTarget.value)}
             />
             <Group justify="flex-end" mt="sm">
-              <Button variant="default" onClick={close}>Cancel</Button>
-              <Button type="submit">Save Rule</Button>
+              <Button variant="default" onClick={close}>
+                Cancel
+              </Button>
+              <Button type="submit">Save rule</Button>
             </Group>
           </Stack>
         </form>

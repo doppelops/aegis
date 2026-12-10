@@ -1,6 +1,7 @@
 package webbotauth
 
 import (
+	"cmp"
 	"crypto/ed25519"
 	"encoding/base64"
 	"errors"
@@ -201,7 +202,8 @@ func buildSignatureBase(meta engine.RequestMeta, in SigInput) ([]byte, bool) {
 func resolveComponent(meta engine.RequestMeta, comp string) (string, bool) {
 	switch comp {
 	case "@authority":
-		return strings.ToLower(meta.Host), meta.Host != ""
+		a := cmp.Or(meta.Authority, meta.Host)
+		return strings.ToLower(a), a != ""
 	case "@method":
 		return meta.Method, meta.Method != ""
 	case "@path":

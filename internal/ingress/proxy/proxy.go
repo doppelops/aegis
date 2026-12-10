@@ -10,6 +10,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"net/netip"
+	"net/url"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -63,6 +65,7 @@ type compiledRoute struct {
 	hosts []string
 	paths []string
 	proxy *httputil.ReverseProxy
+	hits  *ingress.RouteCounter
 }
 
 // Handler evaluates requests via engine.Engine and proxies allowed traffic to matched routes.
@@ -77,7 +80,13 @@ type Handler struct {
 	rec       engine.OutcomeRecorder
 	clock     engine.Clock
 	onLatency func(time.Duration)
+	accessLog bool
+	monitor   *ingress.SiteMonitor
+	selfTest  atomic.Bool
 	routes    atomic.Pointer[[]compiledRoute]
+	traps     atomic.Pointer[trapSet]  // nil when traps are off
+	firewall  atomic.Pointer[wafState] // nil when the web application firewall is off
+	banStore  engine.StateStore        // set once before serving
 }
 
 // Options configures upstream transport timeouts (zero values use safe defaults), an optional EventBus,
@@ -90,6 +99,8 @@ type Options struct {
 	Challenger            engine.Challenger      // nil disables challenge delivery (challenge tiers forward); cmd/aegis always wires one
 	Recorder              engine.OutcomeRecorder // nil disables inline origin-status and challenge-outcome recording
 	OnOriginLatency       func(time.Duration)    // nil disables origin TTFB latency reporting
+	AccessLog             bool                   // log one line per request (server.access_log)
+	Monitor               *ingress.SiteMonitor   // nil disables per-route activity and site-check records
 }
 
 // New constructs a reverse-proxy Handler with bounded transport timeouts.
@@ -118,7 +129,7 @@ func New(eng *engine.Engine, extractor engine.IdentityExtractor, metrics *teleme
 		IdleConnTimeout:       90 * time.Second,
 		MaxIdleConnsPerHost:   64,
 	}
-	h := &Handler{eng: eng, extractor: extractor, metrics: metrics, logger: logger, transport: tr, bus: opt.EventBus, chal: opt.Challenger, rec: opt.Recorder, clock: opt.Clock, onLatency: opt.OnOriginLatency}
+	h := &Handler{eng: eng, extractor: extractor, metrics: metrics, logger: logger, transport: tr, bus: opt.EventBus, chal: opt.Challenger, rec: opt.Recorder, clock: opt.Clock, onLatency: opt.OnOriginLatency, accessLog: opt.AccessLog, monitor: opt.Monitor}
 	empty := make([]compiledRoute, 0)
 	h.routes.Store(&empty)
 	return h, nil
@@ -145,77 +156,135 @@ func (h *Handler) PrepareReload(snap engine.RuntimeSnapshot) (func(), error) {
 		if err != nil {
 			return nil, err
 		}
-		routeName := rt.Name
-		rewriteHost := rt.RewriteHost
-		rp := &httputil.ReverseProxy{
-			Rewrite: func(pr *httputil.ProxyRequest) {
-				pr.SetURL(target)
-				if rewriteHost {
-					pr.Out.Host = target.Host
-				} else {
-					pr.Out.Host = pr.In.Host
-				}
-				pr.SetXForwarded()
-				if pr.Out.Body != nil && pr.Out.Body != http.NoBody {
-					readNs, _ := pr.In.Context().Value(bodyReadNsKey{}).(*atomic.Int64)
-					pr.Out.Body = clientBodyReader{ReadCloser: pr.Out.Body, clock: h.clock, readNs: readNs}
-				}
-			},
-			Transport: h.transport,
-			ErrorLog:  slog.NewLogLogger(h.logger.Handler(), slog.LevelWarn),
-			ErrorHandler: func(w http.ResponseWriter, r *http.Request, proxyErr error) {
-				h.handleError(routeName, w, r, proxyErr)
-			},
-		}
+		rp := h.newRouteProxy(rt, target)
 		hosts := make([]string, len(rt.Hosts))
 		for i, host := range rt.Hosts {
 			hosts[i] = normalizeHost(host)
 		}
-		compiled = append(compiled, compiledRoute{name: routeName, prof: rt.Profile, hosts: hosts, paths: slices.Clone(rt.Paths), proxy: rp})
+		compiled = append(compiled, compiledRoute{name: rt.Name, prof: rt.Profile, hosts: hosts, paths: slices.Clone(rt.Paths), proxy: rp, hits: h.monitor.Route(rt.Name)})
 	}
-	return func() { h.routes.Store(&compiled) }, nil
+	return func() {
+		h.routes.Store(&compiled)
+		h.selfTest.Store(snap.SelfTest)
+	}, nil
+}
+
+// newRouteProxy builds the reverse proxy for one route: Host handling, forwarded-client headers,
+// per-route header stripping and body-read timing.
+func (h *Handler) newRouteProxy(rt engine.Route, target *url.URL) *httputil.ReverseProxy {
+	routeName, rewriteHost, strip := rt.Name, rt.RewriteHost, stripHeaderSet(rt)
+	return &httputil.ReverseProxy{
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.Out.URL.Opaque = "" // identity refuses these; never let one pick the upstream's path
+			pr.SetURL(target)
+			if rewriteHost {
+				pr.Out.Host = target.Host
+			} else {
+				pr.Out.Host = pr.In.Host
+			}
+			pr.SetXForwarded()
+			forwardClient(pr)
+			for _, name := range strip {
+				pr.Out.Header.Del(name)
+			}
+			if pr.Out.Body != nil && pr.Out.Body != http.NoBody {
+				readNs, _ := pr.In.Context().Value(bodyReadNsKey{}).(*atomic.Int64)
+				pr.Out.Body = clientBodyReader{ReadCloser: pr.Out.Body, clock: h.clock, readNs: readNs}
+			}
+		},
+		Transport: h.transport,
+		ErrorLog:  slog.NewLogLogger(h.logger.Handler(), slog.LevelWarn),
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, proxyErr error) {
+			h.handleError(routeName, w, r, proxyErr)
+		},
+	}
+}
+
+// accessEntry collects what serve learned about a request for the access log.
+type accessEntry struct {
+	meta      engine.RequestMeta
+	dec       engine.Decision
+	extracted bool
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.Method == http.MethodConnect {
-		http.Error(w, http.StatusText(http.StatusMethodNotAllowed), http.StatusMethodNotAllowed)
-		h.metrics.ObserveRequest("none", http.StatusMethodNotAllowed)
+	if !h.accessLog {
+		h.serve(w, r, nil)
 		return
 	}
-	if hasInvalidUpgradeHeader(r.Header) {
-		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
-		h.metrics.ObserveRequest("none", http.StatusBadRequest)
-		return
+	start := h.clock.Now()
+	rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+	var e accessEntry
+	h.serve(rec, r, &e)
+	h.logAccess(r, rec.status, h.clock.Now().Sub(start), &e)
+}
+
+// publishPassEvents reports a pass cookie presented from a different client, or presented again after being spent.
+func (h *Handler) publishPassEvents(meta engine.RequestMeta, dec engine.Decision, tokenID string, status engine.VerifyStatus, replayed bool) {
+	if status == engine.TokenBindingMismatch {
+		ingress.PublishEvent(h.bus, engine.EventTokenBindingMismatch, meta, dec, tokenID)
 	}
-	meta, err := h.extractor.Extract(r)
-	if err != nil {
-		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
-		h.metrics.ObserveRequest("none", http.StatusBadRequest)
+	if replayed {
+		ingress.PublishEvent(h.bus, engine.EventTokenReplayed, meta, dec, tokenID)
+	}
+}
+
+// admit rejects CONNECT, malformed upgrades and requests whose client identity can't be extracted.
+func (h *Handler) admit(w http.ResponseWriter, r *http.Request) (engine.RequestMeta, bool) {
+	status := 0
+	var meta engine.RequestMeta
+	switch {
+	case r.Method == http.MethodConnect:
+		status = http.StatusMethodNotAllowed
+	case hasInvalidUpgradeHeader(r.Header):
+		status = http.StatusBadRequest
+	default:
+		var err error
+		if meta, err = h.extractor.Extract(r); err != nil {
+			status = http.StatusBadRequest
+		}
+	}
+	if status != 0 {
+		http.Error(w, http.StatusText(status), status)
+		h.metrics.ObserveRequest("none", status)
+		return meta, false
+	}
+	return meta, true
+}
+
+func (h *Handler) serve(w http.ResponseWriter, r *http.Request, e *accessEntry) {
+	meta, ok := h.admit(w, r)
+	if !ok {
 		return
 	}
 	meta.IsTLS = meta.IsTLS || ingress.IsTrustedHTTPS(meta, r.Header)
-	if h.chal != nil && meta.Path == h.chal.VerifyPath() {
-		ingress.HandleVerify(w, r, meta, h.eng.Enforcement(), h.chal, h.rec, h.bus, h.metrics)
+	if e != nil {
+		e.meta, e.extracted = meta, true
+	}
+	if h.serveReserved(w, r, meta) {
 		return
 	}
 	// Route on the canonical path so `//api` or `/./api` cannot bypass path-scoped routes.
 	rt := h.matchRoute(meta.Host, meta.Path)
 	if rt == nil {
+		h.monitor.Unmatched(normalizeHost(meta.Host))
 		http.NotFound(w, r)
 		h.metrics.ObserveRequest("none", http.StatusNotFound)
 		return
 	}
+	rt.hits.Hit(h.clock.Now())
 	meta.Route, meta.Profile = rt.name, rt.prof
+	if e != nil {
+		e.meta = meta
+	}
 	pass, passStatus, replayed := ingress.CheckPass(w, r, &meta, h.chal, h.rec, h.metrics)
 	dec := ingress.Evaluate(r.Context(), h.eng, h.clock, h.metrics, meta)
 	ingress.RecordDecision(h.metrics, h.logger, rt.name, rt.prof, dec)
-	if passStatus == engine.TokenBindingMismatch {
-		ingress.PublishEvent(h.bus, engine.EventTokenBindingMismatch, meta, dec, pass.TokenID)
+	if e != nil {
+		e.dec = dec
 	}
-	if replayed {
-		ingress.PublishEvent(h.bus, engine.EventTokenReplayed, meta, dec, pass.TokenID)
-	}
-	if h.intercept(w, r, meta, dec) {
+	h.publishPassEvents(meta, dec, pass.TokenID, passStatus, replayed)
+	if h.springTrap(w, r, meta, dec, e) || h.intercept(w, r, meta, dec) || h.inspect(w, r, meta, dec, e) {
 		return
 	}
 	ingress.PublishEvent(h.bus, engine.EventRequestAllowed, meta, dec, "")
@@ -227,11 +296,110 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	defer h.observeUpstream(dec.Action, meta, rec)
+	if meta.ClientIP.IsValid() {
+		fc := forwardedClient{ip: meta.ClientIP, viaTrusted: len(meta.TrustedProxyChain) > 0, tls: meta.IsTLS}
+		r = r.WithContext(context.WithValue(r.Context(), clientKey{}, fc))
+	}
 	rt.proxy.ServeHTTP(rec, r)
 }
 
+// serveReserved answers Aegis's own addresses under challenge.path_prefix, which work on every host
+// before route matching. It reports whether it wrote a response.
+func (h *Handler) serveReserved(w http.ResponseWriter, r *http.Request, meta engine.RequestMeta) bool {
+	if h.chal == nil {
+		return false
+	}
+	if ingress.ServeWasmIfMatch(w, r, meta.Path, h.chal) {
+		return true
+	}
+	switch meta.Path {
+	case h.chal.VerifyPath():
+		ingress.HandleVerify(w, r, meta, h.eng.Enforcement(), h.chal, h.rec, h.bus, h.metrics)
+		return true
+	case ingress.CheckPath(h.chal):
+		var name, prof string
+		if rt := h.matchRoute(meta.Host, "/"); rt != nil {
+			name, prof = rt.name, rt.prof
+		}
+		ingress.ServeCheck(w, r, meta, name, prof, h.monitor, h.metrics)
+		return true
+	case ingress.SelfTestPath(h.chal):
+		if !h.selfTest.Load() {
+			return false
+		}
+		if rt := h.matchRoute(meta.Host, "/"); rt != nil {
+			meta.Route = rt.name // the site's challenge page shows its display_name
+		}
+		ingress.ServeSelfTest(w, r, meta, h.eng, h.chal, h.rec, h.bus, h.metrics)
+		return true
+	}
+	return false
+}
+
+// clientKey carries the client identity resolved through trusted proxies into the Rewrite hook.
+type clientKey struct{}
+
+type forwardedClient struct {
+	ip         netip.Addr
+	viaTrusted bool
+	tls        bool
+}
+
+// forwardClient tells the origin which client Aegis evaluated. X-Real-IP is always overwritten so a
+// client cannot supply its own. Behind a trusted proxy (such as a platform's edge), X-Forwarded-For
+// is replaced too: SetXForwarded wrote the proxy's address, not the visitor's.
+func forwardClient(pr *httputil.ProxyRequest) {
+	fc, ok := pr.In.Context().Value(clientKey{}).(forwardedClient)
+	if !ok {
+		pr.Out.Header.Del("X-Real-IP")
+		return
+	}
+	ip := fc.ip.Unmap().String()
+	pr.Out.Header.Set("X-Real-IP", ip)
+	if !fc.viaTrusted {
+		return
+	}
+	pr.Out.Header.Set("X-Forwarded-For", ip)
+	if fc.tls {
+		pr.Out.Header.Set("X-Forwarded-Proto", "https")
+	}
+}
+
+const maxLoggedUA = 256
+
+// logAccess writes one structured line per request. It logs the path without the query string,
+// which can carry tokens.
+func (h *Handler) logAccess(r *http.Request, status int, d time.Duration, e *accessEntry) {
+	attrs := make([]slog.Attr, 0, 16)
+	attrs = append(attrs, slog.String("method", r.Method), slog.Int("status", status), slog.Int64("duration_ms", d.Milliseconds()))
+	if !e.extracted {
+		attrs = append(attrs, slog.String("path", r.URL.Path), slog.String("remote_addr", r.RemoteAddr))
+		h.logger.LogAttrs(r.Context(), slog.LevelInfo, "request", attrs...)
+		return
+	}
+	m := e.meta
+	ua := m.UserAgent
+	if len(ua) > maxLoggedUA {
+		ua = ua[:maxLoggedUA]
+	}
+	attrs = append(attrs, slog.String("host", m.Host), slog.String("path", m.Path), slog.String("client_ip", m.ClientIP.String()), slog.String("ua", ua))
+	if m.Country != "" {
+		attrs = append(attrs, slog.String("country", m.Country))
+	}
+	if m.ASN != 0 {
+		attrs = append(attrs, slog.Uint64("asn", uint64(m.ASN)))
+	}
+	if m.Route != "" {
+		attrs = append(attrs, slog.String("route", m.Route))
+	}
+	if e.dec.Action != "" {
+		attrs = append(attrs, slog.String("action", string(e.dec.Action)), slog.String("mode", string(e.dec.Mode)), slog.Int("score", e.dec.Score), slog.String("reason", e.dec.Reason))
+	}
+	h.logger.LogAttrs(r.Context(), slog.LevelInfo, "request", attrs...)
+}
+
 func (h *Handler) observeUpstream(action engine.Action, meta engine.RequestMeta, rec *statusRecorder) {
-	h.metrics.ObserveRequest(string(action), rec.status)
+	h.metrics.ObserveRouteRequest(meta.Route, string(action), rec.status)
 	if h.onLatency != nil && rec.hasTTFB {
 		h.onLatency(rec.ttfb)
 	}
@@ -250,7 +418,7 @@ func (h *Handler) intercept(w http.ResponseWriter, r *http.Request, meta engine.
 		ingress.PublishEvent(h.bus, engine.EventRequestDenied, meta, dec, "")
 		w.Header().Set("Cache-Control", "no-store, private")
 		http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
-		h.metrics.ObserveRequest(string(dec.Action), http.StatusForbidden)
+		h.metrics.ObserveRouteRequest(meta.Route, string(dec.Action), http.StatusForbidden)
 		return true
 	case engine.ActionMetaRefresh, engine.ActionPoW:
 		if h.chal == nil {
@@ -262,7 +430,7 @@ func (h *Handler) intercept(w http.ResponseWriter, r *http.Request, meta engine.
 			return false
 		}
 		ingress.EmitChallenge(h.bus, h.rec, engine.EventChallengeIssued, meta, dec, "", issued)
-		h.metrics.ObserveRequest(string(dec.Action), status)
+		h.metrics.ObserveRouteRequest(meta.Route, string(dec.Action), status)
 		return true
 	case engine.ActionAllow:
 	}
@@ -392,3 +560,23 @@ func (r *statusRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 
 // Unwrap lets http.ResponseController access Flusher/deadlines on the underlying writer.
 func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
+
+// cloudflareClientHeaders are dropped on rewrite_host routes: a Cloudflare-fronted upstream
+// rejects requests that already carry them (Cloudflare error 1000).
+var cloudflareClientHeaders = []string{"CF-Connecting-IP", "CF-Connecting-IPv6", "True-Client-IP"}
+
+// stripHeaderSet returns the canonical, de-duplicated request headers to remove for a route.
+func stripHeaderSet(rt engine.Route) []string {
+	names := slices.Clone(rt.StripRequestHeaders)
+	if rt.RewriteHost {
+		names = append(names, cloudflareClientHeaders...)
+	}
+	out := make([]string, 0, len(names))
+	for _, n := range names {
+		c := http.CanonicalHeaderKey(n)
+		if !slices.Contains(out, c) {
+			out = append(out, c)
+		}
+	}
+	return out
+}

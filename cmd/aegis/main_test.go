@@ -331,6 +331,69 @@ func TestRunKeygenEdges(t *testing.T) {
 	}
 }
 
+func TestRunKeygenIfMissingRejectsFlagCombinations(t *testing.T) {
+	dir := t.TempDir()
+	keysPath := filepath.Join(dir, "keys.json")
+	for _, tc := range []struct {
+		name    string
+		args    []string
+		wantErr string
+	}{
+		{"without --out", []string{"--if-missing"}, "--if-missing requires --out"},
+		{"with --force", []string{"--if-missing", "--force", "--out", keysPath}, "cannot be combined with --force"},
+		{"with --mtls", []string{"--mtls", "--if-missing", "--out-dir", dir}, "cannot be combined"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := runKeygen(tc.args, io.Discard, io.Discard)
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("runKeygen(%v) = %v, want substring %q", tc.args, err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestRunKeygenIfMissing(t *testing.T) {
+	dir := t.TempDir()
+	keysPath := filepath.Join(dir, "keys.json")
+
+	// First run creates 0600 keyset.
+	if err := runKeygen([]string{"--if-missing", "--out", keysPath}, io.Discard, io.Discard); err != nil {
+		t.Fatalf("first keygen --if-missing: %v", err)
+	}
+	info, err := os.Stat(keysPath)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("keysPath stat = (%v, %v), want 0600", info, err)
+	}
+	firstBytes, err := os.ReadFile(keysPath) //nolint:gosec // test-controlled temp path
+	if err != nil {
+		t.Fatalf("read first keys: %v", err)
+	}
+
+	// Second run skips cleanly and preserves existing keys.
+	if err := runKeygen([]string{"--if-missing", "--out", keysPath}, io.Discard, io.Discard); err != nil {
+		t.Fatalf("second keygen --if-missing: %v", err)
+	}
+	secondBytes, err := os.ReadFile(keysPath) //nolint:gosec // test-controlled temp path
+	if err != nil {
+		t.Fatalf("read second keys: %v", err)
+	}
+	if !bytes.Equal(firstBytes, secondBytes) {
+		t.Fatal("second keygen --if-missing overwrote existing keys")
+	}
+
+	// Non-regular existing path (directory or symlink) must still fail closed.
+	if err := runKeygen([]string{"--if-missing", "--out", dir}, io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), "not a regular file") {
+		t.Fatalf("keygen --if-missing on dir = %v, want non-regular error", err)
+	}
+	linkPath := filepath.Join(dir, "keys.link")
+	if err := os.Symlink(keysPath, linkPath); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	if err := runKeygen([]string{"--if-missing", "--out", linkPath}, io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), "not a regular file") {
+		t.Fatalf("keygen --if-missing on symlink = %v, want non-regular error", err)
+	}
+}
+
 func TestRunReloadInCLIModeIsNoop(t *testing.T) {
 	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok") }))
 	defer origin.Close()

@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/assets/aegis-mark.svg" width="96" height="96" alt=""></p>
+
 # Aegis
 
 [![CI](https://github.com/doppelops/aegis/actions/workflows/ci.yml/badge.svg)](https://github.com/doppelops/aegis/actions/workflows/ci.yml)
@@ -25,7 +27,7 @@ Aegis is a pure-Go HTTP reverse proxy and forward-auth verifier that scores inco
 - **Single static binary (`CGO_ENABLED=0`):** Runs inline as an HTTP/TLS reverse proxy or as a `forward-auth` verifier for Traefik, Nginx, and Caddy. Supports direct TLS 1.3 with native JA4 fingerprinting from Go stdlib `crypto/tls`, PROXY protocol v2, and optional MaxMind GeoIP MMDB lookups.
 - **Stateful behavioral buckets:** Sharded, memory-capped leaky buckets track request bursts, 404/401 storms, challenge abandonment, invalid `/verify` submissions, and pass-cookie replay across distinct client bindings (`jti` tracking). Valid pass cookies still go through hard-ban checks and `bypass_pass` burst buckets.
 - **Verified crawlers and Web Bot Auth:** Includes built-in auto-synced crawler feeds (`googlebot`, `bingbot`, `applebot`, `openai-searchbot`), local and remote HTTP CIDR/JSON feeds, and Ed25519 Web Bot Auth (RFC 9421 HTTP Message Signatures against synced JWK directories).
-- **Storage and edge exporters:** Stores bans in memory, embedded `bbolt`, or a zero-dependency Redis/Valkey backend with a local hot-path mirror. Includes an optional Cloudflare exporter (Custom IP List, one managed ASN WAF rule, and hysteresis-gated Under Attack mode, defaulting to `dry_run: true`) plus external threat-feed and policy-import connectors ([docs/CONFIG.md](docs/CONFIG.md)).
+- **Storage and integrations:** Stores bans in memory, embedded `bbolt`, or a zero-dependency Redis/Valkey backend with a local hot-path mirror. Includes an optional read-only Cloudflare integration (Aegis never writes to your Cloudflare account) plus external threat-feed and policy-import connectors ([docs/CONFIG.md](docs/CONFIG.md)).
 - **Control plane, CLI, and Web Console:** Exposes an OpenAPI 3.1 `/api/v1/*` API over a Unix domain socket, loopback TCP, or TLS 1.3 mTLS. Ships with `aegisctl` (CLI and live `top` terminal view), a separate Mantine Web Console (`ui/`, `ghcr.io/doppelops/aegis-ui`), atomic live config reloads, and Prometheus metrics with a Grafana dashboard.
 
 ---
@@ -42,7 +44,8 @@ docker compose -f examples/docker-compose.yml up --build
 
 | Service | URL | Notes |
 | :--- | :--- | :--- |
-| Aegis Edge Proxy | `http://127.0.0.1:8080` | Proxies to bundled `traefik/whoami` origin |
+| Aegis Edge Proxy | `http://127.0.0.1:8080` | Proxies to bundled `traefik/whoami` origin with starter policy presets active |
+| Demo PoW Challenge | `http://127.0.0.1:8080/challenge-me` | Triggers the SHA-256 Proof-of-Work challenge out of the box (keys auto-generated on first start) |
 | Aegis Web Console | `http://127.0.0.1:9095` | Live events, bans, explain debugger, and settings |
 | Grafana Dashboard | `http://127.0.0.1:3000` | Pre-provisioned *Aegis Edge Overview* dashboard |
 | Prometheus | `http://127.0.0.1:9091` | Scrapes loopback `/metrics` |
@@ -53,15 +56,15 @@ docker compose -f examples/docker-compose.yml up --build
 # Proxy to a service on host port 3000
 docker run --rm --stop-timeout 20 -p 8080:8080 \
   --add-host=host.docker.internal:host-gateway \
-  ghcr.io/doppelops/aegis:0.3 --upstream http://host.docker.internal:3000
+  ghcr.io/doppelops/aegis:0.4 --upstream http://host.docker.internal:3000
 
 # Or mount a custom aegis.yaml
 docker run --rm --stop-timeout 20 -p 8080:8080 \
   -v "$PWD/aegis.yaml:/etc/aegis/aegis.yaml:ro" \
-  ghcr.io/doppelops/aegis:0.3 --config /etc/aegis/aegis.yaml
+  ghcr.io/doppelops/aegis:0.4 --config /etc/aegis/aegis.yaml
 ```
 
-The standalone Web Console container is published at `ghcr.io/doppelops/aegis-ui:0.3`.
+The standalone Web Console container is published at `ghcr.io/doppelops/aegis-ui:0.4`. By default `aegis-ui` accepts only loopback `Host` headers (`localhost`, `127.0.0.1`, `::1`) to prevent DNS rebinding; when serving the console on a LAN IP, VPN address, or domain, set `AEGIS_UI_ALLOWED_HOSTS=<host1,host2>` (or `--allowed-hosts`) together with `AEGIS_UI_LISTEN=0.0.0.0:9095` and `AEGIS_UI_PASSWORD` / `AEGIS_UI_PASSWORD_FILE` (or `AEGIS_UI_ALLOW_ANONYMOUS=true` behind an authenticating proxy). When running behind a reverse proxy or tunnel, also set `AEGIS_UI_TRUSTED_PROXIES=<cidr1,cidr2>` (or `--trusted-proxies`) so per-IP login and passkey rate limiting isolates visitors via `X-Forwarded-For` instead of sharing the proxy's IP.
 
 ### 3. Static binaries or build from source
 
@@ -85,7 +88,7 @@ CGO_ENABLED=0 go build -o bin/aegisctl ./cmd/aegisctl
 ### Example configurations
 
 - [examples/basic.yaml](examples/basic.yaml): minimal reverse proxy starter
-- [examples/production.yaml](examples/production.yaml): full production stack (verified crawlers, policy presets, behavioral buckets, backpressure, external threat-feed, and Cloudflare `dry_run: true`)
+- [examples/production.yaml](examples/production.yaml): full production stack (verified crawlers, policy presets, behavioral buckets, backpressure, external threat-feed, and read-only Cloudflare)
 - [examples/verified-crawlers.yaml](examples/verified-crawlers.yaml): verified crawler presets and RFC 9421 Web Bot Auth
 - [examples/presets.yaml](examples/presets.yaml): built-in AI-scraper, probe, and link-preview presets
 - [examples/forward-auth.yaml](examples/forward-auth.yaml): Traefik, Nginx, and Caddy `forward-auth` with redirect challenges
@@ -99,6 +102,8 @@ CGO_ENABLED=0 go build -o bin/aegisctl ./cmd/aegisctl
 ## Documentation
 
 ### Guides
+- [Behind a Cloudflare Tunnel](deploy/tunnel/README.md): public deployment fronting several sites, no inbound ports, with console and Grafana on your LAN
+- [Putting a site behind Aegis](docs/ADDING_A_SITE.md): route, tunnel hostname, detaching Pages or Workers, watch-only start, and `aegisctl check`
 - [Configuration and Policy Guide](docs/CONFIG.md): evaluation precedence, CEL variables, integrations, and live reload
 - [Architecture](docs/ARCHITECTURE.md): package layout, request lifecycle, and concurrency invariants
 - [Threat Model and Failure-Mode Matrix](docs/THREAT_MODEL.md): adversary mitigations and fail-open/fail-closed behavior

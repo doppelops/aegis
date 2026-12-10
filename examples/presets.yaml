@@ -22,7 +22,7 @@ policies:
     web:
       presets:
         - public-discovery # Skip challenges on /robots.txt, /sitemap*.xml, /llms.txt, /.well-known/mcp.json; allow ACME
-        - link-previews    # Let Discord/Slack/Twitter/WhatsApp link unfurlers skip PoW (UA-based; still honors deny/bans)
+        # - link-previews  # Off: lets Slack, Discord etc. fetch previews unchallenged, but anyone can claim to be them
         - common-probes    # Deny /.env, /.git/*, /wp-login.php, /xmlrpc.php, /phpmyadmin/*, /actuator/*, /cgi-bin/*
         - ai-scrapers      # Challenge AI crawlers, Scrapy & HeadlessChrome (PoW) and generic HTTP libs (metarefresh)
 

@@ -1,240 +1,781 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import {
+  ActionIcon,
+  Alert,
   Badge,
   Button,
   Card,
-  Divider,
+  Code,
   Group,
+  Modal,
+  MultiSelect,
   NumberInput,
-  Select,
+  Paper,
   SimpleGrid,
   Stack,
   Switch,
+  Table,
+  Tabs,
   Text,
   TextInput,
-  Title,
+  Tooltip,
 } from '@mantine/core';
-import { IconCheck, IconDeviceFloppy } from '@tabler/icons-react';
-import { AegisConfig } from '../api/configTypes';
+import { useDisclosure } from '@mantine/hooks';
+import { notifications } from '@mantine/notifications';
+import {
+  IconBell,
+  IconCheck,
+  IconCloud,
+  IconDatabase,
+  IconEdit,
+  IconInfoCircle,
+  IconLock,
+  IconPlugConnected,
+  IconPlus,
+  IconTrash,
+  IconX,
+} from '@tabler/icons-react';
+import {
+  IntegrationCheck,
+  NodeStatus,
+  api,
+} from '../api/client';
+import {
+  AegisConfig,
+  CloudflareZoneConfig,
+  WebhookAlertConfig,
+  historyBackendLabel,
+  isPersistentHistoryBackend,
+} from '../api/configTypes';
+import { CloudflareExportPanel } from '../components/CloudflareExportPanel';
+import { EventHistoryPanel } from '../components/EventHistoryPanel';
+import { FieldLabel } from '../components/FieldLabel';
+import {
+  AlertWebhookModal,
+  CloudflareConnectionCard,
+} from '../components/IntegrationConnectionForms';
+import { ConfigPageHeader } from '../components/PageHeader';
+
+export type IntegrationsTab = 'cloudflare' | 'alerts' | 'history';
+
+const ALERT_TRIGGER_OPTIONS = [
+  { value: 'denial_spike', label: 'Denied & failed-challenge spikes' },
+  { value: 'replay_spike', label: 'Token replay & mismatch spikes' },
+  { value: 'firewall_spike', label: 'Router firewall drop spikes' },
+];
 
 interface Props {
-  cfg: AegisConfig | null;
+  draft: AegisConfig | null;
+  live?: AegisConfig | null;
+  status: NodeStatus | null;
+  dirty: boolean;
   canApply: boolean;
+  canManageSecrets?: boolean;
+  isAdmin?: boolean;
   saving: boolean;
-  onSave: (next: AegisConfig) => Promise<void>;
-  onValidate: (next: AegisConfig) => Promise<void>;
+  activeTab: IntegrationsTab;
+  onTabChange: (tab: IntegrationsTab) => void;
+  onChange: (updater: (c: AegisConfig) => void) => void;
+  onSave: () => void;
+  onValidate: () => void;
+  onDiscard: () => void;
+  onReloadConfig?: () => Promise<void>;
+  onEventsPruned?: () => void;
 }
 
-export function IntegrationsPage({ cfg, canApply, saving, onSave, onValidate }: Props) {
-  const [draft, setDraft] = useState<AegisConfig | null>(cfg);
+function splitHosts(raw: string): string[] {
+  return raw
+    .split(/[\r\n,]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
 
-  useEffect(() => {
-    if (cfg) setDraft(structuredClone(cfg));
-  }, [cfg]);
+function CheckResultBox({
+  result,
+  error,
+  onClose,
+}: {
+  result: IntegrationCheck | null;
+  error: string | null;
+  onClose: () => void;
+}) {
+  if (error) {
+    return (
+      <Alert color="red" variant="light" withCloseButton onClose={onClose} title="Connection test failed">
+        <Text size="xs">{error}</Text>
+      </Alert>
+    );
+  }
+  if (!result) return null;
+  return (
+    <Alert
+      color={result.ok ? 'teal' : 'red'}
+      variant="light"
+      withCloseButton
+      onClose={onClose}
+      title={result.ok ? 'Connection test passed' : 'Connection test found issues'}
+    >
+      <Stack gap={6}>
+        {result.steps.map((step, idx) => (
+          <Group key={`${step.name}-${idx}`} gap="xs" wrap="nowrap" align="flex-start">
+            {step.ok ? (
+              <IconCheck size={14} color="var(--mantine-color-teal-5)" style={{ marginTop: 2, flexShrink: 0 }} />
+            ) : (
+              <IconX size={14} color="var(--mantine-color-red-5)" style={{ marginTop: 2, flexShrink: 0 }} />
+            )}
+            <Text size="xs">
+              <Text span fw={600}>
+                {step.name}
+              </Text>
+              {step.detail ? `: ${step.detail}` : ''}
+            </Text>
+          </Group>
+        ))}
+      </Stack>
+    </Alert>
+  );
+}
+
+export function IntegrationsPage({
+  draft,
+  live,
+  status,
+  dirty,
+  canApply,
+  canManageSecrets = false,
+  isAdmin = true,
+  saving,
+  activeTab,
+  onTabChange,
+  onChange,
+  onSave,
+  onValidate,
+  onDiscard,
+  onReloadConfig,
+  onEventsPruned,
+}: Props) {
+  const [testing, setTesting] = useState<'cloudflare' | null>(null);
+  const [cfCheck, setCfCheck] = useState<IntegrationCheck | null>(null);
+  const [cfCheckErr, setCfCheckErr] = useState<string | null>(null);
+
+  // Alert webhook modal
+  const [webhookModalOpen, { open: openWebhookModal, close: closeWebhookModal }] = useDisclosure(false);
+  const [editingWebhook, setEditingWebhook] = useState<WebhookAlertConfig | null>(null);
+  const [confirmDeleteWebhook, setConfirmDeleteWebhook] = useState<string | null>(null);
+  const [deletingWebhook, setDeletingWebhook] = useState<string | null>(null);
+
+  // Cloudflare zone editor modal
+  const [zoneModalOpen, { open: openZoneModal, close: closeZoneModal }] = useDisclosure(false);
+  const [editZoneIdx, setEditZoneIdx] = useState<number | null>(null);
+  const [zName, setZName] = useState('');
+  const [zID, setZID] = useState('');
+  const [zHosts, setZHosts] = useState('');
+  const [zoneErr, setZoneErr] = useState<string | null>(null);
 
   if (!draft) return <Text c="dimmed">Loading integrations...</Text>;
 
-  const cs = draft.crowdsec;
-  const cf = draft.cloudflare;
+  const canManage = Boolean(canManageSecrets && isAdmin);
+  const liveOrDraft = live ?? draft;
 
-  const update = (fn: (c: AegisConfig) => void) => {
-    const next = structuredClone(draft);
-    fn(next);
-    setDraft(next);
+  const reloadLive = async () => {
+    if (onReloadConfig) await onReloadConfig();
+  };
+
+  const handleDeleteWebhook = async (name: string) => {
+    setDeletingWebhook(name);
+    try {
+      await api.deleteAlertWebhook(name);
+      await reloadLive();
+      notifications.show({ color: 'teal', title: 'Webhook removed', message: `Deleted webhook "${name}" and its stored secret.` });
+    } catch (err) {
+      notifications.show({ color: 'red', title: 'Delete failed', message: err instanceof Error ? err.message : 'Could not delete webhook.' });
+    } finally {
+      setDeletingWebhook(null);
+    }
+  };
+
+  const cf = draft.cloudflare ?? { enabled: false };
+  const cfZones = cf.zones ?? [];
+  const alertsCfg = draft.alerts ?? { enabled: false, webhooks: [] };
+  const webhooks = alertsCfg.webhooks ?? [];
+  const cfLive = status?.integrations?.cloudflare;
+
+  const cfMissingToken = Boolean(cfLive?.enabled && !cfLive.token_set);
+
+  const runTest = async (name: 'cloudflare') => {
+    setTesting(name);
+    setCfCheck(null);
+    setCfCheckErr(null);
+    try {
+      const res = await api.testIntegration(name);
+      setCfCheck(res);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setCfCheckErr(msg);
+    } finally {
+      setTesting(null);
+    }
+  };
+
+  const openAddZone = () => {
+    setEditZoneIdx(null);
+    setZName('');
+    setZID('');
+    setZHosts('');
+    setZoneErr(null);
+    openZoneModal();
+  };
+
+  const openEditZone = (idx: number) => {
+    const z = cfZones[idx];
+    setEditZoneIdx(idx);
+    setZName(z.name ?? '');
+    setZID(z.zone_id ?? '');
+    setZHosts((z.hosts ?? []).join(', '));
+    setZoneErr(null);
+    openZoneModal();
+  };
+
+  const saveZone = (e: React.FormEvent) => {
+    e.preventDefault();
+    const name = zName.trim();
+    const zoneId = zID.trim();
+    if (!name || !zoneId) {
+      setZoneErr('Zone domain name and Zone ID are required.');
+      return;
+    }
+    const hosts = splitHosts(zHosts);
+    const entry: CloudflareZoneConfig = { name, zone_id: zoneId };
+    if (hosts.length > 0) entry.hosts = hosts;
+    onChange((c) => {
+      if (!c.cloudflare) c.cloudflare = { enabled: false };
+      const list = [...(c.cloudflare.zones ?? [])];
+      if (editZoneIdx === null) list.push(entry);
+      else list[editZoneIdx] = entry;
+      c.cloudflare.zones = list;
+    });
+    closeZoneModal();
   };
 
   return (
     <Stack gap="md">
-      <Group justify="space-between" align="center" wrap="wrap">
-        <div>
-          <Title order={2}>Edge Integrations</Title>
-          <Text size="sm" c="dimmed">
-            Configure bidirectional CrowdSec LAPI sync and Cloudflare Edge Exporter (Custom IP List, ASN WAF Rule, Under Attack)
+      <ConfigPageHeader
+        title="Integrations"
+        description="Check live connection health, configure read-only Cloudflare settings and alert webhooks, and manage event history storage."
+        dirty={dirty}
+        canApply={canApply}
+        canValidate={isAdmin}
+        saving={saving}
+        onValidate={onValidate}
+        onSave={onSave}
+        onDiscard={onDiscard}
+      />
+
+      <Tabs value={activeTab} onChange={(v) => v && onTabChange(v as IntegrationsTab)}>
+        <Tabs.List mb="md">
+          <Tabs.Tab value="cloudflare" leftSection={<IconCloud size={15} />}>
+            <Group gap={6} wrap="nowrap">
+              <span>Cloudflare</span>
+              <Badge
+                size="xs"
+                variant="light"
+                color={!cf.enabled ? 'gray' : cfMissingToken ? 'yellow' : 'teal'}
+              >
+                {!cf.enabled ? 'Off' : cfMissingToken ? 'No token' : 'Read-only'}
+              </Badge>
+            </Group>
+          </Tabs.Tab>
+          <Tabs.Tab value="alerts" leftSection={<IconBell size={15} />}>
+            <Group gap={6} wrap="nowrap">
+              <span>Alerts</span>
+              <Badge
+                size="xs"
+                variant="light"
+                color={!alertsCfg.enabled ? 'gray' : webhooks.length === 0 ? 'yellow' : 'teal'}
+              >
+                {!alertsCfg.enabled ? 'Off' : webhooks.length === 0 ? 'No hooks' : `${webhooks.length} hook${webhooks.length === 1 ? '' : 's'}`}
+              </Badge>
+            </Group>
+          </Tabs.Tab>
+          <Tabs.Tab value="history" leftSection={<IconDatabase size={15} />}>
+            <Group gap={6} wrap="nowrap">
+              <span>Event history</span>
+              <Badge
+                size="xs"
+                variant="light"
+                color={isPersistentHistoryBackend(draft.events?.history?.backend) ? 'teal' : 'gray'}
+              >
+                {historyBackendLabel(draft.events?.history?.backend)}
+              </Badge>
+            </Group>
+          </Tabs.Tab>
+        </Tabs.List>
+
+        <Tabs.Panel value="cloudflare">
+          <Stack gap="md">
+            <Card withBorder padding="md">
+              <Stack gap="md">
+                <Group justify="space-between" align="center" wrap="wrap" gap="sm">
+                  <div>
+                    <Group gap="xs">
+                      <Text fw={600}>Read-only status</Text>
+                      <Badge size="xs" variant="light" color="indigo">
+                        Read-only
+                      </Badge>
+                      {cfLive && (
+                        <Badge
+                          size="xs"
+                          variant="light"
+                          color={!cfLive.enabled ? 'gray' : cfLive.token_set ? 'teal' : 'yellow'}
+                        >
+                          {!cfLive.enabled ? 'Off' : cfLive.token_set ? 'Token loaded' : 'No token'}
+                        </Badge>
+                      )}
+                    </Group>
+                    <Text size="xs" c="dimmed">
+                      Aegis only reads from Cloudflare (GET requests). It never edits DNS, tunnels, WAF rules, or IP lists.
+                    </Text>
+                  </div>
+                  <Button
+                    size="xs"
+                    variant="light"
+                    loading={testing === 'cloudflare'}
+                    disabled={!isAdmin || testing !== null}
+                    leftSection={<IconPlugConnected size={14} />}
+                    onClick={() => void runTest('cloudflare')}
+                  >
+                    Test connection
+                  </Button>
+                </Group>
+
+                {cfLive ? (
+                  cfLive.enabled ? (
+                    <Stack gap="sm">
+                      {!cfLive.token_set && (
+                        <Alert color="yellow" variant="light" py="xs">
+                          <Text size="xs">
+                            No Cloudflare API token is loaded. Set <Code>cloudflare.api_token_env</Code> or{' '}
+                            <Code>cloudflare.api_token_file</Code> in <Code>aegis.yaml</Code> on the server with a read-only token (Zone Read).
+                          </Text>
+                        </Alert>
+                      )}
+                      {cfLive.zones && cfLive.zones.length > 0 ? (
+                        <SimpleGrid cols={{ base: 1, md: 2 }} spacing="sm">
+                          {cfLive.zones.map((z) => (
+                            <Paper key={z.zone_id} withBorder p="sm" radius="md">
+                              <Stack gap={4}>
+                                <Group justify="space-between" align="center" wrap="nowrap">
+                                  <Text size="sm" fw={600} truncate="end">
+                                    {z.name || z.zone_id}
+                                  </Text>
+                                  <Code>{z.zone_id}</Code>
+                                </Group>
+                                <Text size="xs" c="dimmed" truncate="end">
+                                  Hosts: {z.hosts && z.hosts.length > 0 ? z.hosts.join(', ') : '*'}
+                                </Text>
+                              </Stack>
+                            </Paper>
+                          ))}
+                        </SimpleGrid>
+                      ) : (
+                        <Text size="xs" c="dimmed">
+                          No zones listed in the running config. Add zones below to check them with Test connection.
+                        </Text>
+                      )}
+                    </Stack>
+                  ) : (
+                    <Text size="xs" c="dimmed">
+                      Read-only Cloudflare integration is off in the running config.
+                    </Text>
+                  )
+                ) : (
+                  <Text size="xs" c="dimmed">
+                    Live integration status is not reported by this node yet.
+                  </Text>
+                )}
+
+                <CheckResultBox
+                  result={cfCheck}
+                  error={cfCheckErr}
+                  onClose={() => {
+                    setCfCheck(null);
+                    setCfCheckErr(null);
+                  }}
+                />
+              </Stack>
+            </Card>
+
+            <CloudflareExportPanel />
+
+            <Alert color="blue" variant="light" icon={<IconInfoCircle size={16} />} title="How edge blocking and visitor ASN work with Cloudflare">
+              <Text size="xs">
+                Aegis stays read-only with provider accounts. Use the export panel above to download active bans and upload them to your
+                Cloudflare IP list yourself. To pass visitor ASNs, add a Cloudflare Request Header Transform Rule setting{' '}
+                <Code>X-Aegis-ASN</Code> to <Code>to_string(ip.src.asnum)</Code> and configure <Code>identity.asn_header</Code>.
+              </Text>
+            </Alert>
+
+            <CloudflareConnectionCard
+              live={liveOrDraft.cloudflare}
+              canManage={canManage}
+              dirty={dirty}
+              onSaved={reloadLive}
+              onTest={() => runTest('cloudflare')}
+            />
+
+            <Card withBorder padding="md">
+              <Stack gap="md">
+                <Group justify="space-between" align="center">
+                  <div>
+                    <Text fw={600}>Zones</Text>
+                    <Text size="xs" c="dimmed">
+                      Cloudflare zones Aegis can read and verify. Leave Hosts empty to cover all hostnames in the zone.
+                    </Text>
+                  </div>
+                  <Button size="xs" variant="light" leftSection={<IconPlus size={14} />} onClick={openAddZone}>
+                    Add zone
+                  </Button>
+                </Group>
+
+                {cfZones.length === 0 ? (
+                  <Text size="sm" c="dimmed">
+                    No zones configured.
+                  </Text>
+                ) : (
+                  <Table.ScrollContainer minWidth={560}>
+                    <Table striped highlightOnHover verticalSpacing="xs">
+                      <Table.Thead>
+                        <Table.Tr>
+                          <Table.Th>Zone domain</Table.Th>
+                          <Table.Th>Zone ID</Table.Th>
+                          <Table.Th>Hosts</Table.Th>
+                          <Table.Th w={80}>Actions</Table.Th>
+                        </Table.Tr>
+                      </Table.Thead>
+                      <Table.Tbody>
+                        {cfZones.map((z, idx) => (
+                          <Table.Tr key={`${z.zone_id}-${idx}`}>
+                            <Table.Td>
+                              <Text size="sm" fw={500}>
+                                {z.name || '-'}
+                              </Text>
+                            </Table.Td>
+                            <Table.Td>
+                              <Code>{z.zone_id}</Code>
+                            </Table.Td>
+                            <Table.Td>
+                              <Text size="xs" c="dimmed">
+                                {z.hosts && z.hosts.length > 0 ? z.hosts.join(', ') : 'All (*)'}
+                              </Text>
+                            </Table.Td>
+                            <Table.Td>
+                              <Group gap={2} wrap="nowrap">
+                                <Tooltip label="Edit zone" withArrow>
+                                  <ActionIcon size="sm" variant="subtle" aria-label="Edit zone" onClick={() => openEditZone(idx)}>
+                                    <IconEdit size={14} />
+                                  </ActionIcon>
+                                </Tooltip>
+                                <Tooltip label="Remove zone" withArrow>
+                                  <ActionIcon
+                                    size="sm"
+                                    variant="subtle"
+                                    color="red"
+                                    aria-label="Remove zone"
+                                    onClick={() =>
+                                      onChange((c) => {
+                                        if (!c.cloudflare?.zones) return;
+                                        c.cloudflare.zones = c.cloudflare.zones.filter((_, i) => i !== idx);
+                                      })
+                                    }
+                                  >
+                                    <IconTrash size={14} />
+                                  </ActionIcon>
+                                </Tooltip>
+                              </Group>
+                            </Table.Td>
+                          </Table.Tr>
+                        ))}
+                      </Table.Tbody>
+                    </Table>
+                  </Table.ScrollContainer>
+                )}
+              </Stack>
+            </Card>
+          </Stack>
+        </Tabs.Panel>
+
+        <Tabs.Panel value="alerts">
+          <Stack gap="md">
+            {!canManage && (
+              <Alert color="blue" variant="light" icon={<IconInfoCircle size={16} />} title="Server-locked webhook destinations">
+                <Text size="xs">
+                  This console is read-only. Webhook URLs can only be added or changed by an admin when writable mode is enabled, or in{' '}
+                  <Code>aegis.yaml</Code> on the server.
+                </Text>
+              </Alert>
+            )}
+
+            <Card withBorder padding="md">
+              <Stack gap="md">
+                <Group justify="space-between" align="center" wrap="wrap" gap="sm">
+                  <div>
+                    <Text fw={600}>Webhook alerts</Text>
+                    <Text size="xs" c="dimmed">
+                      Send JSON, Slack, or Discord webhook alerts when denied traffic, token replays, or router drops spike. URLs are stored write-only (0600).
+                    </Text>
+                  </div>
+                  <Group gap="sm">
+                    {canManage && (
+                      <Tooltip
+                        label={dirty ? 'Apply or discard your other unsaved changes first' : 'Add an alert webhook'}
+                        withArrow
+                        disabled={!dirty}
+                      >
+                        <span>
+                          <Button
+                            size="xs"
+                            variant="light"
+                            disabled={dirty}
+                            leftSection={<IconPlus size={14} />}
+                            onClick={() => {
+                              setEditingWebhook(null);
+                              openWebhookModal();
+                            }}
+                          >
+                            Add webhook
+                          </Button>
+                        </span>
+                      </Tooltip>
+                    )}
+                    <Switch
+                      label={<FieldLabel label="Enabled" tip="Enable outbound webhook delivery for configured hooks below." />}
+                      checked={alertsCfg.enabled}
+                      onChange={(e) => {
+                        const v = e.currentTarget.checked;
+                        onChange((c) => {
+                          if (!c.alerts) c.alerts = { enabled: v };
+                          else c.alerts.enabled = v;
+                        });
+                      }}
+                    />
+                  </Group>
+                </Group>
+
+                {webhooks.length === 0 ? (
+                  <Alert color="gray" variant="light" title="No alert webhooks configured">
+                    <Text size="xs">
+                      {canManage
+                        ? 'Click "Add webhook" above to paste a Slack, Discord, or JSON webhook URL. URLs are stored write-only in Aegis\'s secrets folder.'
+                        : 'Add one or more destinations under alerts.webhooks in aegis.yaml on the server.'}
+                    </Text>
+                  </Alert>
+                ) : (
+                  <Stack gap="sm">
+                    {webhooks.map((wh, idx) => {
+                      const targetSource = wh.url_env
+                        ? 'url_env'
+                        : wh.url_file
+                          ? 'Managed secret (0600)'
+                          : 'url';
+                      const effectiveTriggers = wh.triggers?.length ? wh.triggers : ['denial_spike', 'replay_spike'];
+                      return (
+                        <Paper key={wh.name || idx} withBorder p="sm" radius="md">
+                          <Stack gap="sm">
+                            <Group justify="space-between" align="center" wrap="wrap" gap="xs">
+                              <Group gap="xs">
+                                <Text size="sm" fw={600}>
+                                  {wh.name}
+                                </Text>
+                                <Badge size="xs" variant="light">
+                                  {wh.format || 'json'}
+                                </Badge>
+                                <Badge size="xs" variant="outline" color="gray" leftSection={<IconLock size={11} />}>
+                                  {targetSource}
+                                </Badge>
+                              </Group>
+                              {canManage && (
+                                <Group gap={4}>
+                                  <Tooltip label={dirty ? 'Apply or discard unsaved changes first' : 'Edit webhook & URL'} withArrow>
+                                    <span>
+                                      <ActionIcon
+                                        size="sm"
+                                        variant="subtle"
+                                        disabled={dirty}
+                                        aria-label={`Edit ${wh.name}`}
+                                        onClick={() => {
+                                          setEditingWebhook(wh);
+                                          openWebhookModal();
+                                        }}
+                                      >
+                                        <IconEdit size={14} />
+                                      </ActionIcon>
+                                    </span>
+                                  </Tooltip>
+                                  <Tooltip label={dirty ? 'Apply or discard unsaved changes first' : 'Delete webhook'} withArrow>
+                                    <span>
+                                      <ActionIcon
+                                        size="sm"
+                                        variant="subtle"
+                                        color="red"
+                                        disabled={dirty}
+                                        loading={deletingWebhook === wh.name}
+                                        aria-label={`Delete ${wh.name}`}
+                                        onClick={() => setConfirmDeleteWebhook(wh.name)}
+                                      >
+                                        <IconTrash size={14} />
+                                      </ActionIcon>
+                                    </span>
+                                  </Tooltip>
+                                </Group>
+                              )}
+                            </Group>
+
+                            <MultiSelect
+                              label={<FieldLabel label="Triggers" tip="Event spikes that trigger this webhook." />}
+                              data={ALERT_TRIGGER_OPTIONS}
+                              value={effectiveTriggers}
+                              onChange={(vals) => {
+                                onChange((c) => {
+                                  if (!c.alerts?.webhooks?.[idx]) return;
+                                  c.alerts.webhooks[idx].triggers = vals;
+                                });
+                              }}
+                            />
+
+                            <SimpleGrid cols={{ base: 1, sm: 3 }} spacing="sm">
+                              <NumberInput
+                                label={<FieldLabel label="Threshold" tip="Matching events inside the window required to fire (1 to 100,000; default 20)." />}
+                                min={1}
+                                max={100000}
+                                value={wh.threshold || 20}
+                                onChange={(val) => {
+                                  const n = typeof val === 'number' ? val : Number(val) || 20;
+                                  onChange((c) => {
+                                    if (!c.alerts?.webhooks?.[idx]) return;
+                                    c.alerts.webhooks[idx].threshold = n;
+                                  });
+                                }}
+                              />
+                              <TextInput
+                                label={<FieldLabel label="Window" tip="Sliding time window for counting events (10s to 24h; default 5m)." />}
+                                placeholder="5m"
+                                value={wh.window ?? ''}
+                                onChange={(e) => {
+                                  const v = e.currentTarget.value;
+                                  onChange((c) => {
+                                    if (!c.alerts?.webhooks?.[idx]) return;
+                                    c.alerts.webhooks[idx].window = v;
+                                  });
+                                }}
+                              />
+                              <TextInput
+                                label={<FieldLabel label="Cooldown" tip="Minimum time between repeated alerts per trigger (10s to 24h; default 15m)." />}
+                                placeholder="15m"
+                                value={wh.cooldown ?? ''}
+                                onChange={(e) => {
+                                  const v = e.currentTarget.value;
+                                  onChange((c) => {
+                                    if (!c.alerts?.webhooks?.[idx]) return;
+                                    c.alerts.webhooks[idx].cooldown = v;
+                                  });
+                                }}
+                              />
+                            </SimpleGrid>
+                          </Stack>
+                        </Paper>
+                      );
+                    })}
+                  </Stack>
+                )}
+              </Stack>
+            </Card>
+          </Stack>
+        </Tabs.Panel>
+
+        <Tabs.Panel value="history">
+          <EventHistoryPanel
+            draft={draft}
+            canPrune={canApply && isAdmin}
+            onChange={onChange}
+            onEventsPruned={onEventsPruned}
+          />
+        </Tabs.Panel>
+      </Tabs>
+
+      <AlertWebhookModal
+        opened={webhookModalOpen}
+        editing={editingWebhook}
+        onClose={closeWebhookModal}
+        onSaved={reloadLive}
+      />
+
+      <Modal
+        opened={Boolean(confirmDeleteWebhook)}
+        onClose={() => setConfirmDeleteWebhook(null)}
+        title="Delete alert webhook?"
+        size="sm"
+      >
+        <Stack gap="md">
+          <Text size="sm">
+            Delete <Code>{confirmDeleteWebhook}</Code> and its stored webhook URL? The URL cannot be recovered after deletion.
           </Text>
-        </div>
-        <Group gap="xs">
-          <Button variant="light" size="sm" loading={saving} leftSection={<IconCheck size={16} />} onClick={() => onValidate(draft)}>
-            Validate
-          </Button>
-          <Button size="sm" color="teal" loading={saving} disabled={!canApply} leftSection={<IconDeviceFloppy size={16} />} onClick={() => onSave(draft)}>
-            Save &amp; Apply
-          </Button>
-        </Group>
-      </Group>
-
-      <Card withBorder padding="md">
-        <Stack gap="md">
-          <Group justify="space-between">
-            <div>
-              <Group gap="xs">
-                <Text fw={600}>CrowdSec LAPI</Text>
-                <Badge color={cs.enabled || cs.push_alerts ? 'teal' : 'gray'} variant="light" size="xs">
-                  {cs.enabled || cs.push_alerts ? 'Active' : 'Off'}
-                </Badge>
-              </Group>
-              <Text size="xs" c="dimmed">
-                Pull active bans/captchas from CrowdSec LAPI and push high-confidence challenge-abuse alerts back.
-              </Text>
-            </div>
-            <Group gap="md">
-              <Switch
-                label="Pull Decisions"
-                checked={cs.enabled}
-                onChange={(e) => {
-                  const v = e.currentTarget.checked;
-                  update((c) => { c.crowdsec.enabled = v; });
-                }}
-              />
-              <Switch
-                label="Push Alerts"
-                checked={cs.push_alerts}
-                onChange={(e) => {
-                  const v = e.currentTarget.checked;
-                  update((c) => { c.crowdsec.push_alerts = v; });
-                }}
-              />
-            </Group>
+          <Group justify="flex-end" gap="xs">
+            <Button variant="default" size="xs" onClick={() => setConfirmDeleteWebhook(null)}>
+              Cancel
+            </Button>
+            <Button
+              color="red"
+              size="xs"
+              loading={Boolean(deletingWebhook)}
+              onClick={() => {
+                const target = confirmDeleteWebhook;
+                setConfirmDeleteWebhook(null);
+                if (target) void handleDeleteWebhook(target);
+              }}
+            >
+              Delete webhook
+            </Button>
           </Group>
-
-          <SimpleGrid cols={{ base: 1, sm: 3 }} spacing="md">
-            <TextInput
-              label="LAPI URL"
-              placeholder="http://127.0.0.1:8080"
-              value={cs.lapi_url}
-              onChange={(e) => { const v = e.currentTarget.value; update((c) => { c.crowdsec.lapi_url = v; }); }}
-            />
-            <TextInput
-              label="Poll Interval"
-              value={cs.poll_interval}
-              onChange={(e) => { const v = e.currentTarget.value; update((c) => { c.crowdsec.poll_interval = v; }); }}
-            />
-            <TextInput
-              label="Watcher Machine ID"
-              placeholder="aegis-edge-1"
-              value={cs.machine_id}
-              onChange={(e) => { const v = e.currentTarget.value; update((c) => { c.crowdsec.machine_id = v; }); }}
-            />
-          </SimpleGrid>
-
-          <SimpleGrid cols={{ base: 1, sm: 4 }} spacing="md">
-            <NumberInput
-              label="Alert Threshold"
-              min={1}
-              max={1000}
-              value={cs.alert_threshold}
-              onChange={(v) => typeof v === 'number' && update((c) => { c.crowdsec.alert_threshold = v; })}
-            />
-            <TextInput
-              label="Alert Window"
-              value={cs.alert_window}
-              onChange={(e) => { const v = e.currentTarget.value; update((c) => { c.crowdsec.alert_window = v; }); }}
-            />
-            <TextInput
-              label="Ban Decision TTL"
-              value={cs.alert_decision_ttl}
-              onChange={(e) => { const v = e.currentTarget.value; update((c) => { c.crowdsec.alert_decision_ttl = v; }); }}
-            />
-            <Switch
-              mt="lg"
-              label="Allow HTTP (LAN)"
-              checked={cs.allow_insecure_http}
-              onChange={(e) => { const v = e.currentTarget.checked; update((c) => { c.crowdsec.allow_insecure_http = v; }); }}
-            />
-          </SimpleGrid>
         </Stack>
-      </Card>
+      </Modal>
 
-      <Card withBorder padding="md">
-        <Stack gap="md">
-          <Group justify="space-between" wrap="wrap">
-            <div>
-              <Group gap="xs">
-                <Text fw={600}>Cloudflare Edge Exporter</Text>
-                <Badge color={!cf.enabled ? 'gray' : cf.dry_run ? 'yellow' : 'teal'} variant="light" size="xs">
-                  {!cf.enabled ? 'Off' : cf.dry_run ? 'Dry-Run Mode' : 'Live Writes'}
-                </Badge>
-              </Group>
-              <Text size="xs" c="dimmed">
-                Push manual bans and confirmed cookie replays to a Cloudflare Custom IP List, managed ASN WAF rule, and hysteresis-gated Under Attack trigger.
-              </Text>
-            </div>
-            <Group gap="md">
-              <Switch
-                label="Enabled"
-                checked={cf.enabled}
-                onChange={(e) => { const v = e.currentTarget.checked; update((c) => { c.cloudflare.enabled = v; }); }}
-              />
-              <Switch
-                label="Dry-Run (Safe)"
-                color="yellow"
-                checked={cf.dry_run}
-                onChange={(e) => { const v = e.currentTarget.checked; update((c) => { c.cloudflare.dry_run = v; }); }}
-              />
-              <Switch
-                label="Writer Node"
-                checked={cf.writer_enabled}
-                onChange={(e) => { const v = e.currentTarget.checked; update((c) => { c.cloudflare.writer_enabled = v; }); }}
-              />
+      <Modal opened={zoneModalOpen} onClose={closeZoneModal} title={editZoneIdx === null ? 'Add Cloudflare zone' : 'Edit Cloudflare zone'} size="md">
+        <form onSubmit={saveZone}>
+          <Stack gap="sm">
+            {zoneErr && (
+              <Alert color="red" variant="light">
+                {zoneErr}
+              </Alert>
+            )}
+            <TextInput
+              label={<FieldLabel label="Zone domain" tip="Primary domain name in Cloudflare, such as example.com." />}
+              placeholder="example.com"
+              value={zName}
+              onChange={(e) => setZName(e.currentTarget.value)}
+              required
+            />
+            <TextInput
+              label={<FieldLabel label="Zone ID" tip="Found on the right sidebar of the domain's Overview page in the Cloudflare dashboard." />}
+              placeholder="32-character hex zone ID"
+              value={zID}
+              onChange={(e) => setZID(e.currentTarget.value)}
+              required
+            />
+            <TextInput
+              label={<FieldLabel label="Hosts (optional)" tip="Hostnames or *.suffix covered by this zone. Leave blank to match all hosts." />}
+              placeholder="example.com, *.example.com"
+              value={zHosts}
+              onChange={(e) => setZHosts(e.currentTarget.value)}
+            />
+            <Group justify="flex-end" mt="sm">
+              <Button variant="default" onClick={closeZoneModal}>
+                Cancel
+              </Button>
+              <Button type="submit">Save zone</Button>
             </Group>
-          </Group>
-
-          <SimpleGrid cols={{ base: 1, sm: 4 }} spacing="md">
-            <TextInput
-              label="Account ID"
-              value={cf.account_id}
-              onChange={(e) => { const v = e.currentTarget.value; update((c) => { c.cloudflare.account_id = v; }); }}
-            />
-            <TextInput
-              label="Custom IP List ID"
-              value={cf.list_id}
-              onChange={(e) => { const v = e.currentTarget.value; update((c) => { c.cloudflare.list_id = v; }); }}
-            />
-            <NumberInput
-              label="Max List Items"
-              min={1}
-              max={10000}
-              value={cf.max_items}
-              onChange={(v) => typeof v === 'number' && update((c) => { c.cloudflare.max_items = v; })}
-            />
-            <TextInput
-              label="Item TTL"
-              value={cf.item_ttl}
-              onChange={(e) => { const v = e.currentTarget.value; update((c) => { c.cloudflare.item_ttl = v; }); }}
-            />
-          </SimpleGrid>
-
-          <Divider label="Optional Single Aegis-Owned ASN WAF Custom Rule" labelPosition="left" />
-          <Switch
-            label="Sync manual ASN bans to Cloudflare Custom WAF rule"
-            checked={cf.asn_rule.enabled}
-            onChange={(e) => { const v = e.currentTarget.checked; update((c) => { c.cloudflare.asn_rule.enabled = v; }); }}
-          />
-          {cf.asn_rule.enabled && (
-            <SimpleGrid cols={{ base: 1, sm: 4 }} spacing="md">
-              <TextInput label="Zone ID" value={cf.asn_rule.zone_id} onChange={(e) => { const v = e.currentTarget.value; update((c) => { c.cloudflare.asn_rule.zone_id = v; }); }} />
-              <TextInput label="Ruleset ID" value={cf.asn_rule.ruleset_id} onChange={(e) => { const v = e.currentTarget.value; update((c) => { c.cloudflare.asn_rule.ruleset_id = v; }); }} />
-              <TextInput label="Rule ID" value={cf.asn_rule.rule_id} onChange={(e) => { const v = e.currentTarget.value; update((c) => { c.cloudflare.asn_rule.rule_id = v; }); }} />
-              <Select label="Action" data={['managed_challenge', 'js_challenge', 'block']} value={cf.asn_rule.action} onChange={(v) => v && update((c) => { c.cloudflare.asn_rule.action = v; })} />
-            </SimpleGrid>
-          )}
-
-          <Divider label="Optional Hysteresis-Gated Under Attack Mode" labelPosition="left" />
-          <Switch
-            label="Toggle Cloudflare Under Attack security level on abuse spikes"
-            checked={cf.under_attack.enabled}
-            onChange={(e) => { const v = e.currentTarget.checked; update((c) => { c.cloudflare.under_attack.enabled = v; }); }}
-          />
-          {cf.under_attack.enabled && (
-            <SimpleGrid cols={{ base: 1, sm: 5 }} spacing="md">
-              <TextInput label="Zone ID" value={cf.under_attack.zone_id} onChange={(e) => { const v = e.currentTarget.value; update((c) => { c.cloudflare.under_attack.zone_id = v; }); }} />
-              <NumberInput label="Enable At" min={1} max={100000} value={cf.under_attack.enable_threshold} onChange={(v) => typeof v === 'number' && update((c) => { c.cloudflare.under_attack.enable_threshold = v; })} />
-              <NumberInput label="Disable At" min={0} max={cf.under_attack.enable_threshold - 1} value={cf.under_attack.disable_threshold} onChange={(v) => typeof v === 'number' && update((c) => { c.cloudflare.under_attack.disable_threshold = v; })} />
-              <TextInput label="Min Hold" value={cf.under_attack.min_hold} onChange={(e) => { const v = e.currentTarget.value; update((c) => { c.cloudflare.under_attack.min_hold = v; }); }} />
-              <Select label="Baseline" data={['off', 'essentially_off', 'low', 'medium', 'high']} value={cf.under_attack.baseline_security_level} onChange={(v) => v && update((c) => { c.cloudflare.under_attack.baseline_security_level = v; })} />
-            </SimpleGrid>
-          )}
-        </Stack>
-      </Card>
+          </Stack>
+        </form>
+      </Modal>
     </Stack>
   );
 }

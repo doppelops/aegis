@@ -105,6 +105,7 @@ func watchedPaths(configPath string, cfg config.Config) []string {
 	raw := []string{
 		configPath,
 		cfg.Challenge.Token.SigningKeysFile,
+		cfg.Challenge.Branding.LogoFile,
 		cfg.Server.Admin.TokenFile,
 		cfg.Server.Admin.MTLSClientCAFile,
 		cfg.Server.Admin.TLSCertFile,
@@ -112,6 +113,7 @@ func watchedPaths(configPath string, cfg config.Config) []string {
 		cfg.Identity.TrustedSecretFile,
 		cfg.Identity.GeoIPASNMMDB,
 		cfg.Identity.GeoIPCountryMMDB,
+		cfg.WAF.RulesFile,
 	}
 	if cfg.Server.TLS.Enabled {
 		raw = append(raw, cfg.Server.TLS.CertFile, cfg.Server.TLS.KeyFile)
@@ -123,12 +125,6 @@ func watchedPaths(configPath string, cfg config.Config) []string {
 	}
 	for _, d := range cfg.WebBotAuth.Directories {
 		raw = append(raw, d.Path)
-	}
-	if cfg.CrowdSec.APIKeyFile != "" {
-		raw = append(raw, cfg.CrowdSec.APIKeyFile)
-	}
-	if cfg.CrowdSec.PasswordFile != "" {
-		raw = append(raw, cfg.CrowdSec.PasswordFile)
 	}
 	if cfg.Cloudflare.APITokenFile != "" {
 		raw = append(raw, cfg.Cloudflare.APITokenFile)

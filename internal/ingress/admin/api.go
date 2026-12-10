@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 
@@ -32,8 +33,21 @@ func (h *Handler) registerAPI() {
 	// Config validation is a read-only dry-run (no disk I/O or mutation), so it does not require writable: true.
 	h.mux.HandleFunc("POST /api/v1/config/validate", h.wrapAPI(false, h.handleValidateConfig))
 	h.mux.HandleFunc("GET /api/v1/events", h.wrapAPI(false, h.handleEvents))
+	h.mux.HandleFunc("POST /api/v1/events", h.wrapAPI(true, h.handleIngestEvent))
+	h.mux.HandleFunc("GET /api/v1/events/counts", h.wrapAPI(false, h.handleEventCounts))
+	h.mux.HandleFunc("GET /api/v1/events/summary", h.wrapAPI(false, h.handleEventSummary))
+	h.mux.HandleFunc("GET /api/v1/events/stats", h.wrapAPI(false, h.handleEventStats))
+	h.mux.HandleFunc("POST /api/v1/events/prune", h.wrapAPI(true, h.handlePruneEvents))
+	h.mux.HandleFunc("GET /api/v1/domains", h.wrapAPI(false, h.handleDomains))
 	// Explain is read-only (dry-run evaluation) so it does not require writable: true.
 	h.mux.HandleFunc("POST /api/v1/explain", h.wrapAPI(false, h.handleExplain))
+	// The site check only fetches the fixed check address of hostnames already listed in a route.
+	h.mux.HandleFunc("POST /api/v1/check", h.wrapAPI(false, h.handleSiteCheck))
+	h.mux.HandleFunc("POST /api/v1/integrations/test", h.wrapAPI(false, h.handleIntegrationTest))
+	h.mux.HandleFunc("PUT /api/v1/integrations/cloudflare/connection", h.wrapAPI(true, h.handleCloudflareConnection))
+	h.mux.HandleFunc("PUT /api/v1/integrations/alerts/webhook", h.wrapAPI(true, h.handlePutWebhook))
+	h.mux.HandleFunc("DELETE /api/v1/integrations/alerts/webhook/{name}", h.wrapAPI(true, h.handleDeleteWebhook))
+	h.mux.HandleFunc("GET /api/v1/export/cloudflare", h.wrapAPI(false, h.handleCloudflareExport))
 	h.mux.HandleFunc("OPTIONS /api/v1/", h.wrapAPI(false, func(w http.ResponseWriter, _ *http.Request, _ apiState) {
 		w.WriteHeader(http.StatusForbidden)
 	}))
@@ -42,6 +56,7 @@ func (h *Handler) registerAPI() {
 func (h *Handler) wrapAPI(writeOp bool, fn func(http.ResponseWriter, *http.Request, apiState)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store, private")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
 		unix := isUnixConn(r.Context())
 		verifiedMTLS := r.TLS != nil && len(r.TLS.VerifiedChains) > 0
 		if !verifiedMTLS && (!unix || r.Host != "") && !isAllowedAdminHost(r.Host) {
@@ -70,18 +85,23 @@ func (h *Handler) handleCapabilities(w http.ResponseWriter, _ *http.Request, st 
 		"api_version":     "v1",
 		"writable":        st.cfg.Server.Admin.Writable,
 		"config_writable": st.cfg.Server.Admin.Writable && h.applyConfig != nil,
+		"managed_secrets": st.cfg.Server.Admin.Writable && h.manageConfig != nil,
 		"scopes":          []engine.Scope{engine.ScopeIP, engine.ScopePrefix, engine.ScopeASN, engine.ScopeJA4},
-		"endpoints":       []string{"/api/v1/capabilities", "/api/v1/status", "/api/v1/decisions", "/api/v1/config", "/api/v1/config/validate", "/api/v1/events", "/api/v1/explain"},
+		"endpoints":       []string{"/api/v1/capabilities", "/api/v1/status", "/api/v1/decisions", "/api/v1/config", "/api/v1/config/validate", "/api/v1/events", "/api/v1/events/counts", "/api/v1/events/summary", "/api/v1/events/stats", "/api/v1/events/prune", "/api/v1/explain", "/api/v1/check", "/api/v1/integrations/test", "/api/v1/integrations/cloudflare/connection", "/api/v1/integrations/alerts/webhook", "/api/v1/export/cloudflare", "/api/v1/domains"},
 	})
 }
 
 func (h *Handler) handleStatus(w http.ResponseWriter, _ *http.Request, st apiState) {
+	unmatched, hosts := h.monitor.UnmatchedHosts()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ready":          h.ready.Load(),
 		"mode":           st.cfg.Server.Mode,
 		"enforcement":    st.cfg.Server.Enforcement,
 		"routes":         len(st.cfg.Server.Proxy.Routes),
 		"uptime_seconds": int64(h.clock.Now().Sub(h.startedAt).Seconds()),
+		"route_activity": h.routeStatuses(st.cfg),
+		"unmatched":      map[string]any{"requests": unmatched, "hosts": hosts},
+		"integrations":   h.integrationsStatus(),
 	})
 }
 
@@ -99,11 +119,12 @@ func (h *Handler) handleListDecisions(w http.ResponseWriter, r *http.Request, _ 
 }
 
 type putDecisionReq struct {
-	Scope  engine.Scope  `json:"scope"`
-	Key    string        `json:"key"`
-	Action engine.Action `json:"action"`
-	Reason string        `json:"reason"`
-	TTL    string        `json:"ttl"`
+	Scope     engine.Scope  `json:"scope"`
+	Key       string        `json:"key"`
+	Action    engine.Action `json:"action"`
+	Reason    string        `json:"reason"`
+	TTL       string        `json:"ttl"`
+	Automated bool          `json:"automated"`
 }
 
 func (h *Handler) handlePutDecision(w http.ResponseWriter, r *http.Request, st apiState) {
@@ -124,7 +145,7 @@ func (h *Handler) handlePutDecision(w http.ResponseWriter, r *http.Request, st a
 		req.Action = engine.ActionDeny
 	}
 	now := h.clock.Now()
-	d := engine.StoredDecision{Scope: req.Scope, Key: req.Key, Action: req.Action, Reason: req.Reason, CreatedAt: now}
+	d := engine.StoredDecision{Scope: req.Scope, Key: req.Key, Action: req.Action, Reason: req.Reason, Automated: req.Automated, CreatedAt: now}
 	if req.TTL != "" {
 		ttl, err := time.ParseDuration(req.TTL)
 		if err != nil || ttl <= 0 {
@@ -145,9 +166,6 @@ func (h *Handler) handlePutDecision(w http.ResponseWriter, r *http.Request, st a
 	}
 	if stored, ok, err := h.store.GetDecision(r.Context(), d.Scope, d.Key); err == nil && ok {
 		d = stored
-	}
-	if h.onDecisionChanged != nil {
-		h.onDecisionChanged()
 	}
 	writeJSON(w, http.StatusCreated, d)
 }
@@ -171,9 +189,6 @@ func (h *Handler) handleDeleteDecision(w http.ResponseWriter, r *http.Request, _
 		writeJSONError(w, code, err.Error())
 		return
 	}
-	if h.onDecisionChanged != nil {
-		h.onDecisionChanged()
-	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -183,10 +198,9 @@ func secretPointers(cfg *config.Config) []*string {
 	return []*string{
 		&cfg.Server.Admin.TokenEnv, &cfg.Server.Admin.TokenFile, &cfg.Server.Admin.TLSKeyFile, &cfg.Server.Admin.TLSKeyEnv, &cfg.Server.TLS.KeyFile,
 		&cfg.Identity.TrustedSecretEnv, &cfg.Identity.TrustedSecretFile, &cfg.Challenge.Token.SigningKeysFile,
-		&cfg.CrowdSec.APIKeyEnv, &cfg.CrowdSec.APIKeyFile,
-		&cfg.CrowdSec.PasswordEnv, &cfg.CrowdSec.PasswordFile,
 		&cfg.Cloudflare.APITokenEnv, &cfg.Cloudflare.APITokenFile,
 		&cfg.Store.Redis.PasswordEnv, &cfg.Store.Redis.PasswordFile, &cfg.Store.Redis.TLSKeyFile,
+		&cfg.Events.History.DSNEnv, &cfg.Events.History.DSNFile,
 	}
 }
 
@@ -203,6 +217,40 @@ func restoreRedactedSecrets(dst *config.Config, live config.Config) (bool, error
 		*dstPtrs[i] = *livePtrs[i]
 		replaced = true
 	}
+	okWebhooks, err := restoreRedactedWebhooks(dst.Alerts.Webhooks, live.Alerts.Webhooks)
+	if err != nil {
+		return false, err
+	}
+	return replaced || okWebhooks, nil
+}
+
+func restoreRedactedWebhooks(dst, live []config.WebhookAlertConfig) (bool, error) {
+	if len(dst) == 0 {
+		return false, nil
+	}
+	byName := make(map[string]config.WebhookAlertConfig, len(live))
+	for _, w := range live {
+		byName[w.Name] = w
+	}
+	replaced := false
+	for i := range dst {
+		src, found := byName[dst[i].Name]
+		pairs := [][2]*string{
+			{&dst[i].URL, &src.URL},
+			{&dst[i].URLEnv, &src.URLEnv},
+			{&dst[i].URLFile, &src.URLFile},
+		}
+		for _, p := range pairs {
+			if *p[0] != redactedSentinel {
+				continue
+			}
+			if !found || *p[1] == "" {
+				return false, errors.New("config: cannot apply [REDACTED] placeholder for an unset webhook destination")
+			}
+			*p[0] = *p[1]
+			replaced = true
+		}
+	}
 	return replaced, nil
 }
 
@@ -212,6 +260,21 @@ func (h *Handler) handleConfig(w http.ResponseWriter, _ *http.Request, st apiSta
 		if *ptr != "" {
 			*ptr = redactedSentinel
 		}
+	}
+	if len(redacted.Alerts.Webhooks) > 0 {
+		hooks := slices.Clone(redacted.Alerts.Webhooks)
+		for i := range hooks {
+			if hooks[i].URL != "" {
+				hooks[i].URL = redactedSentinel
+			}
+			if hooks[i].URLEnv != "" {
+				hooks[i].URLEnv = redactedSentinel
+			}
+			if hooks[i].URLFile != "" {
+				hooks[i].URLFile = redactedSentinel
+			}
+		}
+		redacted.Alerts.Webhooks = hooks
 	}
 	writeJSON(w, http.StatusOK, redacted)
 }

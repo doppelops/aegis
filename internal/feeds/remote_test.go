@@ -49,6 +49,8 @@ func newRemoteFeedTestServer(t *testing.T, mode, etagSeen, imsSeen *atomic.Int32
 		case 3:
 			w.Header().Set("ETag", `"poison"`)
 			_, _ = io.WriteString(w, "0.0.0.0/0\n")
+		case 5:
+			_, _ = io.WriteString(w, "# maintenance\n")
 		case 4:
 			if r.Header.Get("If-None-Match") == `"v1-refreshed"` {
 				etagSeen.Add(1)
@@ -59,6 +61,18 @@ func newRemoteFeedTestServer(t *testing.T, mode, etagSeen, imsSeen *atomic.Int32
 	}))
 	t.Cleanup(srv.Close)
 	return srv
+}
+
+// assertEmptyReplyKeepsList: an empty reply is a broken source, not an instruction to unblock everything.
+func assertEmptyReplyKeepsList(t *testing.T, st *feeds.Store, mode, refreshErrs *atomic.Int32) {
+	t.Helper()
+	before := refreshErrs.Load()
+	mode.Store(5)
+	st.SyncOnce(context.Background())
+	if refreshErrs.Load() != before+1 {
+		t.Fatalf("after an empty reply: errs=%d, want %d", refreshErrs.Load(), before+1)
+	}
+	assertFeedAction(t, st, "203.0.113.5", engine.ActionDeny, "v1 retained after empty reply")
 }
 
 func TestRemoteFeedETagFailOpenRetentionAndReloadMetrics(t *testing.T) {
@@ -104,6 +118,8 @@ func TestRemoteFeedETagFailOpenRetentionAndReloadMetrics(t *testing.T) {
 	}
 	assertFeedAction(t, st, "192.0.2.9", "", "broad prefix rejected")
 	assertFeedAction(t, st, "203.0.113.5", engine.ActionDeny, "v1 retained")
+
+	assertEmptyReplyKeepsList(t, st, &mode, &refreshErrs)
 
 	// 4. Reload keeping feed preserves cache; v2 swap sends updated ETag v1-refreshed.
 	commitKeep, err := st.PrepareReload(cfgs)

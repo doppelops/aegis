@@ -36,6 +36,7 @@ type FeedSource interface {
 
 type remoteFeed struct {
 	cfg      config.FeedConfig
+	preset   string
 	format   string
 	kind     KindMask
 	interval time.Duration
@@ -75,6 +76,13 @@ func NewHTTPSource(rawURL, format string, allowInsecureHTTP bool, base *http.Cli
 		if base.Timeout > 0 {
 			timeout = base.Timeout
 		}
+	}
+	if transport == nil {
+		policy := config.DialAllowPrivate
+		if allowInsecureHTTP {
+			policy = config.DialAllowLoopback
+		}
+		transport = config.SafeTransport(policy)
 	}
 	client := &http.Client{
 		Transport: transport,
@@ -253,6 +261,13 @@ func (s *Store) applyFetchResult(name string, target *remoteFeed, res FetchResul
 		s.mu.Unlock()
 		return
 	}
+	// An empty reply is far more often a broken source than a list that really became empty, and taking
+	// it would silently unblock everything on the list.
+	if len(normalized) == 0 && len(rf.prefixes) > 0 {
+		s.mu.Unlock()
+		s.onRefreshErr(name, ErrFeedEmpty)
+		return
+	}
 	if s.countEntriesLocked(name)+len(normalized) > defaultMaxEntries {
 		s.mu.Unlock()
 		s.onRefreshErr(name, ErrFeedLimit)
@@ -297,11 +312,12 @@ func (s *Store) nextPollWait() time.Duration {
 	return time.Millisecond
 }
 
-func (s *Store) reconcileRemotesLocked(cfgs []config.FeedConfig) ([]feedCount, bool) {
+func (s *Store) reconcileRemotesLocked(cfgs []remoteSpec) ([]feedCount, bool) {
 	next := make(map[string]*remoteFeed, len(cfgs))
 	var resetCounts []feedCount
 	total, needWake := s.staticCount, false
-	for _, f := range cfgs {
+	for _, spec := range cfgs {
+		f := spec.cfg
 		kind, _ := kindMaskFor(f.Kind)
 		format, _ := normalizeFeedFormat(f.Format)
 		interval := f.RefreshInterval.Duration()
@@ -309,7 +325,7 @@ func (s *Store) reconcileRemotesLocked(cfgs []config.FeedConfig) ([]feedCount, b
 			interval = defaultRefreshInterval
 		}
 		if cur, ok := s.remotes[f.Name]; ok && cur.cfg.URL == f.URL && cur.format == format && cur.cfg.Kind == f.Kind && cur.cfg.AllowInsecureHTTP == f.AllowInsecureHTTP {
-			cur.cfg, cur.interval = f, interval
+			cur.cfg, cur.preset, cur.interval = f, spec.preset, interval
 			if total+len(cur.prefixes) > defaultMaxEntries {
 				cur.prefixes, cur.etag, cur.lastMod, cur.nextPoll = nil, "", "", time.Time{}
 				resetCounts, needWake = append(resetCounts, feedCount{name: f.Name, kind: f.Kind}), true
@@ -322,7 +338,7 @@ func (s *Store) reconcileRemotesLocked(cfgs []config.FeedConfig) ([]feedCount, b
 			next[f.Name] = cur
 			continue
 		}
-		next[f.Name] = &remoteFeed{cfg: f, format: format, kind: kind, interval: interval, src: NewHTTPSource(f.URL, format, f.AllowInsecureHTTP, s.httpClient)}
+		next[f.Name] = &remoteFeed{cfg: f, preset: spec.preset, format: format, kind: kind, interval: interval, src: NewHTTPSource(f.URL, format, f.AllowInsecureHTTP, s.httpClient)}
 		resetCounts, needWake = append(resetCounts, feedCount{name: f.Name, kind: f.Kind}), true
 	}
 	s.remotes = next
@@ -334,19 +350,32 @@ func (s *Store) rebuildTableLocked() *Table {
 	for i := range 4 {
 		combined[i] = append(combined[i], s.staticRanges[i]...)
 	}
+	operatorSafelist := append([]ipRange(nil), s.staticRanges[0]...)
 	for _, rf := range s.remotes {
-		for _, p := range rf.prefixes {
-			r := prefixRange(p)
-			for i := range 4 {
-				if rf.kind&(1<<i) != 0 {
-					combined[i] = append(combined[i], r)
-				}
-			}
-		}
+		operatorSafelist = appendRemoteRanges(&combined, operatorSafelist, rf)
 	}
-	t := &Table{}
+	t := &Table{
+		operatorSafelist: mergeRanges(operatorSafelist),
+		crawlers:         buildCrawlerRules(s.remotes),
+	}
 	for i, rs := range combined {
 		t.ranges[i] = mergeRanges(rs)
 	}
 	return t
+}
+
+func appendRemoteRanges(combined *[4][]ipRange, operatorSafelist []ipRange, rf *remoteFeed) []ipRange {
+	isOperatorSafe := rf.preset == "" && rf.kind&KindSafelist != 0
+	for _, p := range rf.prefixes {
+		r := prefixRange(p)
+		for i := range 4 {
+			if rf.kind&(1<<i) != 0 {
+				combined[i] = append(combined[i], r)
+			}
+		}
+		if isOperatorSafe {
+			operatorSafelist = append(operatorSafelist, r)
+		}
+	}
+	return operatorSafelist
 }

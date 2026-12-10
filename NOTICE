@@ -2,3 +2,7 @@ Aegis
 Copyright 2026 DoppelOps
 
 This product includes software developed by DoppelOps (https://github.com/doppelops/aegis).
+
+Unless built with the aegis_no_waf tag, it includes OWASP Coraza (https://github.com/corazawaf/coraza)
+and the OWASP Core Rule Set (https://github.com/coreruleset/coreruleset), both under the Apache
+License 2.0.

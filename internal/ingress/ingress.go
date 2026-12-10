@@ -6,7 +6,9 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/doppelops/aegis/internal/telemetry"
 	"github.com/doppelops/aegis/pkg/engine"
@@ -25,7 +27,7 @@ func Evaluate(ctx context.Context, eng *engine.Engine, clock engine.Clock, metri
 
 // RecordDecision updates decision/error metrics and logs provider, policy, and shadow audit entries.
 func RecordDecision(metrics *telemetry.Metrics, logger *slog.Logger, route, profile string, dec engine.Decision) {
-	metrics.ObserveDecision(string(dec.Mode), string(dec.Action))
+	metrics.ObserveDecision(route, string(dec.Mode), string(dec.Action))
 	for _, entry := range dec.Audit {
 		switch entry.Reason {
 		case engine.ReasonProviderError:
@@ -49,10 +51,20 @@ func PublishEvent(bus *engine.EventBus, kind engine.EventKind, meta engine.Reque
 // NewEvent builds a privacy-minimized lifecycle event from request metadata and its decision.
 func NewEvent(kind engine.EventKind, meta engine.RequestMeta, dec engine.Decision, tokenID string) engine.Event {
 	return engine.Event{
-		Kind: kind, Timestamp: dec.EvaluatedAt, ClientIP: meta.ClientIP, Prefix: meta.Prefix, ASN: meta.ASN, Country: meta.Country,
-		JA4: meta.JA4, Route: meta.Route, Action: dec.Action, Mode: dec.Mode, Score: dec.Score, Reason: dec.Reason, TokenID: tokenID,
+		Kind: kind, Timestamp: dec.EvaluatedAt, ClientIP: meta.ClientIP, Prefix: meta.Prefix, ASN: meta.ASN, ASNOrg: meta.ASNOrg, Country: meta.Country,
+		JA4: meta.JA4, Route: meta.Route, Host: eventHost(meta.Host), Action: dec.Action, Mode: dec.Mode, Score: dec.Score, Reason: dec.Reason, TokenID: tokenID,
+		Datacenter: slices.ContainsFunc(dec.Audit, func(a engine.AuditEntry) bool { return slices.Contains(a.Tags, datacenterTag) }),
 	}
 }
+
+// eventHost bounds the host an event keeps, and copies it so a slice of a large header is not held in
+// memory for as long as the event is.
+func eventHost(host string) string {
+	return strings.Clone(host[:min(len(host), engine.MaxHostLen)])
+}
+
+// datacenterTag is the tag the feed provider sets for an IP on a "datacenter" feed.
+const datacenterTag = "feed:datacenter"
 
 // CheckPass verifies an aegis_pass cookie, records binding observations for jti replay tracking,
 // updates token verification metrics, and populates meta.PassTier when the token is valid and not replayed.
@@ -103,8 +115,36 @@ func EmitChallenge(bus *engine.EventBus, rec engine.OutcomeRecorder, kind engine
 	bus.Publish(ev)
 }
 
+// IsVerifyProbe reports a request to the verify address that is not a visitor solving a challenge: a
+// GET or HEAD without a token (link scanners and crawlers; the challenge pages always send one), or
+// anything a browser says another page sent. Without the latter, any website could get its visitors
+// banned by pointing image tags at this address.
+func IsVerifyProbe(r *http.Request) bool {
+	switch strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))) {
+	case "cross-site", "same-site":
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Dest"))) {
+	case "", "document", "empty", "iframe", "frame":
+	default:
+		return true
+	}
+	return (r.Method == http.MethodGet || r.Method == http.MethodHead) && r.URL.Query().Get("token") == ""
+}
+
 // HandleVerify enforces the /verify abuse guard, validates the solution via chal, and records outcomes.
+// Probes (see IsVerifyProbe) get 405 and a verify.probe event; they never count as challenge failures,
+// so they cannot feed alerts or the verify rate limit.
 func HandleVerify(w http.ResponseWriter, r *http.Request, meta engine.RequestMeta, mode engine.Mode, chal engine.Challenger, rec engine.OutcomeRecorder, bus *engine.EventBus, metrics *telemetry.Metrics) {
+	if IsVerifyProbe(r) {
+		w.Header().Set("Cache-Control", "no-store, private")
+		w.Header().Set("Allow", "POST")
+		http.Error(w, http.StatusText(http.StatusMethodNotAllowed), http.StatusMethodNotAllowed)
+		EmitChallenge(bus, rec, engine.EventVerifyProbe, meta, engine.Decision{Mode: mode, Reason: "verify-probe", EvaluatedAt: time.Now()}, "", true)
+		metrics.ObserveChallenge("verify", "probe")
+		metrics.ObserveRequest("verify", http.StatusMethodNotAllowed)
+		return
+	}
 	if rec != nil && !rec.AllowVerify(meta) {
 		w.Header().Set("Cache-Control", "no-store, private")
 		http.Error(w, http.StatusText(http.StatusTooManyRequests), http.StatusTooManyRequests)
@@ -113,6 +153,13 @@ func HandleVerify(w http.ResponseWriter, r *http.Request, meta engine.RequestMet
 		return
 	}
 	res := chal.Verify(w, r, meta)
+	// Over challenge.pow.verify_rate_limit: counted like the guard above, with no abuse event, so many
+	// visitors behind one address are slowed down but not banned.
+	if res.Status == http.StatusTooManyRequests {
+		metrics.ObserveChallenge("verify", "rate_limited")
+		metrics.ObserveRequest("verify", res.Status)
+		return
+	}
 	kind, outcome := engine.EventChallengeFailed, "failed"
 	switch {
 	case res.Solved:

@@ -2,6 +2,7 @@
 package identity
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"fmt"
@@ -41,16 +42,81 @@ type snapshot struct {
 
 // Extractor implements engine.IdentityExtractor with a lock-free, atomically reloadable snapshot.
 type Extractor struct {
-	snap atomic.Pointer[snapshot]
+	snap        atomic.Pointer[snapshot]
+	remote      *remoteGeoIP
+	onUntrusted atomic.Pointer[func(peer netip.Addr, header string)]
+}
+
+// SetUntrustedHeaderHook registers fn to be called when a peer outside trusted_proxies sends one of
+// client_ip_headers. Either the peer is a proxy missing from trusted_proxies, so visitor IPs are
+// wrong, or a client is trying to choose its own IP. nil removes the hook.
+func (e *Extractor) SetUntrustedHeaderHook(fn func(peer netip.Addr, header string)) {
+	if fn == nil {
+		e.onUntrusted.Store(nil)
+		return
+	}
+	e.onUntrusted.Store(&fn)
 }
 
 // New builds an Extractor, resolving trusted_secret_env/file and failing closed if it is unusable.
 func New(cfg config.IdentityConfig) (*Extractor, error) {
-	e := &Extractor{}
+	return NewWithOptions(cfg, GeoIPOptions{})
+}
+
+// NewWithOptions builds an Extractor with custom HTTP/clock/logging hooks for remote GeoIP MMDB fetching.
+func NewWithOptions(cfg config.IdentityConfig, opts GeoIPOptions) (*Extractor, error) {
+	e := &Extractor{remote: newRemoteGeoIP(opts)}
 	if err := e.Reload(cfg); err != nil {
 		return nil, err
 	}
 	return e, nil
+}
+
+// Start launches the background remote GeoIP MMDB refresh loop and returns a stop function.
+func (e *Extractor) Start(ctx context.Context) func() {
+	if e.remote == nil {
+		return func() {}
+	}
+	return e.remote.start(ctx)
+}
+
+// SyncGeoIPOnce fetches any configured remote GeoIP MMDBs immediately (useful for deterministic tests).
+func (e *Extractor) SyncGeoIPOnce(ctx context.Context) {
+	if e.remote != nil {
+		e.remote.syncOnce(ctx)
+	}
+}
+
+// LookupIP resolves ASN and ISO country code for ip using configured local or auto-fetched MMDBs.
+func (e *Extractor) LookupIP(ip netip.Addr) (asn uint32, country string) {
+	asn, _, country = e.LookupIPInfo(ip)
+	return asn, country
+}
+
+// LookupIPInfo is LookupIP plus the name of the organization that runs the network, when the ASN
+// database carries one.
+func (e *Extractor) LookupIPInfo(ip netip.Addr) (asn uint32, asnOrg, country string) {
+	s := e.snap.Load()
+	return e.lookupWithSnapshot(s, ip, true, true)
+}
+
+func (e *Extractor) lookupWithSnapshot(s *snapshot, ip netip.Addr, needASN, needCountry bool) (asn uint32, asnOrg, country string) {
+	if !ip.IsValid() || (!needASN && !needCountry) {
+		return 0, "", ""
+	}
+	if s != nil && s.mmdb != nil {
+		asn, asnOrg, country = s.mmdb.lookup(ip, needASN, needCountry)
+	}
+	if e.remote != nil && ((needASN && asn == 0) || (needCountry && country == "")) {
+		rASN, rOrg, rCountry := e.remote.lookup(ip, needASN && asn == 0, needCountry && country == "")
+		if asn == 0 {
+			asn, asnOrg = rASN, rOrg
+		}
+		if country == "" {
+			country = rCountry
+		}
+	}
+	return asn, asnOrg, country
 }
 
 // PrepareReload compiles cfg without touching active state and returns commit and abort functions.
@@ -61,11 +127,19 @@ func (e *Extractor) PrepareReload(cfg config.IdentityConfig) (commit, abort func
 	if err != nil {
 		return nil, nil, err
 	}
+	slots, err := resolveGeoIPSlots(cfg.GeoIP)
+	if err != nil {
+		_ = s.mmdb.close()
+		return nil, nil, err
+	}
 	var done atomic.Bool
 	commit = func() {
 		if done.CompareAndSwap(false, true) {
 			if prev := e.snap.Swap(s); prev != nil {
 				_ = prev.mmdb.close()
+			}
+			if e.remote != nil {
+				e.remote.applySlots(slots)
 			}
 		}
 	}
@@ -116,7 +190,7 @@ func compile(cfg config.IdentityConfig) (*snapshot, error) {
 		v4Bits: clampBits(cfg.IPv4PrefixBits, 24, 8, 32),
 		v6Bits: clampBits(cfg.IPv6PrefixBits, 56, 16, 64),
 	}
-	for _, raw := range cfg.TrustedProxies {
+	for _, raw := range config.ExpandTrustedProxies(cfg.TrustedProxies) {
 		p, err := netip.ParsePrefix(raw)
 		if err != nil {
 			return nil, fmt.Errorf("identity: invalid trusted_proxies CIDR %q", raw)
@@ -141,14 +215,24 @@ func compile(cfg config.IdentityConfig) (*snapshot, error) {
 }
 
 // Extract returns the request's canonical path and client identity, honoring forwarding and
-// metadata headers only from trusted peers. It returns engine.ErrInvalidPath for smuggling attempts.
+// metadata headers only from trusted peers. It returns engine.ErrInvalidPath for smuggling attempts
+// and engine.ErrInvalidHost for a Host header no real client sends.
 func (e *Extractor) Extract(r *http.Request) (engine.RequestMeta, error) {
+	// A request line like "GET x:http://other/admin" leaves the path empty here, while the proxy would
+	// forward the rest of it: policy would judge "/" and the origin would serve /admin.
+	if r.URL.Opaque != "" {
+		return engine.RequestMeta{}, engine.ErrInvalidPath
+	}
+	host, err := engine.NormalizeHost(r.Host)
+	if err != nil {
+		return engine.RequestMeta{}, err
+	}
 	path, err := engine.CanonicalizePath(requestPath(r.URL))
 	if err != nil {
 		return engine.RequestMeta{}, err
 	}
 	meta := engine.RequestMeta{
-		Host: r.Host, Method: r.Method, Path: path, UserAgent: r.UserAgent(),
+		Host: host, Authority: strings.ToLower(r.Host), Method: r.Method, Path: path, UserAgent: r.UserAgent(),
 		Headers: r.Header, IsTLS: r.TLS != nil,
 	}
 	if r.TLS != nil {
@@ -166,16 +250,18 @@ func (e *Extractor) Extract(r *http.Request) (engine.RequestMeta, error) {
 	if trusted {
 		s.applyTrusted(&meta, peer, r.Header)
 	} else {
+		e.reportUntrusted(s, peer, r.Header)
 		s.stripUntrusted(r.Header)
 	}
-	if s.mmdb != nil && (meta.ASN == 0 || meta.Country == "") {
-		asn, country := s.mmdb.lookup(meta.ClientIP, meta.ASN == 0, meta.Country == "")
-		if meta.ASN == 0 {
-			meta.ASN = asn
-		}
-		if meta.Country == "" {
-			meta.Country = country
-		}
+	asn, asnOrg, country := e.lookupWithSnapshot(s, meta.ClientIP, true, meta.Country == "")
+	if meta.ASN == 0 {
+		meta.ASN = asn
+	}
+	if meta.ASN == asn { // a trusted header's number wins; never attach another network's name to it
+		meta.ASNOrg = asnOrg
+	}
+	if meta.Country == "" {
+		meta.Country = country
 	}
 	bits := s.v6Bits
 	if meta.ClientIP.Is4() {
@@ -229,6 +315,25 @@ func (s *snapshot) applyTrusted(meta *engine.RequestMeta, peer netip.Addr, h htt
 	if v, ok := single(h, s.ja4Header); ok && !meta.IsTLS && meta.JA4 == "" {
 		meta.JA4 = parseJA4(v)
 	}
+}
+
+// reportUntrusted calls the untrusted-header hook when an untrusted peer sent a client_ip_headers header.
+func (e *Extractor) reportUntrusted(s *snapshot, peer netip.Addr, h http.Header) {
+	if hook := e.onUntrusted.Load(); hook != nil {
+		if name := s.presentClientIPHeader(h); name != "" {
+			(*hook)(peer, name)
+		}
+	}
+}
+
+// presentClientIPHeader returns the first configured client_ip_headers name present in h.
+func (s *snapshot) presentClientIPHeader(h http.Header) string {
+	for _, name := range s.clientIPHeaders {
+		if len(h.Values(name)) > 0 {
+			return name
+		}
+	}
+	return ""
 }
 
 func (s *snapshot) stripUntrusted(h http.Header) {

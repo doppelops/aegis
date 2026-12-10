@@ -9,8 +9,10 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
+	"encoding/json"
 	"encoding/pem"
 	"io"
+	"log/slog"
 	"math/big"
 	"net"
 	"net/http"
@@ -231,6 +233,174 @@ func TestBFFMTLSEnvPEMHandshake(t *testing.T) {
 	srv.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"ready":true`) {
 		t.Fatalf("mTLS env PEM status = (%d, %q), want 200 ready=true", rec.Code, rec.Body.String())
+	}
+}
+
+func TestDisallowedHostBrowserHTMLAPIClientsAndLogRateLimit(t *testing.T) {
+	staticDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(staticDir, "index.html"), []byte("<html>aegis-ui</html>"), 0o600); err != nil {
+		t.Fatalf("write index.html: %v", err)
+	}
+
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
+	srv, err := newServer(config{
+		listen:         "0.0.0.0:9095",
+		aegisAddr:      "http://127.0.0.1:9090",
+		staticDir:      staticDir,
+		allowAnonymous: true,
+	}, logger)
+	if err != nil {
+		t.Fatalf("newServer: %v", err)
+	}
+	defer func() { _ = srv.Close() }()
+
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	srv.now = func() time.Time { return now }
+
+	// 1. Browser request to off-loopback IP returns human-readable HTML with strict CSP and remediation hints.
+	browserReq := httptest.NewRequest(http.MethodGet, "http://192.168.1.50:9095/", nil)
+	browserReq.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+	recBrowser := httptest.NewRecorder()
+	srv.ServeHTTP(recBrowser, browserReq)
+	if recBrowser.Code != http.StatusForbidden {
+		t.Fatalf("browser disallowed host status = %d, want 403", recBrowser.Code)
+	}
+	if ct := recBrowser.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
+		t.Fatalf("browser Content-Type = %q, want text/html", ct)
+	}
+	if cc := recBrowser.Header().Get("Cache-Control"); !strings.Contains(cc, "no-store") {
+		t.Fatalf("browser Cache-Control = %q, want no-store", cc)
+	}
+	csp := recBrowser.Header().Get("Content-Security-Policy")
+	for _, want := range []string{"default-src 'none'", "style-src 'sha256-", "frame-ancestors 'none'", "base-uri 'none'", "form-action 'none'"} {
+		if !strings.Contains(csp, want) {
+			t.Fatalf("browser CSP = %q, missing %q", csp, want)
+		}
+	}
+	if strings.Contains(csp, "unsafe-inline") || strings.Contains(csp, "'self'") {
+		t.Fatalf("browser CSP = %q, must not allow unsafe-inline or 'self'", csp)
+	}
+	body := recBrowser.Body.String()
+	for _, want := range []string{"192.168.1.50", "AEGIS_UI_ALLOWED_HOSTS=192.168.1.50", "--allowed-hosts=192.168.1.50"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("browser HTML missing %q:\n%s", want, body)
+		}
+	}
+	for _, forbidden := range []string{"http://", "https://", "<script", "<link", "<img"} {
+		if strings.Contains(strings.ToLower(body), forbidden) {
+			t.Fatalf("browser HTML must not reference external assets or scripts (%q):\n%s", forbidden, body)
+		}
+	}
+
+	// HEAD request returns 403 HTML headers with empty body.
+	headReq := httptest.NewRequest(http.MethodHead, "http://192.168.1.50:9095/", nil)
+	headReq.Header.Set("Accept", "text/html")
+	recHead := httptest.NewRecorder()
+	srv.ServeHTTP(recHead, headReq)
+	if recHead.Code != http.StatusForbidden || !strings.HasPrefix(recHead.Header().Get("Content-Type"), "text/html") || recHead.Body.Len() != 0 {
+		t.Fatalf("HEAD disallowed host = (%d, ct=%q, bodyLen=%d), want 403 text/html empty body", recHead.Code, recHead.Header().Get("Content-Type"), recHead.Body.Len())
+	}
+
+	// 2. Malicious Host header is HTML-escaped and falls back to <host> in command hints.
+	xssReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:9095/", nil)
+	xssReq.Host = `<script>alert(1)</script>:9095`
+	xssReq.Header.Set("Accept", "text/html")
+	recXSS := httptest.NewRecorder()
+	srv.ServeHTTP(recXSS, xssReq)
+	if recXSS.Code != http.StatusForbidden {
+		t.Fatalf("XSS host status = %d, want 403", recXSS.Code)
+	}
+	xssBody := recXSS.Body.String()
+	if strings.Contains(xssBody, "<script>") {
+		t.Fatalf("XSS host was not HTML-escaped:\n%s", xssBody)
+	}
+	if !strings.Contains(xssBody, "&lt;script&gt;alert(1)&lt;/script&gt;") || !strings.Contains(xssBody, "AEGIS_UI_ALLOWED_HOSTS=&lt;host&gt;") {
+		t.Fatalf("XSS host HTML missing escaped host or <host> fallback:\n%s", xssBody)
+	}
+
+	// 3. API clients (no Accept, application/json, */*, text/html;q=0) still get JSON.
+	for _, accept := range []string{"", "application/json", "*/*", "text/html;q=0"} {
+		apiReq := httptest.NewRequest(http.MethodGet, "http://192.168.1.50:9095/api/v1/status", nil)
+		if accept != "" {
+			apiReq.Header.Set("Accept", accept)
+		}
+		recAPI := httptest.NewRecorder()
+		srv.ServeHTTP(recAPI, apiReq)
+		if recAPI.Code != http.StatusForbidden {
+			t.Fatalf("API Accept=%q status = %d, want 403", accept, recAPI.Code)
+		}
+		if ct := recAPI.Header().Get("Content-Type"); ct != "application/json" {
+			t.Fatalf("API Accept=%q Content-Type = %q, want application/json", accept, ct)
+		}
+		var payload map[string]string
+		if err := json.Unmarshal(recAPI.Body.Bytes(), &payload); err != nil || payload["error"] != "disallowed Host header" {
+			t.Fatalf("API Accept=%q body = %q, want disallowed Host header JSON", accept, recAPI.Body.String())
+		}
+	}
+
+	// 4. Server-side warning log is rate-limited within the window and resumes with suppressed count after window expires.
+	// We have already sent 1 + 1 + 1 + 4 = 7 disallowed requests in the current window: 5 logged, 2 suppressed.
+	for range 18 {
+		r := httptest.NewRequest(http.MethodGet, "http://evil-flood.example:9095/", nil)
+		srv.ServeHTTP(httptest.NewRecorder(), r)
+	}
+	lines := strings.Split(strings.TrimSpace(logBuf.String()), "\n")
+	if len(lines) != maxHostWarnsPerWindow {
+		t.Fatalf("logged %d warning lines during flood, want cap %d:\n%s", len(lines), maxHostWarnsPerWindow, logBuf.String())
+	}
+	var firstEntry map[string]any
+	if err := json.Unmarshal([]byte(lines[0]), &firstEntry); err != nil {
+		t.Fatalf("parse first log line: %v", err)
+	}
+	if firstEntry["level"] != "WARN" || firstEntry["host"] != "192.168.1.50" || firstEntry["allow_env"] != "AEGIS_UI_ALLOWED_HOSTS=192.168.1.50" {
+		t.Fatalf("unexpected first warning log entry: %v", firstEntry)
+	}
+
+	// Advance fake clock past window: next rejection logs with suppressed count (2 + 18 = 20).
+	now = now.Add(hostWarnWindow + time.Second)
+	afterReq := httptest.NewRequest(http.MethodGet, "http://10.0.0.5:9095/", nil)
+	srv.ServeHTTP(httptest.NewRecorder(), afterReq)
+	lines = strings.Split(strings.TrimSpace(logBuf.String()), "\n")
+	if len(lines) != maxHostWarnsPerWindow+1 {
+		t.Fatalf("logged %d lines after window reset, want %d:\n%s", len(lines), maxHostWarnsPerWindow+1, logBuf.String())
+	}
+	var resetEntry map[string]any
+	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &resetEntry); err != nil {
+		t.Fatalf("parse reset log line: %v", err)
+	}
+	if resetEntry["host"] != "10.0.0.5" || resetEntry["suppressed"] != float64(20) {
+		t.Fatalf("unexpected post-window warning entry: %v", resetEntry)
+	}
+
+	// 5. Configured allowedHosts permits the host while keeping default DNS-rebinding protection for others.
+	allowedSrv, err := newServer(config{
+		listen:         "0.0.0.0:9095",
+		aegisAddr:      "http://127.0.0.1:9090",
+		staticDir:      staticDir,
+		allowAnonymous: true,
+		allowedHosts:   "192.168.1.50, 2001:db8::1",
+	}, nil)
+	if err != nil {
+		t.Fatalf("newServer allowedHosts: %v", err)
+	}
+	defer func() { _ = allowedSrv.Close() }()
+
+	for _, allowed := range []string{"http://192.168.1.50:9095/", "http://[2001:db8::1]:9095/", "http://[::1]/", "http://127.0.0.1:9095/"} {
+		req := httptest.NewRequest(http.MethodGet, allowed, nil)
+		req.Header.Set("Accept", "text/html")
+		rec := httptest.NewRecorder()
+		allowedSrv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("allowed host %s = %d, want 200", allowed, rec.Code)
+		}
+	}
+	unlisted := httptest.NewRequest(http.MethodGet, "http://192.168.1.51:9095/", nil)
+	unlisted.Header.Set("Accept", "text/html")
+	recUnlisted := httptest.NewRecorder()
+	allowedSrv.ServeHTTP(recUnlisted, unlisted)
+	if recUnlisted.Code != http.StatusForbidden {
+		t.Fatalf("unlisted host = %d, want 403", recUnlisted.Code)
 	}
 }
 

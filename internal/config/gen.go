@@ -77,6 +77,8 @@ func typeSchema(t reflect.Type) map[string]any {
 		return map[string]any{"type": "string", "description": "Go duration string (e.g. 15s, 5m)."}
 	}
 	switch t.Kind() {
+	case reflect.Pointer: // optional: not set means "use the default for this case"
+		return typeSchema(t.Elem())
 	case reflect.String:
 		return map[string]any{"type": "string"}
 	case reflect.Bool:
@@ -110,6 +112,8 @@ func mdType(t reflect.Type) string {
 		return "duration"
 	}
 	switch t.Kind() {
+	case reflect.Pointer:
+		return mdType(t.Elem())
 	case reflect.Slice:
 		return "[]" + mdType(t.Elem())
 	case reflect.Map:
@@ -122,8 +126,11 @@ func mdType(t reflect.Type) string {
 }
 
 func mdDefault(t reflect.Type, v reflect.Value) string {
-	if !v.IsValid() || t.Kind() == reflect.Struct || t.Kind() == reflect.Map {
+	if !v.IsValid() || t.Kind() == reflect.Struct || t.Kind() == reflect.Map || (t.Kind() == reflect.Pointer && v.IsNil()) {
 		return "—"
+	}
+	if t.Kind() == reflect.Pointer {
+		return mdDefault(t.Elem(), v.Elem())
 	}
 	if t == durationType {
 		return fmt.Sprintf("`%q`", v.Interface().(config.Duration).Duration().String())

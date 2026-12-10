@@ -21,6 +21,13 @@ const (
 	EventChallengeFailed      EventKind = "challenge.failed"
 	EventTokenBindingMismatch EventKind = "token.binding_mismatch"
 	EventTokenReplayed        EventKind = "token.replayed"
+	// EventVerifyProbe is a GET or HEAD of the verify address with no token. Browsers never send one (the
+	// challenge pages always carry a token), so it comes from link scanners and crawlers: a weak bot
+	// signal that behavior buckets may count, never a challenge failure.
+	EventVerifyProbe EventKind = "verify.probe"
+	// EventFirewallDrop records a firewall/router drop ingested via POST /api/v1/events (e.g. from a
+	// syslog sidecar) so scanner activity appears alongside HTTP decisions in the console and history.
+	EventFirewallDrop EventKind = "firewall.drop"
 )
 
 // DefaultEventBusCapacity is the queue size used when NewEventBus receives capacity <= 0.
@@ -33,14 +40,18 @@ type Event struct {
 	ClientIP  netip.Addr   `json:"client_ip,omitzero"`
 	Prefix    netip.Prefix `json:"prefix,omitzero"`
 	ASN       uint32       `json:"asn,omitempty"`
+	ASNOrg    string       `json:"asn_org,omitempty"`
 	Country   string       `json:"country,omitempty"`
 	JA4       string       `json:"ja4,omitempty"`
 	Route     string       `json:"route,omitempty"`
+	Host      string       `json:"host,omitempty"`
 	Action    Action       `json:"action,omitempty"`
 	Mode      Mode         `json:"mode,omitempty"`
 	Score     int          `json:"score"`
 	Reason    string       `json:"reason,omitempty"`
 	TokenID   string       `json:"token_id,omitempty"` // pass-token jti, never the token itself
+	// Datacenter reports that a datacenter feed lists ClientIP (a hosting or cloud network).
+	Datacenter bool `json:"datacenter,omitempty"`
 }
 
 // EventSink consumes asynchronous lifecycle events off the request hot path.

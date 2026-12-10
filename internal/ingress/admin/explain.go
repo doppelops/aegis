@@ -18,6 +18,7 @@ type explainReq struct {
 	UserAgent string            `json:"user_agent"`
 	JA4       string            `json:"ja4"`
 	ASN       uint32            `json:"asn"`
+	ASNOrg    string            `json:"asn_org"`
 	Country   string            `json:"country"`
 	Route     string            `json:"route"`
 	Profile   string            `json:"profile"`
@@ -77,7 +78,7 @@ func (req explainReq) toMeta(cfg config.Config) (engine.RequestMeta, error) {
 	}
 	return engine.RequestMeta{
 		Host: req.Host, Method: method, Path: req.Path, UserAgent: req.UserAgent, JA4: req.JA4, IsTLS: req.JA4 != "",
-		ClientIP: ip, Prefix: prefix, ASN: req.ASN, Country: strings.ToUpper(req.Country), Headers: hdr,
+		ClientIP: ip, Prefix: prefix, ASN: req.ASN, ASNOrg: req.ASNOrg, Country: strings.ToUpper(req.Country), Headers: hdr,
 		Route: req.Route, Profile: req.Profile,
 	}, nil
 }

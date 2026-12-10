@@ -47,6 +47,9 @@ func runCLI(ctx context.Context, args []string, getenv func(string) string, stdo
 
 Commands:
   status        Show node readiness, mode, routes, and uptime
+  check         Check that hostnames listed in routes reach this Aegis (check <host>...)
+  integrations  Test the Cloudflare connection (integrations test [cloudflare])
+  export        Prepare bans for you to apply to Cloudflare yourself (export cloudflare [--format csv|json] [--manual-only])
   capabilities  Show Control API version, write flags, scopes, and endpoints
   decisions     Manage active decisions (list | add | delete)
   explain       Dry-run decision evaluation with score and audit trace
@@ -147,6 +150,12 @@ func (a *app) dispatch(ctx context.Context, cmd string, args []string) error {
 		return a.cmdStatus(ctx, args)
 	case "capabilities":
 		return a.cmdCapabilities(ctx, args)
+	case "check":
+		return a.cmdCheck(ctx, args)
+	case "integrations":
+		return a.cmdIntegrations(ctx, args)
+	case "export":
+		return a.cmdExport(ctx, args)
 	case "decisions":
 		return a.cmdDecisions(ctx, args)
 	case "explain":
@@ -175,7 +184,13 @@ func (a *app) cmdStatus(ctx context.Context, args []string) error {
 	}
 	_, err = fmt.Fprintf(a.stdout, "ready: %t\nmode: %s\nenforcement: %s\nroutes: %d\nuptime_seconds: %d\n",
 		st.Ready, sanitizeTerm(st.Mode), sanitizeTerm(st.Enforcement), st.Routes, st.UptimeSeconds)
-	return err
+	if err != nil {
+		return err
+	}
+	if err := printRouteActivity(a.stdout, st); err != nil {
+		return err
+	}
+	return printIntegrations(a.stdout, st.Integrations)
 }
 
 func sanitizeTerm(s string) string { return tui.Sanitize(s) }

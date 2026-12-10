@@ -7,12 +7,28 @@ export interface RouteConfig {
   upstream: string;
   profile?: string;
   rewrite_host?: boolean;
+  strip_request_headers?: string[];
+  enforcement?: 'enforce' | 'shadow';
+  waf?: 'off' | 'observe' | 'enforce';
+  display_name?: string;
 }
 
 export interface ForwardAuthConfig {
   auth_path: string;
   challenge_base_url: string;
   allowed_redirect_hosts?: string[];
+}
+
+export interface GeoIPSourceConfig {
+  preset?: string;
+  url?: string;
+  refresh_interval?: string;
+  allow_insecure_http?: boolean;
+}
+
+export interface GeoIPConfig {
+  asn?: GeoIPSourceConfig;
+  country?: GeoIPSourceConfig;
 }
 
 export interface IdentityConfig {
@@ -27,6 +43,7 @@ export interface IdentityConfig {
   ja4_header?: string;
   geoip_asn_mmdb?: string;
   geoip_country_mmdb?: string;
+  geoip?: GeoIPConfig;
   ipv4_prefix_bits: number;
   ipv6_prefix_bits: number;
 }
@@ -73,10 +90,134 @@ export interface RuleConfig {
   mode?: string;
 }
 
+export interface WebhookAlertConfig {
+  name: string;
+  url?: string;
+  url_env?: string;
+  url_file?: string;
+  format?: 'json' | 'slack' | 'discord';
+  triggers?: string[];
+  threshold?: number;
+  window?: string;
+  cooldown?: string;
+  allow_insecure_http?: boolean;
+}
+
+export interface AlertsConfig {
+  enabled: boolean;
+  webhooks?: WebhookAlertConfig[];
+}
+
+export interface TrapsConfig {
+  enabled: boolean;
+  presets?: string[];
+  paths?: string[];
+  action: 'ban' | 'deny';
+  ban_ttl: string;
+  status_code: number;
+  never_ban?: string[];
+}
+
+export interface WAFConfig {
+  enabled: boolean;
+  mode: 'observe' | 'enforce';
+  paranoia_level: number;
+  exclude_rules?: number[];
+  rules_file?: string;
+  request_body_limit: number;
+}
+
 export interface ProfileConfig {
   enforcement?: string;
   presets?: string[];
   rules?: RuleConfig[];
+}
+
+export type EventHistoryBackend = 'memory' | 'file' | 'sqlite' | 'postgres' | 'mysql' | 'clickhouse';
+
+export interface EventHistoryIngestedConfig {
+  enabled?: boolean;
+  keep?: string;
+  max_events?: number;
+}
+
+export interface EventHistoryConfig {
+  backend: EventHistoryBackend;
+  path?: string;
+  dsn_env?: string;
+  dsn_file?: string;
+  table_prefix?: string;
+  keep?: string;
+  max_events?: number;
+  record?: {
+    kinds?: string[];
+    allowed_sample_percent?: number | null;
+  };
+  ingested?: EventHistoryIngestedConfig;
+}
+
+export function isDatabaseHistoryBackend(backend?: string): boolean {
+  return backend === 'sqlite' || backend === 'postgres' || backend === 'mysql' || backend === 'clickhouse';
+}
+
+export function isPersistentHistoryBackend(backend?: string): boolean {
+  return backend === 'file' || isDatabaseHistoryBackend(backend);
+}
+
+export function effectiveAllowedSamplePercent(history?: EventHistoryConfig): number {
+  const pct = history?.record?.allowed_sample_percent;
+  if (typeof pct === 'number' && !Number.isNaN(pct)) return pct;
+  return isDatabaseHistoryBackend(history?.backend) ? 100 : 1;
+}
+
+export function historyBackendLabel(backend?: string): string {
+  switch (backend) {
+    case 'file':
+      return 'File';
+    case 'sqlite':
+      return 'SQLite';
+    case 'postgres':
+      return 'Postgres';
+    case 'mysql':
+      return 'MySQL';
+    case 'clickhouse':
+      return 'ClickHouse';
+    default:
+      return 'Memory';
+  }
+}
+
+export type EventOutputScope = 'all' | 'web' | 'ingested';
+
+export interface EventOutputConfig {
+  type: 'stdout' | 'file';
+  path?: string;
+  scope?: EventOutputScope;
+  max_size_mb?: number;
+  max_files?: number;
+  max_age_days?: number;
+  compression?: 'none' | 'gzip' | 'zstd';
+}
+
+export interface EventsConfig {
+  history?: EventHistoryConfig;
+  outputs?: EventOutputConfig[];
+}
+
+export interface CloudflareZoneConfig {
+  name: string;
+  zone_id: string;
+  hosts?: string[];
+}
+
+export interface CloudflareConfig {
+  enabled: boolean;
+  api_base_url?: string;
+  allow_insecure_http?: boolean;
+  api_token_env?: string;
+  api_token_file?: string;
+  account_id?: string;
+  zones?: CloudflareZoneConfig[];
 }
 
 export interface BucketConfig {
@@ -91,6 +232,21 @@ export interface BucketConfig {
   ban_ttl?: string;
 }
 
+export interface PoWConfig {
+  argon2_memory_kib?: number;
+  argon2_time?: number;
+  argon2_parallelism?: number;
+  argon2_bits?: number;
+  argon2_max_concurrent?: number;
+  verify_rate_limit?: number;
+  wasm_fallback?: 'sha256' | 'sha256_harder' | 'reject';
+}
+
+export interface AutomationCheckConfig {
+  mode: 'off' | 'observe' | 'enforce';
+  threshold: number;
+}
+
 export interface AegisConfig {
   version: number;
   server: {
@@ -101,6 +257,7 @@ export interface AegisConfig {
     drain_delay?: string;
     shutdown_timeout?: string;
     log_format?: string;
+    access_log?: boolean;
     watch_reload?: boolean;
     watch_interval?: string;
     admin?: Record<string, unknown>;
@@ -135,6 +292,8 @@ export interface AegisConfig {
     delivery: string;
     path_prefix: string;
     default_kind: string;
+    pow?: PoWConfig;
+    automation?: AutomationCheckConfig;
     non_browser_action: string;
     challenge_ttl: string;
     templates_dir?: string;
@@ -147,54 +306,13 @@ export interface AegisConfig {
     };
   };
   store?: Record<string, unknown>;
+  events?: EventsConfig;
+  alerts?: AlertsConfig;
+  traps?: TrapsConfig;
+  waf?: WAFConfig;
   feeds: FeedConfig[];
   web_bot_auth: WebBotAuthConfig;
-  crowdsec: {
-    enabled: boolean;
-    lapi_url: string;
-    api_key_env?: string;
-    api_key_file?: string;
-    poll_interval: string;
-    allow_insecure_http: boolean;
-    push_alerts: boolean;
-    machine_id: string;
-    password_env?: string;
-    password_file?: string;
-    alert_threshold: number;
-    alert_window: string;
-    alert_decision_ttl: string;
-  };
-  cloudflare: {
-    enabled: boolean;
-    dry_run: boolean;
-    writer_enabled: boolean;
-    api_base_url: string;
-    allow_insecure_http: boolean;
-    api_token_env?: string;
-    api_token_file?: string;
-    account_id: string;
-    list_id: string;
-    max_items: number;
-    item_ttl: string;
-    reconcile_interval: string;
-    asn_rule: {
-      enabled: boolean;
-      zone_id: string;
-      ruleset_id: string;
-      rule_id: string;
-      action: string;
-      max_asns: number;
-    };
-    under_attack: {
-      enabled: boolean;
-      zone_id: string;
-      enable_threshold: number;
-      disable_threshold: number;
-      window: string;
-      min_hold: string;
-      baseline_security_level: string;
-    };
-  };
+  cloudflare: CloudflareConfig;
   policies: {
     anubis_imports?: string[];
     profiles: Record<string, ProfileConfig>;
@@ -219,10 +337,11 @@ function cleanForYAML(val: unknown): unknown {
     for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
       if (v === null || v === undefined) continue;
       // Preset feeds must not carry empty type/url/path/cidrs/0s fields that conflict with preset expansion.
-      if (k === 'cidrs' || k === 'paths' || k === 'methods' || k === 'tags' || k === 'asn' || k === 'match_status') {
+      if (k === 'cidrs' || k === 'paths' || k === 'methods' || k === 'tags' || k === 'asn' || k === 'match_status' || k === 'presets' || k === 'never_ban' || k === 'exclude_rules') {
         if (Array.isArray(v) && v.length === 0) continue;
       }
-      if ((k === 'refresh_interval' || k === 'ban_ttl') && (v === '' || v === '0s')) continue;
+      if ((k === 'refresh_interval' || k === 'ban_ttl' || k === 'window' || k === 'cooldown') && (v === '' || v === '0s')) continue;
+      if ((k === 'url' || k === 'url_env' || k === 'url_file' || k === 'rules_file' || k === 'waf') && v === '') continue;
       const cleaned = cleanForYAML(v);
       if (cleaned !== undefined) {
         out[k] = cleaned;
@@ -247,6 +366,39 @@ export function configToYAML(cfg: AegisConfig): string {
       }
       return feed;
     });
+  }
+  // Clean events.history.ingested optional zero/empty overrides so omitted limits stay unset.
+  const eventsObj = cleaned.events as Record<string, unknown> | undefined;
+  const histObj = eventsObj?.history as Record<string, unknown> | undefined;
+  const ingObj = histObj?.ingested as Record<string, unknown> | undefined;
+  if (ingObj) {
+    if (ingObj.keep === '' || ingObj.keep === '0s') delete ingObj.keep;
+    if (typeof ingObj.max_events === 'number' && ingObj.max_events <= 0) delete ingObj.max_events;
+    if (Object.keys(ingObj).length === 0) delete histObj?.ingested;
+  }
+  if (Array.isArray(eventsObj?.outputs)) {
+    for (const out of eventsObj.outputs) {
+      if (out && typeof out === 'object') {
+        const o = out as Record<string, unknown>;
+        if (o.scope === '' || o.scope === 'all') delete o.scope;
+      }
+    }
+  }
+  const idObj = cleaned.identity as Record<string, unknown> | undefined;
+  const geoObj = idObj?.geoip as Record<string, unknown> | undefined;
+  if (geoObj) {
+    for (const slot of ['asn', 'country'] as const) {
+      const s = geoObj[slot] as Record<string, unknown> | undefined;
+      if (!s) continue;
+      if (s.preset === '') delete s.preset;
+      if (s.url === '') delete s.url;
+      if (!s.allow_insecure_http) delete s.allow_insecure_http;
+      if (!s.preset && !s.url) {
+        delete s.refresh_interval;
+      }
+      if (Object.keys(s).length === 0) delete geoObj[slot];
+    }
+    if (Object.keys(geoObj).length === 0) delete idObj?.geoip;
   }
   return dumpYAML(cleaned, { lineWidth: 120, noRefs: true });
 }

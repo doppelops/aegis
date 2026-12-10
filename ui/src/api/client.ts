@@ -1,17 +1,165 @@
+import { CreationOptionsEnvelope, RequestOptionsEnvelope } from '../utils/webauthn';
+
 export interface NodeStatus {
   ready: boolean;
   mode: string;
   enforcement: string;
   routes: number;
   uptime_seconds: number;
+  route_activity?: RouteActivity[];
+  unmatched?: { requests: number; hosts: UnmatchedHost[] };
+  integrations?: IntegrationsStatus;
+}
+
+export interface CloudflareZoneStatus {
+  name?: string;
+  zone_id: string;
+  hosts?: string[];
+}
+
+export interface CloudflareStatus {
+  enabled: boolean;
+  token_set: boolean;
+  zones?: CloudflareZoneStatus[];
+}
+
+export interface IntegrationsStatus {
+  cloudflare: CloudflareStatus;
+}
+
+export interface IntegrationCheckStep {
+  name: string;
+  ok: boolean;
+  detail?: string;
+}
+
+export interface IntegrationCheck {
+  name: string;
+  ok: boolean;
+  steps: IntegrationCheckStep[];
+}
+
+export interface CloudflareExportItem {
+  ip: string;
+  comment?: string;
+}
+
+export interface CloudflareExportRule {
+  description: string;
+  expression: string;
+  action: string;
+}
+
+export interface CloudflareExportSkip {
+  key: string;
+  reason: string;
+}
+
+export interface CloudflareExport {
+  generated_at: string;
+  list_name: string;
+  items: CloudflareExportItem[];
+  asns?: number[];
+  rules: CloudflareExportRule[];
+  skipped?: CloudflareExportSkip[];
+  truncated: number;
+}
+
+export type DomainStatus =
+  | 'unmatched'
+  | 'catch_all'
+  | 'not_set_up'
+  | 'no_traffic'
+  | 'watch_only'
+  | 'protected';
+
+export interface DomainHostname {
+  host: string;
+  site?: string;
+  status: DomainStatus;
+  requests: number;
+  challenged: number;
+  blocked: number;
+  last_seen?: string;
+}
+
+export interface DomainGroup {
+  domain: string;
+  status: DomainStatus;
+  cloudflare: boolean;
+  hostnames: DomainHostname[];
+}
+
+export interface DomainsReport {
+  since: string;
+  until: string;
+  catch_all?: string;
+  domains: DomainGroup[];
+  truncated: number;
+}
+
+export interface RouteActivity {
+  name: string;
+  hosts: string[];
+  mode: string;
+  requests: number;
+  last_request_at?: string;
+}
+
+export interface UnmatchedHost {
+  host: string;
+  requests: number;
+  last_request_at: string;
+}
+
+export interface SiteCheck {
+  host: string;
+  route: string;
+  url: string;
+  behind_aegis: boolean;
+  http_status?: number;
+  answered_by_aegis: boolean;
+  this_instance: boolean;
+  mode?: string;
+  problems: string[];
+  seen?: { host: string; route: string; profile: string; peer: string; trusted_peer: boolean; client_ip: string; at: string };
+}
+
+/** Formats an ISO time as a short "5m ago" style age; "never" when unset. */
+export function formatAge(iso: string | undefined, now: number = Date.now()): string {
+  if (!iso) return 'never';
+  const secs = Math.max(0, Math.round((now - new Date(iso).getTime()) / 1000));
+  if (secs < 60) return `${secs}s ago`;
+  if (secs < 3600) return `${Math.round(secs / 60)}m ago`;
+  if (secs < 86400) return `${Math.round(secs / 3600)}h ago`;
+  return `${Math.round(secs / 86400)}d ago`;
 }
 
 export interface Capabilities {
   api_version: string;
   writable: boolean;
   config_writable: boolean;
+  managed_secrets?: boolean;
   scopes: string[];
   endpoints: string[];
+}
+
+export interface CloudflareConnectionRequest {
+  enabled: boolean;
+  api_token?: string;
+  clear_api_token?: boolean;
+  account_id?: string;
+}
+
+export interface AlertWebhookRequest {
+  name: string;
+  url?: string;
+  format?: 'json' | 'slack' | 'discord';
+  triggers?: string[];
+  threshold?: number;
+  window?: string;
+  cooldown?: string;
+  allow_insecure_http?: boolean;
 }
 
 export interface StoredDecision {
@@ -31,14 +179,87 @@ export interface AegisEvent {
   client_ip?: string;
   prefix?: string;
   asn?: number;
+  asn_org?: string;
+  datacenter?: boolean;
   country?: string;
   ja4?: string;
   route?: string;
+  host?: string;
   action?: string;
   mode?: string;
   score: number;
   reason?: string;
   token_id?: string;
+}
+
+export interface SummaryWebStats {
+  total: number;
+  allowed: number;
+  challenged: number;
+  challenge_solved: number;
+  challenge_failed: number;
+  denied: number;
+  replayed: number;
+  challenge_stop_rate: number;
+  datacenter_requests: number;
+  datacenter_blocked: number;
+}
+
+export interface SummaryRouterStats {
+  firewall_drops: number;
+  unique_ips: number;
+}
+
+export interface SummaryMethod {
+  id: string;
+  label: string;
+  blocked: number;
+  observed: number;
+  kind: string;
+}
+
+export interface SummaryASN {
+  asn: number;
+  asn_org?: string;
+  datacenter?: boolean;
+  total: number;
+  blocked: number;
+  challenged: number;
+}
+
+export interface SummaryCountry {
+  country: string;
+  total: number;
+  blocked: number;
+  challenged: number;
+}
+
+export interface SummaryHost {
+  host: string;
+  allowed: number;
+  challenged: number;
+  blocked: number;
+}
+
+export interface SummaryTimelineBucket {
+  bucket: string;
+  allowed: number;
+  challenged: number;
+  blocked: number;
+  router_drops: number;
+}
+
+export interface ProtectionSummary {
+  since: string;
+  until: string;
+  truncated: boolean;
+  web: SummaryWebStats;
+  router: SummaryRouterStats;
+  methods: SummaryMethod[];
+  top_asns: SummaryASN[];
+  top_countries: SummaryCountry[];
+  top_hosts: SummaryHost[];
+  timeline: SummaryTimelineBucket[];
 }
 
 export const CANONICAL_EVENT_KINDS = [
@@ -49,7 +270,59 @@ export const CANONICAL_EVENT_KINDS = [
   'challenge.failed',
   'token.binding_mismatch',
   'token.replayed',
+  'verify.probe',
+  'firewall.drop',
 ] as const;
+
+export interface EventQueryParams {
+  since?: string;
+  until?: string;
+  kinds?: string[];
+  host?: string;
+  limit?: number;
+}
+
+export interface EventCount {
+  minute: string;
+  kind: string;
+  host?: string;
+  count: number;
+}
+
+export interface EventCountsResponse {
+  since: string;
+  until: string;
+  counts: EventCount[];
+}
+
+export interface EventHistoryStats {
+  backend: string;
+  disk_bytes?: number;
+  web_events: number;
+  web_max_events?: number;
+  ingested_events: number;
+  ingested_max_events?: number;
+  ingested_enabled: boolean;
+  oldest_web?: string;
+  oldest_ingested?: string;
+}
+
+export interface PruneEventsRequest {
+  scope?: 'ingested' | 'all';
+  older_than?: string;
+  include_counts?: boolean;
+  compact?: boolean;
+}
+
+export interface PruneEventsResult {
+  deleted_events: number;
+  deleted_counts: number;
+  bytes_before?: number;
+  bytes_after?: number;
+  compacted?: boolean;
+  compact_error?: string;
+  backend: string;
+}
 
 export interface ExplainRequest {
   client_ip: string;
@@ -97,9 +370,28 @@ export interface ApplyConfigResponse {
   warnings?: string[];
 }
 
+export interface PasskeySummary {
+  id: string;
+  label: string;
+  created_at: string;
+  last_used_at?: string;
+}
+
+export interface AuthMethods {
+  password: boolean;
+  username_required: boolean;
+  oidc: boolean;
+  oidc_label?: string;
+  passkey: boolean;
+}
+
 export interface AuthState {
   auth_required: boolean;
   authenticated: boolean;
+  user?: string;
+  role?: 'admin' | 'read-only';
+  via?: string;
+  methods?: AuthMethods;
 }
 
 export class APIError extends Error {
@@ -136,17 +428,70 @@ async function reqJSON<T>(url: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   getAuth: () => reqJSON<AuthState>('/auth/me'),
-  login: (password: string) =>
+  login: (password: string, username?: string) =>
     reqJSON<AuthState>('/auth/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ password }),
+      body: JSON.stringify(username ? { username, password } : { password }),
     }),
   logout: () => reqJSON<void>('/auth/logout', { method: 'POST' }),
+  listPasskeys: () => reqJSON<{ passkeys: PasskeySummary[] }>('/auth/passkeys'),
+  deletePasskey: (id: string) => reqJSON<void>(`/auth/passkeys?id=${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  beginPasskeyRegister: () => reqJSON<CreationOptionsEnvelope>('/auth/passkey/register/begin', { method: 'POST' }),
+  finishPasskeyRegister: (attestation: unknown, label?: string) => {
+    const qs = label?.trim() ? `?label=${encodeURIComponent(label.trim())}` : '';
+    return reqJSON<PasskeySummary>(`/auth/passkey/register/finish${qs}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(attestation),
+    });
+  },
+  beginPasskeyLogin: () => reqJSON<RequestOptionsEnvelope>('/auth/passkey/login/begin', { method: 'POST' }),
+  finishPasskeyLogin: (assertion: unknown) =>
+    reqJSON<AuthState>('/auth/passkey/login/finish', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(assertion),
+    }),
 
   getStatus: () => reqJSON<NodeStatus>('/api/v1/status'),
   getCapabilities: () => reqJSON<Capabilities>('/api/v1/capabilities'),
   getEvents: (limit = 200) => reqJSON<{ events: AegisEvent[] }>(`/api/v1/events?limit=${limit}`),
+  queryEvents: (params: EventQueryParams, signal?: AbortSignal) => {
+    const qs = new URLSearchParams();
+    if (params.since) qs.set('since', params.since);
+    if (params.until) qs.set('until', params.until);
+    if (params.kinds && params.kinds.length > 0) qs.set('kind', params.kinds.join(','));
+    if (params.host) qs.set('host', params.host);
+    if (params.limit !== undefined) qs.set('limit', String(params.limit));
+    const suffix = qs.toString();
+    return reqJSON<{ events: AegisEvent[] }>(`/api/v1/events${suffix ? `?${suffix}` : ''}`, { signal });
+  },
+  getEventCounts: (params: Omit<EventQueryParams, 'limit'>, signal?: AbortSignal) => {
+    const qs = new URLSearchParams();
+    if (params.since) qs.set('since', params.since);
+    if (params.until) qs.set('until', params.until);
+    if (params.kinds && params.kinds.length > 0) qs.set('kind', params.kinds.join(','));
+    if (params.host) qs.set('host', params.host);
+    const suffix = qs.toString();
+    return reqJSON<EventCountsResponse>(`/api/v1/events/counts${suffix ? `?${suffix}` : ''}`, { signal });
+  },
+  getEventSummary: (params: { since?: string; until?: string; host?: string; route?: string }, signal?: AbortSignal) => {
+    const qs = new URLSearchParams();
+    if (params.since) qs.set('since', params.since);
+    if (params.until) qs.set('until', params.until);
+    if (params.host) qs.set('host', params.host);
+    if (params.route) qs.set('route', params.route);
+    const suffix = qs.toString();
+    return reqJSON<ProtectionSummary>(`/api/v1/events/summary${suffix ? `?${suffix}` : ''}`, { signal });
+  },
+  getEventStats: (signal?: AbortSignal) => reqJSON<EventHistoryStats>('/api/v1/events/stats', { signal }),
+  pruneEvents: (payload: PruneEventsRequest) =>
+    reqJSON<PruneEventsResult>('/api/v1/events/prune', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
   getDecisions: () => reqJSON<{ decisions: StoredDecision[] }>('/api/v1/decisions'),
   addDecision: (payload: { scope: string; key: string; action: 'deny'; ttl?: string; reason?: string }) =>
     reqJSON<StoredDecision>('/api/v1/decisions', {
@@ -164,6 +509,51 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     }),
+  checkSite: (host: string) =>
+    reqJSON<SiteCheck>('/api/v1/check', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ host }),
+    }),
+  testIntegration: (name: 'cloudflare') =>
+    reqJSON<IntegrationCheck>('/api/v1/integrations/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name }),
+    }),
+  getCloudflareExport: (params?: { manualOnly?: boolean; listName?: string }, signal?: AbortSignal) => {
+    const qs = new URLSearchParams({ format: 'json' });
+    if (params?.manualOnly) qs.set('manual_only', 'true');
+    if (params?.listName) qs.set('list_name', params.listName);
+    return reqJSON<CloudflareExport>(`/api/v1/export/cloudflare?${qs.toString()}`, { signal });
+  },
+  getDomains: (params?: { since?: string; until?: string }, signal?: AbortSignal) => {
+    const qs = new URLSearchParams();
+    if (params?.since) qs.set('since', params.since);
+    if (params?.until) qs.set('until', params.until);
+    const suffix = qs.toString();
+    return reqJSON<DomainsReport>(`/api/v1/domains${suffix ? `?${suffix}` : ''}`, { signal });
+  },
+  getCloudflareExportCSV: async (params?: { manualOnly?: boolean; listName?: string }): Promise<{ blob: Blob; filename: string }> => {
+    const qs = new URLSearchParams({ format: 'csv' });
+    if (params?.manualOnly) qs.set('manual_only', 'true');
+    if (params?.listName) qs.set('list_name', params.listName);
+    const res = await fetch(`/api/v1/export/cloudflare?${qs.toString()}`, { credentials: 'same-origin' });
+    if (!res.ok) {
+      let msg = `HTTP ${res.status}`;
+      try {
+        const parsed = (await res.json()) as { error?: string };
+        if (parsed.error) msg = parsed.error;
+      } catch {
+        // Ignore non-JSON error body
+      }
+      throw new APIError(res.status, msg);
+    }
+    const cd = res.headers.get('Content-Disposition') ?? '';
+    const match = /filename="([^"]+)"/.exec(cd);
+    const fallbackName = `${params?.listName || 'aegis_blocklist'}.csv`;
+    return { blob: await res.blob(), filename: match?.[1] || fallbackName };
+  },
   getConfig: () => reqJSON<Record<string, unknown>>('/api/v1/config'),
   validateConfig: (yamlText: string) =>
     reqJSON<ValidateConfigResponse>('/api/v1/config/validate', {
@@ -177,6 +567,22 @@ export const api = {
       headers: { 'Content-Type': 'application/yaml' },
       body: yamlText,
     }),
+  saveCloudflareConnection: (payload: CloudflareConnectionRequest) =>
+    reqJSON<ApplyConfigResponse>('/api/v1/integrations/cloudflare/connection', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  saveAlertWebhook: (payload: AlertWebhookRequest) =>
+    reqJSON<ApplyConfigResponse>('/api/v1/integrations/alerts/webhook', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  deleteAlertWebhook: (name: string) =>
+    reqJSON<ApplyConfigResponse>(`/api/v1/integrations/alerts/webhook/${encodeURIComponent(name)}`, {
+      method: 'DELETE',
+    }),
 };
 
 export function actionColor(action?: string): string {
@@ -187,6 +593,7 @@ export function actionColor(action?: string): string {
       return 'red';
     case 'pow':
     case 'pow-sha256':
+    case 'pow-argon2id':
       return 'orange';
     case 'metarefresh':
       return 'yellow';
@@ -207,6 +614,10 @@ export function eventKindColor(kind: string): string {
     case 'challenge.issued':
     case 'token.binding_mismatch':
       return 'orange';
+    case 'verify.probe':
+      return 'gray';
+    case 'firewall.drop':
+      return 'grape';
     default:
       return 'blue';
   }
@@ -220,4 +631,17 @@ export function formatUptime(sec: number): string {
   if (h < 24) return `${h}h ${m % 60}m`;
   const d = Math.floor(h / 24);
   return `${d}d ${h % 24}h`;
+}
+
+export function formatBytes(bytes?: number): string {
+  if (bytes === undefined || bytes === null || Number.isNaN(bytes) || bytes < 0) return '-';
+  if (bytes < 1024) return `${bytes} B`;
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  let val = bytes / 1024;
+  let unit = 0;
+  while (val >= 1024 && unit < units.length - 1) {
+    val /= 1024;
+    unit++;
+  }
+  return `${val >= 10 ? val.toFixed(1) : val.toFixed(2)} ${units[unit]}`;
 }

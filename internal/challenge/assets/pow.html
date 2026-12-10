@@ -5,37 +5,63 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
 <meta name="referrer" content="no-referrer">
-<title>Checking your browser</title>
+<title>One moment · {{.Name}}</title>
 <style>
-:root{--bg:#f8fafc;--card:#ffffff;--fg:#0f172a;--muted:#475569;--border:#e2e8f0;--track:#e2e8f0;--accent:#2563eb;--ok:#16a34a;--err:#dc2626}
-@media (prefers-color-scheme:dark){:root{--bg:#0b1120;--card:#111827;--fg:#f1f5f9;--muted:#94a3b8;--border:#1f2937;--track:#1e293b;--accent:#3b82f6;--ok:#22c55e;--err:#f87171}}
+:root{--bg:#f8fafc;--card:#ffffff;--fg:#0f172a;--muted:#475569;--border:#e2e8f0;--track:#e2e8f0;--accent:#13917f;--ring:#13917f;--core:#2fcf8f;--ok:#16a34a;--err:#dc2626}
+@media (prefers-color-scheme:dark){:root{--bg:#0b1120;--card:#111827;--fg:#f1f5f9;--muted:#94a3b8;--border:#1f2937;--track:#1e293b;--accent:#2bb39e;--ring:#2bb39e;--core:#3ad399;--ok:#22c55e;--err:#f87171}}
 *{box-sizing:border-box}
 body{margin:0;min-height:100vh;display:grid;place-items:center;padding:1.5rem;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--fg)}
 .card{width:100%;max-width:26rem;background:var(--card);border:1px solid var(--border);border-radius:16px;padding:2rem 1.75rem;text-align:center;box-shadow:0 12px 32px rgba(0,0,0,.08)}
-.icon{width:48px;height:48px;margin:0 auto 1rem;color:var(--accent)}
+.mark{display:block;width:76px;height:76px;margin:0 auto 1rem}
+.mark circle{fill:none;stroke:var(--ring);stroke-width:7.3}
+.mark .core{fill:var(--ring);transform-box:fill-box;transform-origin:center;animation:aegis-pulse 1.2s ease-in-out infinite;transition:fill .25s ease,transform .35s cubic-bezier(.2,.9,.3,1.4)}
+.mark .ring{transform-box:view-box;transform-origin:50px 50px}
+.mark .ring-o{animation:aegis-cw 3.2s linear infinite}
+.mark .ring-i{animation:aegis-ccw 1.9s linear infinite}
+.mark.done .core{animation:none;fill:var(--core);transform:scale(1.18)}
+.mark.failed .core{animation:none;fill:var(--err)}
+@keyframes aegis-cw{to{transform:rotate(360deg)}}
+@keyframes aegis-ccw{to{transform:rotate(-360deg)}}
+@keyframes aegis-pulse{50%{opacity:.35}}
+@media (prefers-reduced-motion:reduce){.mark .ring-o,.mark .ring-i,.mark .core{animation:none}}
 h1{margin:0 0 .5rem;font-size:1.25rem;font-weight:650;letter-spacing:-.01em}
 p{margin:0;color:var(--muted);font-size:.9375rem;line-height:1.5}
 .bar-wrap{margin:1.35rem 0 .75rem;height:6px;background:var(--track);border-radius:999px;overflow:hidden}
 .bar{height:100%;width:8%;background:var(--accent);border-radius:999px;transition:width .18s ease-out,background-color .2s ease}
+#aegis-status{min-height:3em}
 .meta{font-size:.8125rem;color:var(--muted);font-variant-numeric:tabular-nums;min-height:1.25rem}
 .noscript{margin-top:1rem;padding:.75rem;border-radius:10px;border:1px solid var(--err);color:var(--err);font-size:.875rem}
+.logo{display:block;max-width:12rem;max-height:3rem;margin:0 auto .6rem;object-fit:contain}
+.site{margin:0 0 .25rem;font-size:.8125rem;font-weight:600;color:var(--muted);overflow-wrap:anywhere}
+.why{margin-top:1rem;font-size:.8125rem}
 .foot{margin-top:1.5rem;padding-top:1rem;border-top:1px solid var(--border);font-size:.75rem;color:var(--muted)}
+.foot a{color:inherit;font-weight:600;text-decoration:none}
+.foot a:hover{text-decoration:underline}
 </style>
 </head>
 <body>
 <!-- Aegis SHA-256 proof-of-work: find a counter so SHA-256(nonce ":" counter) has >= difficulty leading zero bits. -->
 <main class="card">
-<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
-<h1>Checking your browser&hellip;</h1>
-<p id="aegis-status">Completing an automatic security check before redirecting.</p>
+<svg id="aegis-mark" class="mark" viewBox="0 0 100 100" aria-hidden="true">
+<g class="ring ring-o" data-sym="120" data-dir="1"><circle cx="50" cy="50" r="34.9" pathLength="300" stroke-dasharray="90 10" transform="rotate(-84 50 50)"/></g>
+<g class="ring ring-i" data-sym="180" data-dir="-1"><circle cx="50" cy="50" r="20.2" pathLength="200" stroke-dasharray="88.5 11.5" transform="rotate(10.4 50 50)"/></g>
+<polygon class="core" points="50,39.8 58.83,44.9 58.83,55.1 50,60.2 41.17,55.1 41.17,44.9"/>
+</svg>
+{{if .Logo}}<img class="logo" src="{{.Logo}}" alt="">{{end}}
+<p class="site">{{.Name}}</p>
+<h1>One moment&hellip;</h1>
+<p id="aegis-status">Confirming this is a person, not an automated program. You&rsquo;ll continue on your own.</p>
 <div class="bar-wrap" role="progressbar" aria-label="Verification progress" aria-valuemin="0" aria-valuemax="100"><div id="aegis-bar" class="bar"></div></div>
 <p id="aegis-meta" class="meta"></p>
-<noscript><p class="noscript">JavaScript is required to complete this security check.</p></noscript>
-<form id="aegis-pow" method="POST" action="{{.VerifyURL}}" data-nonce="{{.Nonce}}" data-difficulty="{{.Difficulty}}">
+<p class="why">No CAPTCHA to solve: your browser does a small calculation that&rsquo;s quick for people and costly for bots.</p>
+<noscript><p class="noscript">This check needs JavaScript. Turn it on and reload the page.</p></noscript>
+<form id="aegis-pow" method="POST" action="{{.VerifyURL}}" data-nonce="{{.Nonce}}" data-difficulty="{{.Difficulty}}" data-alg="{{.Alg}}" data-mem="{{.Argon2MemKiB}}" data-time="{{.Argon2Time}}" data-par="{{.Argon2Parallelism}}" data-wasm-url="{{.WasmURL}}" data-fallback="{{.WasmFallback}}" data-fallback-difficulty="{{.FallbackDifficulty}}">
 <input type="hidden" name="token" value="{{.Token}}">
 <input type="hidden" name="solution" value="">
+<input type="hidden" name="signals" value="">
+<input type="hidden" name="fallback" value="">
 </form>
-<div class="foot">Protected by Aegis</div>
+{{if .Footer}}<div class="foot"><a href="https://github.com/doppelops/aegis" target="_blank" rel="noopener noreferrer">Protected by Aegis</a> &middot; open-source bot protection</div>{{end}}
 </main>
 <script>
 "use strict";
@@ -46,6 +72,14 @@ p{margin:0;color:var(--muted);font-size:.9375rem;line-height:1.5}
   var metaEl = document.getElementById("aegis-meta");
   var nonce = form.dataset.nonce;
   var bits = Number(form.dataset.difficulty);
+  var alg = form.dataset.alg || "pow-sha256";
+  var argonMem = Number(form.dataset.mem);
+  var argonTime = Number(form.dataset.time);
+  var argonPar = Number(form.dataset.par);
+  var wasmUrl = form.dataset.wasmUrl || "";
+  var fbPolicy = form.dataset.fallback || "";
+  var fbBits = Number(form.dataset.fallbackDifficulty);
+  var usingFallback = false;
   if (!(bits >= 1 && bits <= 32)) {
     statusEl.textContent = "Invalid challenge. Please reload the page.";
     barEl.style.backgroundColor = "var(--err)";
@@ -123,6 +157,7 @@ p{margin:0;color:var(--muted);font-size:.9375rem;line-height:1.5}
   var expected = Math.pow(2, bits);
   var totalHashes = 0;
   var done = false;
+  var solvedAt = 0;
   var activeThreads = 1;
   var workers = [];
   var blobURL = null;
@@ -147,15 +182,100 @@ p{margin:0;color:var(--muted);font-size:.9375rem;line-height:1.5}
     if (blobURL) { try { URL.revokeObjectURL(blobURL); } catch (_) {} blobURL = null; }
   }
 
+  // settle stops the spinning rings and turns each one forward to its nearest aligned position (gaps lined up),
+  // then marks the logo done (green core) or failed (red core).
+  function settle(state) {
+    var mark = document.getElementById("aegis-mark");
+    if (!mark) { return; }
+    var rings = mark.querySelectorAll(".ring");
+    for (var i = 0; i < rings.length; i++) {
+      var el = rings[i], sym = Number(el.getAttribute("data-sym")) || 360, dir = Number(el.getAttribute("data-dir")) || 1;
+      var m = getComputedStyle(el).transform, a = 0;
+      if (m && m !== "none") {
+        var v = m.slice(m.indexOf("(") + 1, -1).split(",");
+        a = Math.atan2(Number(v[1]), Number(v[0])) * 180 / Math.PI;
+      }
+      var r = ((a % sym) + sym) % sym;
+      var target = dir > 0 ? a + (r === 0 ? 0 : sym - r) : a - r;
+      el.style.animation = "none";
+      el.style.transform = "rotate(" + a + "deg)";
+      void el.getBoundingClientRect();
+      el.style.transition = "transform .45s cubic-bezier(.2,.9,.3,1.15)";
+      el.style.transform = "rotate(" + target + "deg)";
+    }
+    mark.classList.add(state);
+  }
+
+  // automationSignals reports whether this browser says it is being driven by an automation tool
+  // (the server's challenge.automation setting decides what to do). Nothing here identifies a person.
+  function automationSignals() {
+    try {
+      var names = ["__playwright__binding__", "__pwInitScripts", "_phantom", "callPhantom", "__nightmare", "domAutomation", "domAutomationController"];
+      var prefixes = ["cdc_", "$cdc_", "__webdriver", "__selenium", "__driver_"];
+      var found = names.filter(function (n) { return n in window; });
+      [window, document].forEach(function (obj) {
+        Object.getOwnPropertyNames(obj).forEach(function (key) {
+          if (prefixes.some(function (p) { return key.indexOf(p) === 0; })) { found.push(key); }
+        });
+      });
+      return JSON.stringify({
+        wd: navigator.webdriver === true,
+        hl: /HeadlessChrome/i.test(navigator.userAgent),
+        ag: found.slice(0, 4).map(function (n) { return n.slice(0, 48); }),
+        zw: window.outerWidth === 0 || window.outerHeight === 0,
+        nl: !navigator.languages || navigator.languages.length === 0
+      });
+    } catch (_) {
+      return "";
+    }
+  }
+
   function finish(sol) {
     if (done) { return; }
     done = true;
     cleanup();
+    settle("done");
+    solvedAt = performance.now();
     barEl.style.width = "100%";
     barEl.style.backgroundColor = "var(--ok)";
-    statusEl.textContent = "Verified. Redirecting…";
+    statusEl.textContent = "Done. Taking you to the page…";
     form.elements.solution.value = String(sol);
-    form.submit();
+    form.elements.signals.value = automationSignals();
+    form.elements.fallback.value = usingFallback ? "1" : "";
+    submit(String(sol));
+  }
+
+  // Post the solution with fetch() and navigate ourselves. A form POST would make Chrome apply this page's
+  // form-action CSP to the origin's own redirects after the 303 and cancel any that leave this host.
+  function submit(sol) {
+    if (typeof fetch !== "function" || typeof URLSearchParams !== "function") { form.submit(); return; }
+    var body = new URLSearchParams();
+    body.set("token", form.elements.token.value);
+    body.set("solution", sol);
+    body.set("signals", form.elements.signals.value);
+    if (usingFallback) { body.set("fallback", "1"); }
+    fetch(form.action, {method: "POST", body: body, credentials: "same-origin", cache: "no-store", redirect: "error", headers: {"Accept": "application/json"}})
+      .then(function (res) {
+        if (!res.ok) { failed(); return; }
+        return res.json().then(function (d) { go(d && d.next); }, function () { location.reload(); });
+      }, function () { form.submit(); });
+  }
+
+  function go(next) {
+    var dest = "/";
+    try {
+      var u = new URL(String(next), location.href);
+      if (u.protocol === "https:" || u.protocol === "http:") { dest = u.href; }
+    } catch (_) {}
+    // Let the rings finish locking in (about half a second) before leaving.
+    setTimeout(function () { location.replace(dest); }, Math.max(0, solvedAt + 500 - performance.now()));
+  }
+
+  function failed() {
+    var mark = document.getElementById("aegis-mark");
+    if (mark) { mark.classList.remove("done"); mark.classList.add("failed"); }
+    barEl.style.backgroundColor = "var(--err)";
+    statusEl.textContent = "The check didn’t go through. Reload the page to try again.";
   }
 
   function solveSingleThread() {
@@ -228,8 +348,126 @@ p{margin:0;color:var(--muted);font-size:.9375rem;line-height:1.5}
     }
   }
 
+  function handleWasmUnavailable() {
+    if (done) { return; }
+    if ((fbPolicy === "sha256" || fbPolicy === "sha256_harder") && fbBits >= 1 && fbBits <= 32) {
+      usingFallback = true;
+      bits = fbBits;
+      expected = Math.pow(2, bits);
+      startWorkers();
+      return;
+    }
+    done = true;
+    cleanup();
+    settle("failed");
+    barEl.style.backgroundColor = "var(--err)";
+    statusEl.textContent = "This check needs WebAssembly. Turn it on and reload the page.";
+  }
+
+  function solveWasmSingleThread(mod) {
+    if (done) { return; }
+    cleanup();
+    activeThreads = 1;
+    WebAssembly.instantiate(mod, {}).then(function (inst) {
+      if (done) { return; }
+      var ex = inst.exports;
+      var nb = new TextEncoder().encode(nonce);
+      var ptr = ex.alloc(nb.length);
+      if (!ptr) { throw new Error("alloc"); }
+      new Uint8Array(ex.memory.buffer, ptr, nb.length).set(nb);
+      var counter = 0, batch = 2;
+      function step() {
+        try {
+          if (done || counter >= Number.MAX_SAFE_INTEGER) { ex.dealloc(ptr, nb.length); return; }
+          var lo = counter >>> 0;
+          var hi = Math.floor(counter / 4294967296) >>> 0;
+          var hit = ex.solve_batch(ptr, nb.length, lo, hi, batch, argonMem, argonTime, argonPar, bits);
+          if (hit >= 0) { ex.dealloc(ptr, nb.length); finish(counter + hit); return; }
+          if (hit === -2) { ex.dealloc(ptr, nb.length); handleWasmUnavailable(); return; }
+          counter += batch;
+          updateUI(batch);
+          setTimeout(step, 0);
+        } catch (_) {
+          try { ex.dealloc(ptr, nb.length); } catch (_) {}
+          handleWasmUnavailable();
+        }
+      }
+      step();
+    }).catch(function () { handleWasmUnavailable(); });
+  }
+
+  function startArgon2Workers() {
+    if (!(argonMem >= 1024 && argonTime >= 1 && argonPar >= 1) ||
+        typeof WebAssembly !== "object" || typeof WebAssembly.compile !== "function" ||
+        typeof fetch !== "function" || !wasmUrl) {
+      handleWasmUnavailable();
+      return;
+    }
+    fetch(wasmUrl, {credentials: "same-origin"}).then(function (res) {
+      if (!res.ok) { throw new Error("wasm fetch"); }
+      return res.arrayBuffer();
+    }).then(function (buf) {
+      return WebAssembly.compile(buf);
+    }).then(function (mod) {
+      if (done) { return; }
+      if (typeof Worker !== "function" || typeof Blob !== "function" || typeof URL === "undefined" || typeof URL.createObjectURL !== "function") {
+        solveWasmSingleThread(mod);
+        return;
+      }
+      var cap = argonMem >= 8192 ? 2 : 4;
+      var threads = Math.max(1, Math.min(Math.floor(Number(navigator.hardwareConcurrency) || 2), cap));
+      var batch = 4;
+      var src = "\"use strict\";\n" +
+        "self.onmessage = async function (ev) {\n" +
+        "  try {\n" +
+        "    var d = ev.data;\n" +
+        "    var inst = await WebAssembly.instantiate(d.mod, {});\n" +
+        "    var ex = inst.exports;\n" +
+        "    var nb = new TextEncoder().encode(d.nonce);\n" +
+        "    var ptr = ex.alloc(nb.length);\n" +
+        "    if (!ptr) { throw new Error('alloc'); }\n" +
+        "    new Uint8Array(ex.memory.buffer, ptr, nb.length).set(nb);\n" +
+        "    try {\n" +
+        "      for (var base = d.start; base < Number.MAX_SAFE_INTEGER; base += d.stride) {\n" +
+        "        var lo = base >>> 0;\n" +
+        "        var hi = Math.floor(base / 4294967296) >>> 0;\n" +
+        "        var hit = ex.solve_batch(ptr, nb.length, lo, hi, d.batch, d.mem, d.passes, d.par, d.bits);\n" +
+        "        if (hit >= 0) { self.postMessage({t: 's', sol: base + hit}); return; }\n" +
+        "        if (hit === -2) { throw new Error('argon2'); }\n" +
+        "        self.postMessage({t: 'p', n: d.batch});\n" +
+        "      }\n" +
+        "    } finally {\n" +
+        "      ex.dealloc(ptr, nb.length);\n" +
+        "    }\n" +
+        "  } catch (_) {\n" +
+        "    self.postMessage({t: 'e'});\n" +
+        "  }\n" +
+        "};\n";
+      blobURL = URL.createObjectURL(new Blob([src], {type: "application/javascript"}));
+      activeThreads = threads;
+      var fellBack = false;
+      for (var w = 0; w < threads; w++) {
+        var wk = new Worker(blobURL);
+        wk.onmessage = function (ev) {
+          if (done) { return; }
+          if (ev.data.t === "s") { finish(ev.data.sol); }
+          else if (ev.data.t === "p") { updateUI(ev.data.n); }
+          else if (ev.data.t === "e" && !fellBack) { fellBack = true; solveWasmSingleThread(mod); }
+        };
+        wk.onerror = function (err) {
+          if (err && err.preventDefault) { err.preventDefault(); }
+          if (!done && !fellBack) { fellBack = true; solveWasmSingleThread(mod); }
+        };
+        workers.push(wk);
+        wk.postMessage({mod: mod, nonce: nonce, start: w * batch, stride: threads * batch, batch: batch, mem: argonMem, passes: argonTime, par: argonPar, bits: bits});
+      }
+    }).catch(function () {
+      handleWasmUnavailable();
+    });
+  }
+
   window.addEventListener("pagehide", cleanup);
-  startWorkers();
+  if (alg === "pow-argon2id") { startArgon2Workers(); } else { startWorkers(); }
 })();
 </script>
 </body>

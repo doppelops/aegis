@@ -102,6 +102,8 @@ func TestProxyRecordsOriginStatusAndChallengeOutcomesInline(t *testing.T) {
 	for _, path := range []string{"/ok", "/missing", "/challenge/me", "/verify"} {
 		doRequest(h, "example.com", path)
 	}
+	// A submission (POST) that fails verification is a challenge failure; the tokenless GET above is a probe.
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "http://example.com/verify", nil))
 	// Non-browser fallback (issued=false) must NOT feed RecordEvent so API 429s never accumulate abandon water.
 	apiReq := httptest.NewRequest(http.MethodGet, "http://example.com/challenge/me", nil)
 	apiReq.Header.Set("Accept", "*/*")
@@ -121,7 +123,7 @@ func TestProxyRecordsOriginStatusAndChallengeOutcomesInline(t *testing.T) {
 	if want := []int{http.StatusOK, http.StatusNotFound}; !slices.Equal(rec.statuses, want) {
 		t.Fatalf("recorded statuses = %v, want %v (challenged/verify responses are not origin statuses)", rec.statuses, want)
 	}
-	if want := []engine.EventKind{engine.EventChallengeIssued, engine.EventChallengeFailed}; !slices.Equal(rec.kinds, want) {
+	if want := []engine.EventKind{engine.EventChallengeIssued, engine.EventVerifyProbe, engine.EventChallengeFailed}; !slices.Equal(rec.kinds, want) {
 		t.Fatalf("recorded events = %v, want %v", rec.kinds, want)
 	}
 }

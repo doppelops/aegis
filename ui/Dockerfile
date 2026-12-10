@@ -12,7 +12,8 @@ FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS bff-builder
 ARG TARGETOS=linux
 ARG TARGETARCH=amd64
 WORKDIR /src
-COPY server/go.mod ./
+COPY server/go.mod server/go.sum ./
+RUN go mod download
 COPY server/*.go ./
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/aegis-ui .
 

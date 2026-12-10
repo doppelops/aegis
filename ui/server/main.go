@@ -3,11 +3,10 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"context"
-	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
@@ -15,8 +14,10 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"html"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -34,16 +35,29 @@ import (
 )
 
 const (
-	cookiePlainName   = "aegis_ui_session"
-	cookieSecureName  = "__Host-aegis_ui_session"
-	sessionTTL        = 12 * time.Hour
-	maxLoginBodyBytes = 4 << 10
-	maxSecretBytes    = 64 << 10
-	maxPEMBytes       = 1 << 20
-	maxLoginFailures  = 10
-	loginWindow       = time.Minute
-	uiCSP             = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'"
+	cookiePlainName        = "aegis_ui_session"
+	cookieSecureName       = "__Host-aegis_ui_session"
+	sessionTTL             = 12 * time.Hour
+	maxLoginBodyBytes      = 4 << 10
+	maxSecretBytes         = 64 << 10
+	maxPEMBytes            = 1 << 20
+	maxLoginFailures       = 10
+	maxLoginGlobalFailures = 100
+	maxPasskeyBeginPerIP   = 20
+	maxPasskeyBeginGlobal  = 400
+	maxRateLimitTrackedIPs = 4096
+	loginWindow            = time.Minute
+	maxHostWarnsPerWindow  = 5
+	hostWarnWindow         = time.Minute
+	maxDisplayHostLen      = 253
+	uiCSP                  = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'"
+	disallowedHostStyle    = `body{font-family:system-ui,-apple-system,sans-serif;max-width:42rem;margin:3rem auto;padding:0 1.25rem;line-height:1.5;color:#111;background:#fafafa}h1{font-size:1.35rem;margin-bottom:.5rem}code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;background:#eee;border-radius:4px}code{padding:.1rem .35rem}pre{padding:.75rem 1rem;overflow-x:auto}`
 )
+
+var disallowedHostCSP = sync.OnceValue(func() string {
+	sum := sha256.Sum256([]byte(disallowedHostStyle))
+	return "default-src 'none'; style-src 'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+})
 
 type config struct {
 	listen         string
@@ -60,28 +74,42 @@ type config struct {
 	staticDir      string
 	password       string
 	passwordFile   string
+	roPassword     string
+	roPasswordFile string
+	authConfig     string
 	allowedHosts   string
+	trustedProxies string
 	cookieSecure   string
 	allowAnonymous bool
+	oidcHTTP       *http.Client
 }
 
 type server struct {
-	authRequired bool
-	passHash     [32]byte
-	hmacKey      [32]byte
-	sessionEpoch atomic.Uint64
-	cookieSecure bool
-	allowedHosts map[string]struct{}
-	proxy        *httputil.ReverseProxy
-	staticRoot   *os.Root
-	logger       *slog.Logger
+	auth           *authState
+	hmacKey        [32]byte
+	sessionEpoch   atomic.Uint64
+	cookieSecure   bool
+	allowedHosts   map[string]struct{}
+	trustedProxies []netip.Prefix
+	proxy          *httputil.ReverseProxy
+	staticRoot     *os.Root
+	logger         *slog.Logger
+	now            func() time.Time
 
-	loginMu    sync.Mutex
-	loginFails int
-	loginReset time.Time
+	loginSlots          chan struct{}
+	loginLimiter        *ipWindowLimiter
+	passkeyBeginLimiter *ipWindowLimiter
+
+	hostWarnMu         sync.Mutex
+	hostWarnCount      int
+	hostWarnSuppressed int
+	hostWarnReset      time.Time
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "hash-password" {
+		os.Exit(runHashPassword(os.Stdin, os.Stdout, os.Stderr))
+	}
 	cfg := parseFlags()
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	h, err := newServer(cfg, logger)
@@ -106,7 +134,7 @@ func main() {
 		defer cancel()
 		_ = srv.Shutdown(shutCtx)
 	}()
-	logger.Info("aegis-ui listening", "addr", cfg.listen, "auth_required", h.authRequired)
+	logger.Info("aegis-ui listening", "addr", cfg.listen, "auth_required", h.auth.required)
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		logger.Error("aegis-ui serve failed", "error", err)
 		os.Exit(1)
@@ -129,7 +157,11 @@ func parseFlags() config {
 	flag.StringVar(&c.staticDir, "static-dir", envOr("AEGIS_UI_STATIC_DIR", "./dist"), "Compiled SPA static directory")
 	flag.StringVar(&c.password, "password", os.Getenv("AEGIS_UI_PASSWORD"), "Optional operator login password")
 	flag.StringVar(&c.passwordFile, "password-file", os.Getenv("AEGIS_UI_PASSWORD_FILE"), "Optional file holding operator login password")
+	flag.StringVar(&c.roPassword, "readonly-password", os.Getenv("AEGIS_UI_READONLY_PASSWORD"), "Optional read-only operator login password")
+	flag.StringVar(&c.roPasswordFile, "readonly-password-file", os.Getenv("AEGIS_UI_READONLY_PASSWORD_FILE"), "Optional file holding read-only operator login password")
+	flag.StringVar(&c.authConfig, "auth-config", os.Getenv("AEGIS_UI_AUTH_CONFIG"), "Optional YAML file defining console users and auth methods")
 	flag.StringVar(&c.allowedHosts, "allowed-hosts", os.Getenv("AEGIS_UI_ALLOWED_HOSTS"), "Comma-separated extra allowed Host headers (beyond loopback)")
+	flag.StringVar(&c.trustedProxies, "trusted-proxies", os.Getenv("AEGIS_UI_TRUSTED_PROXIES"), "Comma-separated trusted proxy IPs or CIDRs whose X-Forwarded-For is honored for login rate limits")
 	flag.StringVar(&c.cookieSecure, "cookie-secure", os.Getenv("AEGIS_UI_COOKIE_SECURE"), "Set Secure session cookie (auto: true for non-loopback, false for loopback)")
 	flag.BoolVar(&c.allowAnonymous, "allow-anonymous", os.Getenv("AEGIS_UI_ALLOW_ANONYMOUS") == "true", "Allow non-loopback bind without built-in password")
 	flag.Parse()
@@ -141,12 +173,12 @@ func newServer(cfg config, logger *slog.Logger) (*server, error) {
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
 	loopback := isLoopbackListen(cfg.listen)
-	pw, err := resolveOptionalSecret(cfg.password, cfg.passwordFile, false)
+	auth, err := loadAuthState(cfg)
 	if err != nil {
-		return nil, fmt.Errorf("ui password: %w", err)
+		return nil, err
 	}
-	if !loopback && pw == "" && !cfg.allowAnonymous {
-		return nil, errors.New("non-loopback listen requires AEGIS_UI_PASSWORD/_FILE or explicit AEGIS_UI_ALLOW_ANONYMOUS=true")
+	if !loopback && !auth.required && !cfg.allowAnonymous {
+		return nil, errors.New("non-loopback listen requires AEGIS_UI_PASSWORD/_FILE, AEGIS_UI_AUTH_CONFIG, or explicit AEGIS_UI_ALLOW_ANONYMOUS=true")
 	}
 	aegisToken, err := resolveOptionalSecret(cfg.tokenEnv, cfg.tokenFile, true)
 	if err != nil {
@@ -154,6 +186,10 @@ func newServer(cfg config, logger *slog.Logger) (*server, error) {
 	}
 	if strings.ContainsAny(aegisToken, "\r\n") {
 		return nil, errors.New("aegis token must not contain newlines")
+	}
+	trustedProxies, err := parseTrustedProxies(cfg.trustedProxies)
+	if err != nil {
+		return nil, err
 	}
 	rp, err := buildReverseProxy(cfg, aegisToken)
 	if err != nil {
@@ -164,23 +200,26 @@ func newServer(cfg config, logger *slog.Logger) (*server, error) {
 		return nil, fmt.Errorf("open static dir: %w", err)
 	}
 	cookieSecure := !loopback
-	if cfg.cookieSecure == "true" {
+	switch cfg.cookieSecure {
+	case "true":
 		cookieSecure = true
-	} else if cfg.cookieSecure == "false" {
+	case "false":
 		cookieSecure = false
 	}
 	s := &server{
-		authRequired: pw != "",
-		cookieSecure: cookieSecure,
-		allowedHosts: parseAllowedHosts(cfg.allowedHosts),
-		proxy:        rp,
-		staticRoot:   root,
-		logger:       logger,
+		auth:                auth,
+		cookieSecure:        cookieSecure,
+		allowedHosts:        parseAllowedHosts(cfg.allowedHosts),
+		trustedProxies:      trustedProxies,
+		proxy:               rp,
+		staticRoot:          root,
+		logger:              logger,
+		now:                 time.Now,
+		loginSlots:          make(chan struct{}, maxConcurrentLogins),
+		loginLimiter:        newIPWindowLimiter(loginWindow, maxLoginFailures, maxLoginGlobalFailures),
+		passkeyBeginLimiter: newIPWindowLimiter(loginWindow, maxPasskeyBeginPerIP, maxPasskeyBeginGlobal),
 	}
 	s.sessionEpoch.Store(1)
-	if s.authRequired {
-		s.passHash = sha256.Sum256([]byte(pw))
-	}
 	if _, err := rand.Read(s.hmacKey[:]); err != nil {
 		_ = root.Close()
 		return nil, fmt.Errorf("init session key: %w", err)
@@ -200,7 +239,8 @@ func buildReverseProxy(cfg config, aegisToken string) (*httputil.ReverseProxy, e
 		cfg.caCertPEM != "" || cfg.clientCertPEM != "" || cfg.clientKeyPEM != ""
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.Proxy = nil
-	tr.ResponseHeaderTimeout = 10 * time.Second
+	// Exceeds Aegis's 20s integration probe timeout (POST /api/v1/integrations/test) so slow API tests do not 502.
+	tr.ResponseHeaderTimeout = 25 * time.Second
 
 	var target *url.URL
 	if cfg.aegisSocket != "" {
@@ -246,12 +286,19 @@ func buildReverseProxy(cfg config, aegisToken string) (*httputil.ReverseProxy, e
 			pr.Out.Header.Del("Cookie")
 			pr.Out.Header.Del("Origin")
 			pr.Out.Header.Del("Authorization")
+			if pr.In.URL.Path == "/api/v1/capabilities" {
+				pr.Out.Header.Del("Accept-Encoding")
+			}
 			if aegisToken != "" {
 				pr.Out.Header.Set("Authorization", "Bearer "+aegisToken)
 			}
 		},
 		ModifyResponse: func(resp *http.Response) error {
 			resp.Header.Del("Set-Cookie")
+			if role, _ := resp.Request.Context().Value(ctxRoleKey{}).(string); role == roleReadOnly &&
+				resp.StatusCode == http.StatusOK && resp.Request.URL.Path == "/api/v1/capabilities" {
+				return maskReadOnlyCapabilities(resp)
+			}
 			return nil
 		},
 	}, nil
@@ -363,7 +410,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Security-Policy", uiCSP)
 
 	if !s.isAllowedHost(r.Host) {
-		writeNoStoreJSON(w, http.StatusForbidden, map[string]string{"error": "disallowed Host header"})
+		s.handleDisallowedHost(w, r)
 		return
 	}
 	if isMutatingMethod(r.Method) && !s.checkSameOrigin(r) {
@@ -372,89 +419,281 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case r.URL.Path == "/auth/me" && r.Method == http.MethodGet:
-		writeNoStoreJSON(w, http.StatusOK, map[string]bool{"auth_required": s.authRequired, "authenticated": s.isAuthenticated(r)})
+		claims, authed := s.authenticate(r)
+		writeNoStoreJSON(w, http.StatusOK, s.authMePayload(claims, authed))
 	case r.URL.Path == "/auth/login" && r.Method == http.MethodPost:
 		s.handleLogin(w, r)
 	case r.URL.Path == "/auth/logout" && r.Method == http.MethodPost:
-		s.sessionEpoch.Add(1)
+		if claims, ok := s.authenticate(r); ok && claims.ID != "" {
+			s.revokeSession(claims.Subject, claims.ID, claims.Exp, s.currentTime().Unix())
+		}
 		s.clearSessionCookie(w)
 		w.Header().Set("Cache-Control", "no-store, private")
 		w.WriteHeader(http.StatusNoContent)
+	case r.URL.Path == "/auth/oidc/login" && r.Method == http.MethodGet:
+		s.handleOIDCLogin(w, r)
+	case r.URL.Path == "/auth/oidc/callback" && r.Method == http.MethodGet:
+		s.handleOIDCCallback(w, r)
+	case r.URL.Path == "/auth/passkeys" || strings.HasPrefix(r.URL.Path, "/auth/passkey/"):
+		s.handlePasskeyRoute(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/v1/"):
-		if !isSafeAPIPath(r.URL) {
-			writeNoStoreJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid API path"})
-			return
-		}
-		if !s.isAuthenticated(r) {
-			writeNoStoreJSON(w, http.StatusUnauthorized, map[string]string{"error": "authentication required"})
-			return
-		}
-		s.proxy.ServeHTTP(w, r)
+		s.handleAPIProxy(w, r)
 	default:
 		s.serveStatic(w, r)
 	}
 }
 
+func isEventStreamRequest(r *http.Request) bool {
+	return r.URL.Path == "/api/v1/events" &&
+		(r.URL.Query().Get("stream") == "1" || strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/event-stream"))
+}
+
+func (s *server) handleAPIProxy(w http.ResponseWriter, r *http.Request) {
+	if !isSafeAPIPath(r.URL) {
+		writeNoStoreJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid API path"})
+		return
+	}
+	claims, ok := s.authenticate(r)
+	if !ok {
+		writeNoStoreJSON(w, http.StatusUnauthorized, map[string]string{"error": "authentication required"})
+		return
+	}
+	if !roleAllowsAPI(claims.Role, r.Method, path.Clean(r.URL.Path)) {
+		writeNoStoreJSON(w, http.StatusForbidden, map[string]string{"error": "read-only role cannot perform this action"})
+		return
+	}
+	proxyReq := r.WithContext(context.WithValue(r.Context(), ctxRoleKey{}, claims.Role))
+	if s.auth.required && isEventStreamRequest(r) && claims.ID != "" {
+		streamCtx, cancel := context.WithDeadline(proxyReq.Context(), time.Unix(claims.Exp, 0))
+		seq := s.registerSSEStream(claims.Subject, claims.ID, claims.PasskeyID, cancel)
+		defer func() {
+			cancel()
+			s.unregisterSSEStream(seq)
+		}()
+		proxyReq = proxyReq.WithContext(streamCtx)
+	}
+	s.proxy.ServeHTTP(w, proxyReq)
+}
+
 func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
-	if !s.authRequired {
-		writeNoStoreJSON(w, http.StatusOK, map[string]bool{"auth_required": false, "authenticated": true})
+	if !s.auth.required {
+		writeNoStoreJSON(w, http.StatusOK, s.authMePayload(sessionClaims{User: "anonymous", Role: roleAdmin, Via: "none"}, true))
 		return
 	}
-	if !s.allowLoginAttempt() {
-		writeNoStoreJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many failed logins; retry later"})
-		return
-	}
-	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(5 * time.Second))
+	_ = http.NewResponseController(w).SetReadDeadline(s.currentTime().Add(5 * time.Second))
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxLoginBodyBytes+1))
 	if err != nil || len(body) > maxLoginBodyBytes {
 		writeNoStoreJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
 		return
 	}
 	var req struct {
+		Username string `json:"username"`
 		Password string `json:"password"`
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
 		writeNoStoreJSON(w, http.StatusBadRequest, map[string]string{"error": "malformed JSON"})
 		return
 	}
-	got := sha256.Sum256([]byte(req.Password))
-	if subtle.ConstantTimeCompare(got[:], s.passHash[:]) != 1 {
-		s.recordLoginFailure()
+	ip := s.clientIPKey(r)
+	if !s.admitLoginAttempt(ip) {
+		writeNoStoreJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many failed logins; retry later"})
+		return
+	}
+	select {
+	case s.loginSlots <- struct{}{}:
+		defer func() { <-s.loginSlots }()
+	default:
+		s.refundLoginAttempt(ip)
+		writeNoStoreJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "too many concurrent logins; retry shortly"})
+		return
+	}
+	acct, ok := s.verifyPasswordLogin(req.Username, req.Password)
+	if !ok {
 		s.logger.Warn("aegis-ui login rejected")
 		writeNoStoreJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid credentials"})
 		return
 	}
-	exp := time.Now().Add(sessionTTL).Unix()
-	http.SetCookie(w, &http.Cookie{
-		Name:     s.cookieName(),
-		Value:    s.signSession(s.sessionEpoch.Load(), exp),
-		Path:     "/",
-		HttpOnly: true,
-		Secure:   s.cookieSecure,
-		SameSite: http.SameSiteStrictMode,
-		MaxAge:   int(sessionTTL.Seconds()),
-	})
-	writeNoStoreJSON(w, http.StatusOK, map[string]bool{"auth_required": true, "authenticated": true})
+	s.refundLoginAttempt(ip)
+	s.mintSessionCookie(w, "pw:"+strings.ToLower(acct.username), acct.username, acct.role, "password")
+	writeNoStoreJSON(w, http.StatusOK, s.authMePayload(sessionClaims{User: acct.username, Role: acct.role, Via: "password"}, true))
 }
 
-func (s *server) allowLoginAttempt() bool {
-	s.loginMu.Lock()
-	defer s.loginMu.Unlock()
-	now := time.Now()
-	if now.After(s.loginReset) {
-		s.loginFails, s.loginReset = 0, now.Add(loginWindow)
-	}
-	return s.loginFails < maxLoginFailures
+type ipRateWindow struct {
+	count int
+	reset time.Time
 }
 
-func (s *server) recordLoginFailure() {
-	s.loginMu.Lock()
-	now := time.Now()
-	if now.After(s.loginReset) {
-		s.loginFails, s.loginReset = 0, now.Add(loginWindow)
+type ipWindowLimiter struct {
+	mu          sync.Mutex
+	window      time.Duration
+	perIPLimit  int
+	globalLimit int
+	entries     map[string]ipRateWindow
+	global      ipRateWindow
+}
+
+func newIPWindowLimiter(window time.Duration, perIPLimit, globalLimit int) *ipWindowLimiter {
+	return &ipWindowLimiter{
+		window:      window,
+		perIPLimit:  perIPLimit,
+		globalLimit: globalLimit,
+		entries:     make(map[string]ipRateWindow),
 	}
-	s.loginFails++
-	s.loginMu.Unlock()
+}
+
+func (l *ipWindowLimiter) admit(ip string, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.global.reset.IsZero() || !now.Before(l.global.reset) {
+		l.global = ipRateWindow{reset: now.Add(l.window)}
+	}
+	e, exists := l.entries[ip]
+	if !exists || !now.Before(e.reset) {
+		e = ipRateWindow{reset: now.Add(l.window)}
+	}
+	if e.count >= l.perIPLimit {
+		return false
+	}
+	// Never let a global flood from other IPs lock out a clean client with 0 failures of its own.
+	if e.count > 0 && l.global.count >= l.globalLimit {
+		return false
+	}
+	if !exists && len(l.entries) >= maxRateLimitTrackedIPs {
+		maps.DeleteFunc(l.entries, func(_ string, w ipRateWindow) bool { return !now.Before(w.reset) })
+		if len(l.entries) >= maxRateLimitTrackedIPs {
+			evictOldestWindow(l.entries)
+		}
+	}
+	e.count++
+	l.entries[ip] = e
+	l.global.count++
+	return true
+}
+
+func evictOldestWindow(entries map[string]ipRateWindow) {
+	var oldestKey string
+	var oldestReset time.Time
+	for k, w := range entries {
+		if oldestKey == "" || w.reset.Before(oldestReset) {
+			oldestKey, oldestReset = k, w.reset
+		}
+	}
+	if oldestKey != "" {
+		delete(entries, oldestKey)
+	}
+}
+
+func (l *ipWindowLimiter) refund(ip string, now time.Time) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if e, ok := l.entries[ip]; ok && now.Before(e.reset) && e.count > 0 {
+		e.count--
+		if e.count == 0 {
+			delete(l.entries, ip)
+		} else {
+			l.entries[ip] = e
+		}
+	}
+	if !l.global.reset.IsZero() && now.Before(l.global.reset) && l.global.count > 0 {
+		l.global.count--
+	}
+}
+
+func (l *ipWindowLimiter) countFor(ip string, now time.Time) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if e, ok := l.entries[ip]; ok && now.Before(e.reset) {
+		return e.count
+	}
+	return 0
+}
+
+func (s *server) clientIPKey(r *http.Request) string {
+	host := r.RemoteAddr
+	if h, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		host = h
+	}
+	addr, err := netip.ParseAddr(strings.TrimSpace(host))
+	if err != nil {
+		return cmp.Or(strings.TrimSpace(host), "unknown")
+	}
+	addr = addr.Unmap()
+	if isTrustedProxy(addr, s.trustedProxies) {
+		if fwd, ok := extractForwardedClientIP(r.Header.Values("X-Forwarded-For"), s.trustedProxies); ok {
+			addr = fwd
+		}
+	}
+	if addr.Is6() {
+		if p, pErr := addr.Prefix(64); pErr == nil {
+			return p.Masked().String()
+		}
+	}
+	return addr.String()
+}
+
+func parseTrustedProxies(raw string) ([]netip.Prefix, error) {
+	var out []netip.Prefix
+	for part := range strings.SplitSeq(raw, ",") {
+		s := strings.TrimSpace(part)
+		if s == "" {
+			continue
+		}
+		if strings.Contains(s, "/") {
+			p, err := netip.ParsePrefix(s)
+			if err != nil {
+				return nil, fmt.Errorf("invalid trusted-proxies CIDR %q: %w", s, err)
+			}
+			out = append(out, p.Masked())
+			continue
+		}
+		addr, err := netip.ParseAddr(s)
+		if err != nil {
+			return nil, fmt.Errorf("invalid trusted-proxies IP %q: %w", s, err)
+		}
+		addr = addr.Unmap()
+		out = append(out, netip.PrefixFrom(addr, addr.BitLen()))
+	}
+	return out, nil
+}
+
+func isTrustedProxy(addr netip.Addr, proxies []netip.Prefix) bool {
+	for _, p := range proxies {
+		if p.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+// extractForwardedClientIP returns the right-most untrusted IP from X-Forwarded-For headers.
+func extractForwardedClientIP(headers []string, proxies []netip.Prefix) (netip.Addr, bool) {
+	var parts []string
+	for _, h := range headers {
+		for p := range strings.SplitSeq(h, ",") {
+			if s := strings.TrimSpace(p); s != "" {
+				parts = append(parts, s)
+			}
+		}
+	}
+	for i := len(parts) - 1; i >= 0; i-- {
+		addr, err := netip.ParseAddr(parts[i])
+		if err != nil {
+			return netip.Addr{}, false
+		}
+		addr = addr.Unmap()
+		if !isTrustedProxy(addr, proxies) {
+			return addr, true
+		}
+	}
+	return netip.Addr{}, false
+}
+
+func (s *server) admitLoginAttempt(ip string) bool {
+	return s.loginLimiter.admit(ip, s.currentTime())
+}
+
+func (s *server) refundLoginAttempt(ip string) {
+	s.loginLimiter.refund(ip, s.currentTime())
 }
 
 func (s *server) cookieName() string {
@@ -469,43 +708,6 @@ func (s *server) clearSessionCookie(w http.ResponseWriter) {
 		Name: s.cookieName(), Value: "", Path: "/", HttpOnly: true, Secure: s.cookieSecure,
 		SameSite: http.SameSiteStrictMode, MaxAge: -1,
 	})
-}
-
-func (s *server) signSession(epoch uint64, exp int64) string {
-	msg := strconv.FormatUint(epoch, 10) + ":" + strconv.FormatInt(exp, 10)
-	mac := hmac.New(sha256.New, s.hmacKey[:])
-	_, _ = mac.Write([]byte(msg))
-	return msg + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
-}
-
-func (s *server) isAuthenticated(r *http.Request) bool {
-	if !s.authRequired {
-		return true
-	}
-	c, err := r.Cookie(s.cookieName())
-	if err != nil {
-		return false
-	}
-	payload, sigB64, ok := strings.Cut(c.Value, ".")
-	if !ok {
-		return false
-	}
-	epochStr, expStr, ok := strings.Cut(payload, ":")
-	if !ok {
-		return false
-	}
-	epoch, err1 := strconv.ParseUint(epochStr, 10, 64)
-	exp, err2 := strconv.ParseInt(expStr, 10, 64)
-	if err1 != nil || err2 != nil || epoch != s.sessionEpoch.Load() || time.Now().Unix() > exp {
-		return false
-	}
-	sig, err := base64.RawURLEncoding.DecodeString(sigB64)
-	if err != nil {
-		return false
-	}
-	mac := hmac.New(sha256.New, s.hmacKey[:])
-	_, _ = mac.Write([]byte(payload))
-	return hmac.Equal(sig, mac.Sum(nil))
 }
 
 func (s *server) serveStatic(w http.ResponseWriter, r *http.Request) {
@@ -523,15 +725,173 @@ func (s *server) serveStatic(w http.ResponseWriter, r *http.Request) {
 	http.ServeFileFS(w, r, s.staticRoot.FS(), "index.html")
 }
 
-func (s *server) isAllowedHost(rawHost string) bool {
-	host := rawHost
-	if h, _, err := net.SplitHostPort(rawHost); err == nil {
+func (s *server) currentTime() time.Time {
+	if s.now != nil {
+		return s.now()
+	}
+	return time.Now()
+}
+
+func (s *server) handleDisallowedHost(w http.ResponseWriter, r *http.Request) {
+	displayHost, allowHost := sanitizeHostForDisplay(r.Host)
+	s.logDisallowedHost(displayHost, allowHost)
+	if acceptsHTML(r) {
+		writeDisallowedHostHTML(w, r, displayHost, allowHost)
+		return
+	}
+	w.Header().Set("Vary", "Accept")
+	writeNoStoreJSON(w, http.StatusForbidden, map[string]string{"error": "disallowed Host header"})
+}
+
+func (s *server) logDisallowedHost(displayHost, allowHost string) {
+	now := s.currentTime()
+	s.hostWarnMu.Lock()
+	var suppressed int
+	if s.hostWarnReset.IsZero() || !now.Before(s.hostWarnReset) {
+		suppressed = s.hostWarnSuppressed
+		s.hostWarnCount = 0
+		s.hostWarnSuppressed = 0
+		s.hostWarnReset = now.Add(hostWarnWindow)
+	}
+	if s.hostWarnCount >= maxHostWarnsPerWindow {
+		s.hostWarnSuppressed++
+		s.hostWarnMu.Unlock()
+		return
+	}
+	s.hostWarnCount++
+	s.hostWarnMu.Unlock()
+
+	if suppressed > 0 {
+		s.logger.Warn("aegis-ui rejected disallowed Host header",
+			"host", displayHost,
+			"allow_env", "AEGIS_UI_ALLOWED_HOSTS="+allowHost,
+			"suppressed", suppressed,
+		)
+		return
+	}
+	s.logger.Warn("aegis-ui rejected disallowed Host header",
+		"host", displayHost,
+		"allow_env", "AEGIS_UI_ALLOWED_HOSTS="+allowHost,
+	)
+}
+
+func writeDisallowedHostHTML(w http.ResponseWriter, r *http.Request, displayHost, allowHost string) {
+	escDisplay := html.EscapeString(displayHost)
+	escAllow := html.EscapeString(allowHost)
+	w.Header().Set("Content-Security-Policy", disallowedHostCSP())
+	w.Header().Set("Cache-Control", "no-store, private")
+	w.Header().Set("Vary", "Accept")
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(http.StatusForbidden)
+	if r.Method == http.MethodHead {
+		return
+	}
+	_, _ = fmt.Fprintf(w, `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Aegis Console: Disallowed Host</title>
+<style>%s</style>
+</head>
+<body>
+<h1>Disallowed Host header</h1>
+<p>Aegis Web Console rejected the request for host <code>%s</code>. By default, only loopback hosts (<code>localhost</code>, <code>127.0.0.1</code>, <code>::1</code>) are accepted to protect against DNS rebinding.</p>
+<p>To allow this host, configure <code>aegis-ui</code> with either:</p>
+<pre>AEGIS_UI_ALLOWED_HOSTS=%s</pre>
+<p>or the CLI flag:</p>
+<pre>--allowed-hosts=%s</pre>
+<p>Pass a comma-separated list to allow multiple hosts. Non-loopback binds also require <code>AEGIS_UI_PASSWORD</code> (or <code>AEGIS_UI_PASSWORD_FILE</code>), unless running behind an authenticating proxy with <code>AEGIS_UI_ALLOW_ANONYMOUS=true</code>.</p>
+</body>
+</html>
+`, disallowedHostStyle, escDisplay, escAllow, escAllow)
+}
+
+func acceptsHTML(r *http.Request) bool {
+	for _, header := range r.Header.Values("Accept") {
+		for part := range strings.SplitSeq(header, ",") {
+			mediaType, params, _ := strings.Cut(part, ";")
+			if !strings.EqualFold(strings.TrimSpace(mediaType), "text/html") {
+				continue
+			}
+			if !isZeroQuality(params) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isZeroQuality(params string) bool {
+	for param := range strings.SplitSeq(params, ";") {
+		k, v, ok := strings.Cut(param, "=")
+		if !ok || !strings.EqualFold(strings.TrimSpace(k), "q") {
+			continue
+		}
+		q, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+		return err == nil && q <= 0
+	}
+	return false
+}
+
+func extractHost(rawHost string) string {
+	host := strings.TrimSpace(rawHost)
+	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
 	}
+	host = strings.TrimSpace(host)
+	if inner, ok := strings.CutPrefix(host, "["); ok {
+		if trimmed, ok := strings.CutSuffix(inner, "]"); ok {
+			host = trimmed
+		}
+	}
+	return host
+}
+
+func sanitizeHostForDisplay(rawHost string) (displayHost, allowHost string) {
+	host := extractHost(rawHost)
+	if host == "" {
+		return "(missing)", "<host>"
+	}
+	var b strings.Builder
+	b.Grow(min(len(host), maxDisplayHostLen))
+	for _, r := range host {
+		if b.Len() >= maxDisplayHostLen {
+			break
+		}
+		if r < 0x20 || r == 0x7f {
+			b.WriteByte('?')
+			continue
+		}
+		b.WriteRune(r)
+	}
+	displayHost = b.String()
+	if isSimpleHostToken(displayHost) {
+		return displayHost, displayHost
+	}
+	return displayHost, "<host>"
+}
+
+func isSimpleHostToken(s string) bool {
+	if s == "" || len(s) > maxDisplayHostLen {
+		return false
+	}
+	for i := range len(s) {
+		c := s[i]
+		isAlphaNum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		if !isAlphaNum && c != '.' && c != '-' && c != '_' && c != ':' {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *server) isAllowedHost(rawHost string) bool {
+	host := extractHost(rawHost)
 	if isLoopbackHost(host) {
 		return true
 	}
-	_, ok := s.allowedHosts[strings.ToLower(strings.TrimSpace(host))]
+	_, ok := s.allowedHosts[strings.ToLower(host)]
 	return ok
 }
 
@@ -586,8 +946,8 @@ func isLoopbackHost(host string) bool {
 
 func parseAllowedHosts(raw string) map[string]struct{} {
 	out := make(map[string]struct{})
-	for _, part := range strings.Split(raw, ",") {
-		if h := strings.ToLower(strings.TrimSpace(part)); h != "" {
+	for part := range strings.SplitSeq(raw, ",") {
+		if h := strings.ToLower(extractHost(part)); h != "" {
 			out[h] = struct{}{}
 		}
 	}
@@ -601,7 +961,11 @@ func resolveOptionalSecret(val, file string, firstLineOnly bool) (string, error)
 			return "", err
 		}
 		if !firstLineOnly {
-			return strings.TrimSpace(string(raw)), nil
+			trimmed := strings.TrimSpace(string(raw))
+			if trimmed == "" {
+				return "", errors.New("secret file is empty")
+			}
+			return trimmed, nil
 		}
 		sc := bufio.NewScanner(strings.NewReader(string(raw)))
 		for sc.Scan() {

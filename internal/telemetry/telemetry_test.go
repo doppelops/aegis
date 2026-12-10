@@ -40,7 +40,7 @@ func TestMetricsNilSafety(_ *testing.T) {
 	nilMetrics.IncProxyProtocolRejected("untrusted_peer")
 	nilMetrics.IncProviderError("feeds")
 	nilMetrics.IncPolicyError()
-	nilMetrics.ObserveDecision("shadow", "deny")
+	nilMetrics.ObserveDecision("", "shadow", "deny")
 	nilMetrics.SetBuildInfo("v0.2.0", "abc123")
 	nilMetrics.SetConfigReloadSuccess(time.Unix(1700000000, 0))
 	nilMetrics.ObserveChallenge("pow", "issued")
@@ -63,7 +63,7 @@ func TestMetricsRecording(t *testing.T) {
 	m.IncProxyProtocolRejected("untrusted_peer")
 	m.IncProviderError("feeds")
 	m.IncPolicyError()
-	m.ObserveDecision("shadow", "deny")
+	m.ObserveDecision("", "shadow", "deny")
 	m.SetBuildInfo("v0.1.0", "old")
 	m.SetBuildInfo("v0.2.0", "abc123")
 	m.SetConfigReloadSuccess(time.Unix(1700000000, 0))
@@ -86,18 +86,18 @@ func TestMetricsRecording(t *testing.T) {
 	}
 	body := rec.Body.String()
 	for _, want := range []string{
-		`aegis_requests_total{action="allow",status_class="1xx"} 1`,
-		`aegis_requests_total{action="allow",status_class="2xx"} 1`,
-		`aegis_requests_total{action="allow",status_class="3xx"} 1`,
-		`aegis_requests_total{action="allow",status_class="4xx"} 1`,
-		`aegis_requests_total{action="allow",status_class="5xx"} 1`,
-		`aegis_requests_total{action="allow",status_class="other"} 1`,
+		`aegis_requests_total{action="allow",route="",status_class="1xx"} 1`,
+		`aegis_requests_total{action="allow",route="",status_class="2xx"} 1`,
+		`aegis_requests_total{action="allow",route="",status_class="3xx"} 1`,
+		`aegis_requests_total{action="allow",route="",status_class="4xx"} 1`,
+		`aegis_requests_total{action="allow",route="",status_class="5xx"} 1`,
+		`aegis_requests_total{action="allow",route="",status_class="other"} 1`,
 		`aegis_origin_errors_total 1`,
 		`aegis_config_reload_errors_total 1`,
 		`aegis_proxy_protocol_rejected_total{reason="untrusted_peer"} 1`,
 		`aegis_provider_errors_total{provider="feeds"} 1`,
 		`aegis_policy_errors_total 1`,
-		`aegis_decisions_total{action="deny",mode="shadow"} 1`,
+		`aegis_decisions_total{action="deny",mode="shadow",route=""} 1`,
 		`aegis_build_info{commit="abc123",version="v0.2.0"} 1`,
 		`aegis_config_last_reload_success_timestamp_seconds 1.7e+09`,
 		`aegis_challenges_total{kind="pow",outcome="issued"} 1`,

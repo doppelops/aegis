@@ -127,16 +127,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	cfg := h.cfg.Load()
 	meta.IsTLS = meta.IsTLS || proto == "https" || (proto == "" && cfg.baseScheme == "https")
-	if h.chal != nil && cfg.challengeBaseURL != "" && (meta.Path == h.chal.ChallengePath() || meta.Path == h.chal.VerifyPath()) {
-		if cfg.baseScheme == "https" && proto == "http" {
-			h.writeErr(w, http.StatusForbidden)
-			return
-		}
-		if meta.Path == h.chal.ChallengePath() {
-			h.metrics.ObserveRequest("challenge", h.chal.ServeChallengePage(w, r, meta))
-			return
-		}
-		ingress.HandleVerify(w, r, meta, h.eng.Enforcement(), h.chal, h.rec, h.bus, h.metrics)
+	if h.serveChallengeOrWasm(w, r, meta, proto, cfg) {
 		return
 	}
 	if meta.Path != cfg.authPath {
@@ -144,6 +135,27 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.handleAuth(w, r, meta, proto, cfg)
+}
+
+func (h *Handler) serveChallengeOrWasm(w http.ResponseWriter, r *http.Request, meta engine.RequestMeta, proto string, cfg *faConfig) bool {
+	if h.chal == nil || cfg.challengeBaseURL == "" {
+		return false
+	}
+	if meta.Path != h.chal.ChallengePath() && meta.Path != h.chal.VerifyPath() && !ingress.IsWasmPath(meta.Path, h.chal) {
+		return false
+	}
+	if cfg.baseScheme == "https" && proto == "http" {
+		h.writeErr(w, http.StatusForbidden)
+		return true
+	}
+	switch {
+	case ingress.ServeWasmIfMatch(w, r, meta.Path, h.chal):
+	case meta.Path == h.chal.ChallengePath():
+		h.metrics.ObserveRequest("challenge", h.chal.ServeChallengePage(w, r, meta))
+	default:
+		ingress.HandleVerify(w, r, meta, h.eng.Enforcement(), h.chal, h.rec, h.bus, h.metrics)
+	}
+	return true
 }
 
 func (h *Handler) writeErr(w http.ResponseWriter, code int) {
@@ -220,7 +232,7 @@ func applyForwardedAttrs(meta *engine.RequestMeta, hdr http.Header) (string, str
 	if err != nil {
 		return "", "", err
 	}
-	meta.Host = normHost
+	meta.Host, meta.Authority = normHost, normHost
 	method, err := singleRequiredHeader(hdr, "X-Forwarded-Method")
 	if err != nil {
 		return "", "", err
@@ -295,7 +307,7 @@ func singleOptionalHeader(hdr http.Header, name string) (string, error) {
 }
 
 func normalizeForwardedHost(raw string) (string, error) {
-	if hasControlChar(raw) || strings.ContainsAny(raw, " \t/\\@,") {
+	if len(raw) > engine.MaxHostLen || hasControlChar(raw) || strings.ContainsAny(raw, " \t/\\@,") {
 		return "", errors.New("invalid forwarded host")
 	}
 	host := raw

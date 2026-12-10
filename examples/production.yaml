@@ -94,7 +94,7 @@ policies:
     default:
       presets:
         - "public-discovery"
-        - "link-previews"
+        # - "link-previews"  # Off: anyone can claim to be Slack or Discord and skip the challenge
         - "common-probes"
         - "ai-scrapers"
       rules:
@@ -102,20 +102,9 @@ policies:
           paths: ["/.well-known/acme-challenge/*"]
           action: "allow"
 
-# Optional: enable CrowdSec LAPI bidirectional sync (uncomment and supply secret files/envs).
-crowdsec:
-  enabled: false
-  lapi_url: "http://127.0.0.1:8080"
-  allow_insecure_http: true
-  # api_key_file: "/etc/aegis/crowdsec.key"
-  push_alerts: false
-  # machine_id: "aegis-edge-1"
-  # password_file: "/etc/aegis/crowdsec.pw"
-
-# Optional: enable Cloudflare edge Custom IP List / ASN WAF / Under Attack push (dry_run defaults to true).
+# Optional: read-only Cloudflare integration. Aegis only reads; it never changes your Cloudflare account.
 cloudflare:
   enabled: false
-  dry_run: true
-  # api_token_file: "/etc/aegis/cloudflare.token"
-  # account_id: "your-account-id"
-  # list_id: "your-custom-ip-list-id"
+  # api_token_file: "/etc/aegis/cloudflare.token"   # a read-only token (Zone: Read)
+  # zones:
+  #   - {name: "example.com", zone_id: "your-zone-id"}

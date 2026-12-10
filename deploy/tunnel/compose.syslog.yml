@@ -1,0 +1,40 @@
+# Optional native UDP syslog sidecar (deploy/syslog) for ingesting router/firewall drops into
+# Aegis's Events stream, Event History, and Bans & blocks. Built from our own Go code (zero
+# outside security products). Shares Aegis's network namespace like aegis-ui and honeypot so it
+# talks to Aegis's Control API on 127.0.0.1:9090 using admin.token read-only.
+#
+#   docker compose -f deploy/tunnel/compose.yml -f deploy/tunnel/compose.build.yml \
+#     -f deploy/tunnel/compose.syslog.yml up -d --build
+name: ${COMPOSE_PROJECT_NAME:-aegis}
+
+services:
+  aegis:
+    ports:
+      - "${AEGIS_LAN_BIND:-127.0.0.1}:${AEGIS_SYSLOG_PORT:-5514}:5514/udp"
+
+  syslog:
+    image: ${COMPOSE_PROJECT_NAME:-aegis}-syslog:local
+    build:
+      context: ../syslog
+    pull_policy: build
+    network_mode: "service:aegis"
+    restart: unless-stopped
+    depends_on: [aegis]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    logging:
+      driver: json-file
+      options: {max-size: "20m", max-file: "3"}
+    volumes:
+      - aegis-data:/var/lib/aegis:ro # admin.token only
+    environment:
+      SYSLOG_LISTEN: "0.0.0.0:5514"
+      SYSLOG_ALLOWED_SENDERS: "${SYSLOG_ALLOWED_SENDERS:-}"
+      SYSLOG_NEVER_BAN: "${SYSLOG_NEVER_BAN:-${HONEYPOT_NEVER_BAN:-}}"
+      SYSLOG_BAN_THRESHOLD: "${SYSLOG_BAN_THRESHOLD:-5}"
+      SYSLOG_WINDOW: "${SYSLOG_WINDOW:-5m}"
+      SYSLOG_BAN_TTL: "${SYSLOG_BAN_TTL:-24h}"
+      SYSLOG_MAX_EVENTS_PER_MIN: "${SYSLOG_MAX_EVENTS_PER_MIN:-0}"
+      SYSLOG_SOURCE_HOST: "${SYSLOG_SOURCE_HOST:-router}"
+      SYSLOG_SOURCE_ROUTE: "${SYSLOG_SOURCE_ROUTE:-router-wan}"

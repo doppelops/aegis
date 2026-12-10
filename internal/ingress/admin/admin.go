@@ -4,6 +4,7 @@ package admin
 //go:generate go run openapi_gen.go
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"net/http"
@@ -12,23 +13,34 @@ import (
 	"time"
 
 	"github.com/doppelops/aegis/internal/config"
+	"github.com/doppelops/aegis/internal/ingress"
 	"github.com/doppelops/aegis/internal/telemetry"
 	"github.com/doppelops/aegis/pkg/engine"
 )
 
 // Options wires optional Control API dependencies into the admin Handler.
 type Options struct {
-	Store          engine.StateStore
-	Clock          engine.Clock
-	Config         config.Config
-	BearerDigests  [][32]byte
-	Engine         *engine.Engine             // backs POST /api/v1/explain (dry-run only)
-	Events         *EventRing                 // must also be registered as an EventBus sink to receive events
-	ValidateConfig    func(config.Config) error                          // optional dry-run reload validator for POST /api/v1/config/validate
+	Store             engine.StateStore
+	Clock             engine.Clock
+	Config            config.Config
+	BearerDigests     [][32]byte
+	Engine            *engine.Engine                                            // backs POST /api/v1/explain (dry-run only)
+	Events            *EventRing                                                // must also be registered as an EventBus sink to receive events
+	History           engine.EventHistory                                       // answers time-range queries (events.history); defaults to Events
+	PublishEvent      func(engine.Event) bool                                   // optional EventBus.Publish for POST /api/v1/events; falls back to Events.Handle
+	LookupIP          func(netip.Addr) (asn uint32, asnOrg, country string)     // optional IP-to-network/country lookup for enriching ingested events
+	IsDatacenter      func(netip.Addr) bool                                     // optional datacenter feed check for ingested events
+	ValidateConfig    func(config.Config) error                                 // optional dry-run reload validator for POST /api/v1/config/validate
 	ApplyConfig       func(rawYAML []byte, cfg config.Config) ([]string, error) // optional atomic write+reload handler for PUT /api/v1/config
-	MTLS              *MTLSListener                                      // optional active mTLS listener for per-request ClientCA re-verification on keep-alive conns
-	OnDecisionDeleted func(scope engine.Scope, key string)               // optional hook invoked before DELETE /api/v1/decisions (drains behavior buckets)
-	OnDecisionChanged func()                                             // optional hook invoked after POST/DELETE /api/v1/decisions succeeds (wakes edge exporters)
+	ManageConfig      func(ConfigEdit) ([]string, error)                        // optional; backs the /api/v1/integrations connection endpoints
+	MTLS              *MTLSListener                                             // optional active mTLS listener for per-request ClientCA re-verification on keep-alive conns
+	OnDecisionDeleted func(scope engine.Scope, key string)                      // optional hook invoked before DELETE /api/v1/decisions (drains behavior buckets)
+	Monitor           *ingress.SiteMonitor                                      // per-route activity and site-check records shared with the proxy
+	CheckClient       *http.Client                                              // optional client for POST /api/v1/check (default: 8s timeout, no redirects)
+	CheckURL          func(host, path string) string                            // optional check URL builder (default https://host/path); tests point it at a local server
+	Integrations      func() engine.IntegrationsStatus                          // optional Cloudflare runtime state for GET /api/v1/status
+	// TestIntegration runs a read-only connection test for POST /api/v1/integrations/test (optional).
+	TestIntegration func(ctx context.Context, name string) engine.IntegrationCheck
 }
 
 // Handler serves /healthz, /readyz, /metrics, and /api/v1/* on the internal admin listener.
@@ -39,12 +51,24 @@ type Handler struct {
 	store             engine.StateStore
 	engine            *engine.Engine
 	events            *EventRing
+	history           engine.EventHistory
+	publishEvent      func(engine.Event) bool
+	lookupIP          func(netip.Addr) (asn uint32, asnOrg, country string)
+	isDatacenter      func(netip.Addr) bool
 	validateConfig    func(config.Config) error
 	applyConfig       func(rawYAML []byte, cfg config.Config) ([]string, error)
 	validateSem       chan struct{} // bounds concurrent YAML+CEL dry-run compiles
+	summarySem        chan struct{} // bounds concurrent event summaries
+	manageConfig      func(ConfigEdit) ([]string, error)
 	mtls              *MTLSListener
 	onDecisionDeleted func(scope engine.Scope, key string)
-	onDecisionChanged func()
+	monitor           *ingress.SiteMonitor
+	checkClient       *http.Client
+	checkURL          func(host, path string) string
+	checkSem          chan struct{}
+	integrations      func() engine.IntegrationsStatus
+	testIntegration   func(ctx context.Context, name string) engine.IntegrationCheck
+	integrationSem    chan struct{}
 	bootCfg           config.Config // immutable boot baseline for reload-compat and restart-only diffs
 	clock             engine.Clock
 	startedAt         time.Time
@@ -60,13 +84,22 @@ func New(metrics *telemetry.Metrics, opts ...Options) *Handler {
 	if o.Clock == nil {
 		o.Clock = engine.SystemClock{}
 	}
+	o.CheckClient = checkClientFrom(o.CheckClient)
+	if o.CheckURL == nil {
+		o.CheckURL = defaultCheckURL
+	}
 	if o.Events == nil {
 		o.Events = NewEventRing(o.Config.Server.Admin.MaxRecentEvents)
 	}
+	if o.History == nil {
+		o.History = o.Events
+	}
 	h := &Handler{
-		mux: http.NewServeMux(), metrics: metrics, store: o.Store, engine: o.Engine, events: o.Events,
-		validateConfig: o.ValidateConfig, applyConfig: o.ApplyConfig, validateSem: make(chan struct{}, maxConcurrentValidations),
-		mtls: o.MTLS, onDecisionDeleted: o.OnDecisionDeleted, onDecisionChanged: o.OnDecisionChanged, bootCfg: o.Config, clock: o.Clock, startedAt: o.Clock.Now(),
+		mux: http.NewServeMux(), metrics: metrics, store: o.Store, engine: o.Engine, events: o.Events, history: o.History, publishEvent: o.PublishEvent, lookupIP: o.LookupIP, isDatacenter: o.IsDatacenter,
+		validateConfig: o.ValidateConfig, applyConfig: o.ApplyConfig, validateSem: make(chan struct{}, maxConcurrentValidations), summarySem: make(chan struct{}, maxConcurrentSummaries),
+		manageConfig: o.ManageConfig, mtls: o.MTLS, onDecisionDeleted: o.OnDecisionDeleted,
+		monitor: o.Monitor, checkClient: o.CheckClient, checkURL: o.CheckURL, checkSem: make(chan struct{}, maxConcurrentChecks),
+		integrations: o.Integrations, testIntegration: o.TestIntegration, integrationSem: make(chan struct{}, 1), bootCfg: o.Config, clock: o.Clock, startedAt: o.Clock.Now(),
 	}
 	h.UpdateState(o.Config, o.BearerDigests)
 	h.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { writeStatus(w, http.StatusOK, "ok") })

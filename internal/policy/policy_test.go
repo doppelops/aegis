@@ -143,15 +143,16 @@ func TestModePrecedence(t *testing.T) {
 	tests := []struct {
 		name, tag, wantReason string
 		want                  engine.Mode
+		wantRuleMode          bool
 	}{
-		{"score-based deny keeps profile mode despite shadow weight rule", "", "", engine.ModeEnforce},
-		{"terminal rule explicit mode overrides profile", "t", "policy:explicit", engine.ModeShadow},
-		{"terminal rule without mode inherits profile, not earlier rule", "u", "policy:inherit", engine.ModeEnforce},
+		{"score-based deny keeps profile mode despite shadow weight rule", "", "", engine.ModeEnforce, false},
+		{"terminal rule explicit mode overrides profile", "t", "policy:explicit", engine.ModeShadow, true},
+		{"terminal rule without mode inherits profile, not earlier rule", "u", "policy:inherit", engine.ModeEnforce, false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			out := eval(t, ev, engine.EvalSnapshot{Meta: engine.RequestMeta{Profile: "p"}, Tags: []string{tc.tag}})
-			if out.Mode != tc.want || out.Reason != tc.wantReason || out.ScoreDelta != 100 {
+			if out.Mode != tc.want || out.RuleMode != tc.wantRuleMode || out.Reason != tc.wantReason || out.ScoreDelta != 100 {
 				t.Fatalf("outcome = %+v, want mode %q, reason %q, delta 100", out, tc.want, tc.wantReason)
 			}
 		})

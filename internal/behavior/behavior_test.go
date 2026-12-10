@@ -141,6 +141,19 @@ func TestChallengeAbandonedEscalatesScoreAndSolvesDrain(t *testing.T) {
 	assertScore(t, eval(t, e, meta("203.0.113.8")), 0)
 }
 
+// verify.probe is counted only by a bucket that asks for it, and never by challenge.failed buckets.
+func TestVerifyProbeBucket(t *testing.T) {
+	e := newEngine(t, newClock(), 1000,
+		config.BucketConfig{Name: "link_scanner", Scope: "ip", Event: "verify.probe", Window: config.Duration(time.Hour), Limit: 1, ScoreDelta: 10},
+		config.BucketConfig{Name: "pow_failed", Scope: "ip", Event: "challenge.failed", Window: config.Duration(time.Hour), Limit: 1, ScoreDelta: 20},
+	)
+	m := meta("203.0.113.9")
+	for range 3 {
+		e.RecordEvent(engine.Event{Kind: engine.EventVerifyProbe, ClientIP: m.ClientIP, Prefix: m.Prefix})
+	}
+	assertScore(t, eval(t, e, m), 10, "behavior:link_scanner")
+}
+
 func TestMaxEntriesBoundsMemoryUnderFloodAndKeepsTrippedKeys(t *testing.T) {
 	const maxEntries = 128
 	var evictions atomic.Int64

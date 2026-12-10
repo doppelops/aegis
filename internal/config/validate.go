@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/doppelops/aegis/pkg/engine"
 )
@@ -23,7 +25,7 @@ func (c Config) Validate() error {
 	}
 	return firstErr(
 		c.validateServer(), c.validateRoutes(), c.validateIdentity(),
-		c.validateScoring(), c.validateChallenge(), c.validateStoreAndFeeds(), ValidateWebBotAuth(c.WebBotAuth), ValidateCrowdSec(c.CrowdSec), ValidateCloudflare(c.Cloudflare), c.validatePolicies(), c.Behavior.Validate(), c.validateBehaviorMode(), c.validateChallengeKeys(),
+		c.validateScoring(), c.validateChallenge(), c.validateStoreAndFeeds(), ValidateWebBotAuth(c.WebBotAuth), ValidateCloudflare(c.Cloudflare), ValidateEvents(c.Events), c.validateEventPaths(), ValidateAlerts(c.Alerts), c.validatePolicies(), c.Behavior.Validate(), c.validateBehaviorMode(), c.validateChallengeKeys(), c.Traps.Validate(), c.WAF.Validate(),
 	)
 }
 
@@ -144,6 +146,31 @@ func (c Config) validateRoute(rt RouteConfig) error {
 	if _, err := ParseUpstreamURL(rt.Name, rt.Upstream); err != nil {
 		return fmt.Errorf("config: %w", err)
 	}
+	if err := validateRouteMatch(rt); err != nil {
+		return err
+	}
+	if err := validateStripRequestHeaders(rt); err != nil {
+		return err
+	}
+	if err := oneOfOptional("server.proxy.routes.enforcement", rt.Enforcement, "enforce", "shadow"); err != nil {
+		return err
+	}
+	if err := oneOfOptional("server.proxy.routes.waf", rt.WAF, "off", "observe", "enforce"); err != nil {
+		return err
+	}
+	if err := validateDisplayName("server.proxy.routes."+rt.Name+".display_name", rt.DisplayName); err != nil {
+		return err
+	}
+	if rt.Profile == "" || rt.Profile == "default" { // the built-in default exists unless overridden
+		return nil
+	}
+	if _, ok := c.Policies.Profiles[rt.Profile]; !ok {
+		return fmt.Errorf("config: route %q references unknown profile %q", rt.Name, rt.Profile)
+	}
+	return nil
+}
+
+func validateRouteMatch(rt RouteConfig) error {
 	for _, h := range rt.Hosts {
 		if !isValidHostPattern(h) {
 			return fmt.Errorf("config: route %q has unsupported host pattern %q", rt.Name, h)
@@ -154,11 +181,17 @@ func (c Config) validateRoute(rt RouteConfig) error {
 			return fmt.Errorf("config: route %q has unsupported path pattern %q", rt.Name, p)
 		}
 	}
-	if rt.Profile == "" || rt.Profile == "default" { // the built-in default exists unless overridden
-		return nil
-	}
-	if _, ok := c.Policies.Profiles[rt.Profile]; !ok {
-		return fmt.Errorf("config: route %q references unknown profile %q", rt.Name, rt.Profile)
+	return nil
+}
+
+func validateStripRequestHeaders(rt RouteConfig) error {
+	for _, h := range rt.StripRequestHeaders {
+		if !isHeaderToken(h) {
+			return fmt.Errorf("config: route %q has invalid strip_request_headers name %q", rt.Name, h)
+		}
+		if strings.EqualFold(h, "Host") {
+			return fmt.Errorf("config: route %q cannot strip the Host header (use rewrite_host)", rt.Name)
+		}
 	}
 	return nil
 }
@@ -175,7 +208,7 @@ func isValidHostPattern(h string) bool {
 
 func (c Config) validateIdentity() error {
 	id := c.Identity
-	if err := checkCIDRs("identity.trusted_proxies", id.TrustedProxies); err != nil {
+	if err := checkCIDRs("identity.trusted_proxies", ExpandTrustedProxies(id.TrustedProxies)); err != nil {
 		return err
 	}
 	if id.TrustedSecretEnv != "" && id.TrustedSecretFile != "" {
@@ -194,7 +227,7 @@ func (c Config) validateIdentity() error {
 	if id.IPv4PrefixBits < 8 || id.IPv4PrefixBits > 32 || id.IPv6PrefixBits < 16 || id.IPv6PrefixBits > 64 {
 		return errors.New("config: ipv4_prefix_bits must be in [8,32] and ipv6_prefix_bits in [16,64]")
 	}
-	return nil
+	return id.validateGeoIP()
 }
 
 func (c Config) validateScoring() error {
@@ -249,7 +282,9 @@ func (c Config) validateChallenge() error {
 	ch := c.Challenge
 	if err := firstErr(
 		oneOf("challenge.delivery", ch.Delivery, "inline", "redirect"),
-		oneOf("challenge.default_kind", ch.DefaultKind, "pow-sha256", "metarefresh"),
+		oneOf("challenge.default_kind", ch.DefaultKind, "pow-sha256", "pow-argon2id", "metarefresh"),
+		ch.PoW.validate(),
+		ch.Automation.validate(),
 		oneOf("challenge.non_browser_action", ch.NonBrowserAction, "allow", "json_429", "json_403"),
 	); err != nil {
 		return err
@@ -268,13 +303,47 @@ func (c Config) validateChallenge() error {
 	if !strings.HasPrefix(ch.PathPrefix, "/") || strings.HasSuffix(ch.PathPrefix, "/") || strings.Contains(ch.PathPrefix, "//") {
 		return fmt.Errorf("config: challenge.path_prefix %q must start with \"/\" and contain no empty segments or trailing slash", ch.PathPrefix)
 	}
-	if strings.ContainsRune(ch.TemplatesDir, 0) {
-		return errors.New("config: challenge.templates_dir must not contain NUL bytes")
+	if err := ch.validatePages(); err != nil {
+		return err
 	}
 	if ch.Delivery == "redirect" && c.Server.ForwardAuth.ChallengeBaseURL == "" {
 		return errors.New("config: challenge.delivery \"redirect\" requires server.forward_auth.challenge_base_url")
 	}
 	return nil
+}
+
+func (p PoWConfig) validate() error {
+	for _, f := range []struct {
+		name      string
+		v, lo, hi int
+	}{
+		{"argon2_memory_kib", p.Argon2MemoryKiB, MinArgon2MemoryKiB, MaxArgon2MemoryKiB},
+		{"argon2_time", p.Argon2Time, 1, MaxArgon2Time},
+		{"argon2_parallelism", p.Argon2Parallelism, 1, MaxArgon2Parallelism},
+		{"argon2_bits", p.Argon2Bits, 1, MaxArgon2Bits},
+		{"argon2_max_concurrent", p.Argon2MaxConcurrent, 0, MaxArgon2Concurrent},
+		{"verify_rate_limit", p.VerifyRateLimit, 1, MaxVerifyRateLimit},
+	} {
+		if f.v < f.lo || f.v > f.hi {
+			return fmt.Errorf("config: challenge.pow.%s must be in [%d,%d]", f.name, f.lo, f.hi)
+		}
+	}
+	return oneOf("challenge.pow.wasm_fallback", p.WasmFallback, "sha256", "sha256_harder", "reject")
+}
+
+func (a AutomationCheckConfig) validate() error {
+	if a.Threshold < 20 || a.Threshold > 200 {
+		return errors.New("config: challenge.automation.threshold must be in [20,200]")
+	}
+	return oneOf("challenge.automation.mode", a.Mode, "off", "observe", "enforce")
+}
+
+// validatePages checks the settings that shape the challenge page: template and logo paths and the name.
+func (ch ChallengeConfig) validatePages() error {
+	if strings.ContainsRune(ch.TemplatesDir, 0) || strings.ContainsRune(ch.Branding.LogoFile, 0) {
+		return errors.New("config: challenge.templates_dir and challenge.branding.logo_file must not contain NUL bytes")
+	}
+	return validateDisplayName("challenge.branding.name", ch.Branding.Name)
 }
 
 func (c Config) validateStoreAndFeeds() error {
@@ -418,6 +487,7 @@ func ValidateFeed(f FeedConfig) error {
 		oneOf("feeds.type", f.Type, "inline", "file", "http"),
 		oneOf("feeds.kind", f.Kind, FeedKinds[:]...),
 		oneOfOptional("feeds.format", f.Format, "cidr", "json"),
+		validateFeedImpersonation(f),
 	); err != nil {
 		return err
 	}
@@ -429,6 +499,22 @@ func ValidateFeed(f FeedConfig) error {
 	default:
 		return validateInlineFeed(f)
 	}
+}
+
+func validateFeedImpersonation(f FeedConfig) error {
+	if err := oneOfOptional("feeds.impersonation_check", f.ImpersonationCheck, "score", "off"); err != nil {
+		return err
+	}
+	if f.ImpersonationScore < 0 || f.ImpersonationScore > maxCrawlerImpersonationScore {
+		return fmt.Errorf("config: feed %q impersonation_score must be in [1,%d] (got %d)", f.Name, maxCrawlerImpersonationScore, f.ImpersonationScore)
+	}
+	if f.ImpersonationCheck == "score" && f.ImpersonationScore == 0 {
+		return fmt.Errorf("config: feed %q impersonation_check \"score\" requires positive impersonation_score", f.Name)
+	}
+	if f.ImpersonationCheck != "score" && f.ImpersonationScore != 0 {
+		return fmt.Errorf("config: feed %q must not set impersonation_score when impersonation_check is %q", f.Name, f.ImpersonationCheck)
+	}
+	return nil
 }
 
 func validateHTTPFeed(f FeedConfig) error {
@@ -518,66 +604,7 @@ func validateWebBotAuthDir(d WebBotAuthDirectoryConfig) error {
 	return nil
 }
 
-// ValidateCrowdSec validates CrowdSec LAPI configuration without reading external secret files or env vars.
-func ValidateCrowdSec(cs CrowdSecConfig) error {
-	if cs.PollInterval != 0 && (cs.PollInterval.Duration() < 5*time.Second || cs.PollInterval.Duration() > 5*time.Minute) {
-		return fmt.Errorf("config: crowdsec.poll_interval must be in [5s,5m] (got %s)", cs.PollInterval.Duration())
-	}
-	if cs.APIKeyEnv != "" && cs.APIKeyFile != "" {
-		return errors.New("config: crowdsec must set only one of api_key_env or api_key_file")
-	}
-	if strings.ContainsRune(cs.APIKeyFile, 0) || strings.ContainsRune(cs.PasswordFile, 0) {
-		return errors.New("config: crowdsec secret file path must not contain NUL bytes")
-	}
-	return firstErr(validateCrowdSecAlerts(cs), validateCrowdSecEnabled(cs))
-}
-
-func validateCrowdSecEnabled(cs CrowdSecConfig) error {
-	if !cs.Enabled && !cs.PushAlerts {
-		return nil
-	}
-	if err := ValidateFeedURL(cs.LAPIURL, cs.AllowInsecureHTTP); err != nil {
-		return fmt.Errorf("config: crowdsec.lapi_url: %w", err)
-	}
-	if strings.ContainsRune(cs.LAPIURL, '?') {
-		return errors.New("config: crowdsec.lapi_url must not contain a query string")
-	}
-	if cs.Enabled && cs.APIKeyEnv == "" && cs.APIKeyFile == "" {
-		return errors.New("config: crowdsec.enabled requires api_key_env or api_key_file")
-	}
-	return nil
-}
-
-func validateCrowdSecAlerts(cs CrowdSecConfig) error {
-	if cs.PasswordEnv != "" && cs.PasswordFile != "" {
-		return errors.New("config: crowdsec must set only one of password_env or password_file")
-	}
-	if cs.AlertThreshold != 0 && (cs.AlertThreshold < 1 || cs.AlertThreshold > 1000) {
-		return fmt.Errorf("config: crowdsec.alert_threshold must be in [1,1000] (got %d)", cs.AlertThreshold)
-	}
-	if cs.PushAlerts {
-		id := strings.TrimSpace(cs.MachineID)
-		if id == "" || strings.ContainsFunc(id, func(r rune) bool { return r < 0x20 || r >= 0x7f }) {
-			return errors.New("config: crowdsec.push_alerts requires printable ASCII machine_id")
-		}
-		if cs.PasswordEnv == "" && cs.PasswordFile == "" {
-			return errors.New("config: crowdsec.push_alerts requires password_env or password_file")
-		}
-	}
-	return validateCrowdSecAlertDurations(cs)
-}
-
-func validateCrowdSecAlertDurations(cs CrowdSecConfig) error {
-	if cs.AlertWindow != 0 && (cs.AlertWindow.Duration() < 10*time.Second || cs.AlertWindow.Duration() > time.Hour) {
-		return fmt.Errorf("config: crowdsec.alert_window must be in [10s,1h] (got %s)", cs.AlertWindow.Duration())
-	}
-	if cs.AlertDecisionTTL != 0 && (cs.AlertDecisionTTL.Duration() < time.Minute || cs.AlertDecisionTTL.Duration() > 24*time.Hour) {
-		return fmt.Errorf("config: crowdsec.alert_decision_ttl must be in [1m,24h] (got %s)", cs.AlertDecisionTTL.Duration())
-	}
-	return nil
-}
-
-// ValidateCloudflare checks the optional Cloudflare edge exporter configuration without performing disk/network I/O.
+// ValidateCloudflare checks the optional read-only Cloudflare integration without disk or network I/O.
 func ValidateCloudflare(cf CloudflareConfig) error {
 	if strings.ContainsRune(cf.APITokenFile, 0) {
 		return errors.New("config: cloudflare.api_token_file contains NUL byte")
@@ -585,70 +612,8 @@ func ValidateCloudflare(cf CloudflareConfig) error {
 	if cf.APITokenEnv != "" && cf.APITokenFile != "" {
 		return errors.New("config: cloudflare must set only one of api_token_env or api_token_file")
 	}
-	if cf.MaxItems != 0 && (cf.MaxItems < 1 || cf.MaxItems > 10000) {
-		return fmt.Errorf("config: cloudflare.max_items must be in [1,10000] (got %d)", cf.MaxItems)
-	}
-	if cf.ItemTTL != 0 && (cf.ItemTTL.Duration() < time.Minute || cf.ItemTTL.Duration() > 24*time.Hour) {
-		return fmt.Errorf("config: cloudflare.item_ttl must be in [1m,24h] (got %s)", cf.ItemTTL.Duration())
-	}
-	if cf.ReconcileInterval != 0 && (cf.ReconcileInterval.Duration() < 5*time.Second || cf.ReconcileInterval.Duration() > 10*time.Minute) {
-		return fmt.Errorf("config: cloudflare.reconcile_interval must be in [5s,10m] (got %s)", cf.ReconcileInterval.Duration())
-	}
-	return firstErr(validateCloudflareEnabled(cf), validateCloudflareASNRule(cf.ASNRule), validateCloudflareUnderAttack(cf.UnderAttack))
-}
-
-func validateCloudflareASNRule(r CloudflareASNRuleConfig) error {
-	if r.MaxASNs != 0 && (r.MaxASNs < 1 || r.MaxASNs > 200) {
-		return fmt.Errorf("config: cloudflare.asn_rule.max_asns must be in [1,200] (got %d)", r.MaxASNs)
-	}
-	if r.Action != "" && r.Action != "managed_challenge" && r.Action != "js_challenge" && r.Action != "block" {
-		return fmt.Errorf("config: cloudflare.asn_rule.action must be managed_challenge, js_challenge, or block (got %q)", r.Action)
-	}
-	if r.Enabled && (!isSafeCloudflareID(r.ZoneID) || !isSafeCloudflareID(r.RulesetID) || !isSafeCloudflareID(r.RuleID)) {
-		return errors.New("config: cloudflare.asn_rule.enabled requires valid zone_id, ruleset_id, and rule_id")
-	}
-	return nil
-}
-
-func validateCloudflareUnderAttack(u CloudflareUnderAttackConfig) error {
-	if u.EnableThreshold != 0 && (u.EnableThreshold < 1 || u.EnableThreshold > 100000) {
-		return fmt.Errorf("config: cloudflare.under_attack.enable_threshold must be in [1,100000] (got %d)", u.EnableThreshold)
-	}
-	enableAt := u.EnableThreshold
-	if enableAt == 0 {
-		enableAt = 200
-	}
-	if u.DisableThreshold < 0 || u.DisableThreshold >= enableAt {
-		return errors.New("config: cloudflare.under_attack.disable_threshold must be >= 0 and < enable_threshold")
-	}
-	if err := validateUnderAttackDurations(u); err != nil {
-		return err
-	}
-	if u.BaselineSecurityLevel != "" && !slices.Contains([]string{"off", "essentially_off", "low", "medium", "high"}, u.BaselineSecurityLevel) {
-		return fmt.Errorf("config: cloudflare.under_attack.baseline_security_level invalid (%q)", u.BaselineSecurityLevel)
-	}
-	if u.Enabled && !isSafeCloudflareID(u.ZoneID) {
-		return errors.New("config: cloudflare.under_attack.enabled requires valid zone_id")
-	}
-	return nil
-}
-
-func validateUnderAttackDurations(u CloudflareUnderAttackConfig) error {
-	if u.Window != 0 && (u.Window.Duration() < 10*time.Second || u.Window.Duration() > 30*time.Minute) {
-		return fmt.Errorf("config: cloudflare.under_attack.window must be in [10s,30m] (got %s)", u.Window.Duration())
-	}
-	if u.MinHold != 0 && (u.MinHold.Duration() < time.Minute || u.MinHold.Duration() > 24*time.Hour) {
-		return fmt.Errorf("config: cloudflare.under_attack.min_hold must be in [1m,24h] (got %s)", u.MinHold.Duration())
-	}
-	return nil
-}
-
-func validateCloudflareEnabled(cf CloudflareConfig) error {
-	if !cf.Enabled {
-		return nil
-	}
-	if !isSafeCloudflareID(cf.AccountID) || !isSafeCloudflareID(cf.ListID) {
-		return errors.New("config: cloudflare.enabled requires valid account_id and list_id")
+	if cf.AccountID != "" && !isSafeCloudflareID(cf.AccountID) {
+		return errors.New("config: cloudflare.account_id must be a Cloudflare account ID")
 	}
 	if cf.APIBaseURL != "" {
 		if err := ValidateFeedURL(cf.APIBaseURL, cf.AllowInsecureHTTP); err != nil {
@@ -658,8 +623,28 @@ func validateCloudflareEnabled(cf CloudflareConfig) error {
 			return errors.New("config: cloudflare.api_base_url must not contain a query string")
 		}
 	}
-	if !cf.DryRun && cf.WriterEnabled && cf.APITokenEnv == "" && cf.APITokenFile == "" {
-		return errors.New("config: cloudflare live writer requires api_token_env or api_token_file")
+	return validateCloudflareZones(cf.Zones)
+}
+
+func validateCloudflareZones(zones []CloudflareZoneConfig) error {
+	seen := make(map[string]bool, len(zones))
+	for i, z := range zones {
+		field := fmt.Sprintf("cloudflare.zones[%d]", i)
+		if !isSafeCloudflareID(z.ZoneID) {
+			return fmt.Errorf("config: %s.zone_id must be a Cloudflare zone ID", field)
+		}
+		if seen[z.ZoneID] {
+			return fmt.Errorf("config: %s.zone_id %s is listed twice", field, z.ZoneID)
+		}
+		seen[z.ZoneID] = true
+		if strings.TrimSpace(z.Name) == "" || strings.ContainsAny(z.Name, " /*") {
+			return fmt.Errorf("config: %s.name must be the zone's domain (got %q)", field, z.Name)
+		}
+		for _, h := range z.Hosts {
+			if h = strings.TrimSpace(h); h == "" || h == "*" || strings.Contains(strings.TrimPrefix(h, "*."), "*") {
+				return fmt.Errorf("config: %s.hosts entry %q must be a hostname or *.suffix", field, h)
+			}
+		}
 	}
 	return nil
 }
@@ -681,7 +666,7 @@ func (c Config) validateBehaviorMode() error {
 		if len(b.MatchStatus) > 0 {
 			return fmt.Errorf("config: behavior bucket %q: match_status requires proxy mode (not supported in forward-auth mode)", b.Name)
 		}
-		if (b.Event == "challenge.failed" || b.Event == "challenge.abandoned") && c.Server.ForwardAuth.ChallengeBaseURL == "" {
+		if (b.Event == "challenge.failed" || b.Event == "challenge.abandoned" || b.Event == "verify.probe") && c.Server.ForwardAuth.ChallengeBaseURL == "" {
 			return fmt.Errorf("config: behavior bucket %q: event %q requires proxy mode or server.forward_auth.challenge_base_url", b.Name, b.Event)
 		}
 		if (b.Event == "token.replayed" || b.BypassPass) && c.Challenge.Token.SigningKeysFile == "" {
@@ -725,10 +710,6 @@ func (c Config) CheckChallengeKeys(extraWeight int, hasDirectChallenge bool) err
 // maxChallengeScore bounds the non-short-circuit score across feeds and the heaviest profile.
 func (c Config) maxChallengeScore(defaultExtra int) int {
 	feedScore, ruleScore := 0, max(defaultExtra, 0)
-	if c.CrowdSec.Enabled {
-		// CrowdSec captcha decisions add +40 (challengelist tier) and require signing keys.
-		feedScore += FeedKindDeltas[2]
-	}
 	for i, kind := range FeedKinds {
 		if kind != "blocklist" && slices.ContainsFunc(c.Feeds, func(f FeedConfig) bool {
 			resolved, err := ExpandFeed(f)
@@ -737,6 +718,7 @@ func (c Config) maxChallengeScore(defaultExtra int) int {
 			feedScore += FeedKindDeltas[i]
 		}
 	}
+	feedScore += c.maxFeedImpersonationScore()
 	for name, prof := range c.Policies.Profiles {
 		sum := 0
 		if name == "default" {
@@ -749,6 +731,16 @@ func (c Config) maxChallengeScore(defaultExtra int) int {
 		ruleScore = max(ruleScore, sum)
 	}
 	return feedScore + ruleScore
+}
+
+func (c Config) maxFeedImpersonationScore() int {
+	best := 0
+	for _, f := range c.Feeds {
+		if resolved, err := ExpandFeed(f); err == nil && resolved.ImpersonationCheck == "score" {
+			best = max(best, resolved.ImpersonationScore)
+		}
+	}
+	return best
 }
 
 var bucketName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`)
@@ -780,7 +772,7 @@ func (b BehaviorConfig) Validate() error {
 func validateBucket(bk BucketConfig) error {
 	if err := firstErr(
 		oneOf("behavior.buckets.scope", bk.Scope, "ip", "prefix", "asn", "ja4", "ip+ja4"),
-		oneOfOptional("behavior.buckets.event", bk.Event, "challenge.failed", "challenge.abandoned", "token.replayed"),
+		oneOfOptional("behavior.buckets.event", bk.Event, "challenge.failed", "challenge.abandoned", "token.replayed", "verify.probe"),
 	); err != nil {
 		return err
 	}
@@ -1088,4 +1080,47 @@ func ParseUpstreamURL(routeName, raw string) (*url.URL, error) {
 		return nil, fmt.Errorf("route %q: upstream must be an absolute http(s) URL with a host", routeName)
 	}
 	return target, nil
+}
+
+// isHeaderToken reports whether name is a non-empty RFC 9110 field-name token.
+func isHeaderToken(name string) bool {
+	if name == "" || len(name) > 256 {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		case strings.IndexByte("!#$%&'*+-.^_`|~", c) >= 0:
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// validateDisplayName limits a name shown on the challenge page to 64 printable characters.
+func validateDisplayName(field, name string) error {
+	if utf8.RuneCountInString(name) > 64 || !utf8.ValidString(name) || strings.ContainsFunc(name, unicode.IsControl) {
+		return fmt.Errorf("config: %s must be at most 64 printable characters", field)
+	}
+	return nil
+}
+
+// validateEventPaths keeps event files apart from the decision database: bbolt locks a file for one
+// opener (a shared history path would stop Aegis from starting), and a JSON-lines output would
+// corrupt it.
+func (c *Config) validateEventPaths() error {
+	if c.Store.Backend != "bbolt" {
+		return nil
+	}
+	if c.Events.History.Backend == EventHistoryFile && samePath(c.Events.History.Path, c.Store.Path) {
+		return errors.New("config: events.history.path must differ from store.path")
+	}
+	for i, o := range c.Events.Outputs {
+		if o.Type == EventOutputFile && samePath(o.Path, c.Store.Path) {
+			return fmt.Errorf("config: events.outputs[%d].path must differ from store.path", i)
+		}
+	}
+	return nil
 }

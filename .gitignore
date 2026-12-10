@@ -6,6 +6,7 @@
 ui/node_modules/
 ui/dist/
 ui/server/aegis-ui
+wasm/*/target/
 *.tsbuildinfo
 *.exe
 *.dll
@@ -60,3 +61,8 @@ __pycache__/
 .gitea/
 AGENTS.md
 CLAUDE.md
+
+# Owner's private notes: never commit or publish
+docs/DIRECTION.md
+docs/BASICS.md
+*.local.md

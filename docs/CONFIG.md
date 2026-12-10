@@ -11,7 +11,7 @@ This guide explains how `aegis.yaml` works at runtime: evaluation precedence, st
 
 1. **Strict schema (`KnownFields(true)`):** Unknown YAML keys fail startup and reject reloads. Use [docs/reference/config.schema.json](reference/config.schema.json) for editor autocomplete and validation.
 2. **No inline secrets:** Every secret uses `*_file` (path to a `0600` regular file, compatible with systemd `LoadCredential`, Render Secret Files, and Kubernetes Secrets) or `*_env` (environment variable name; admin mTLS `*_env` fields accept raw multiline PEM, `\n`-escaped PEM, or base64-encoded PEM). `GET /api/v1/config` redacts all secret references to `"[REDACTED]"`.
-3. **Explicit `enforce` vs. `shadow` mode:** Set globally (`server.enforcement`), per route profile, or per terminal (`allow`/`deny`) rule. In `shadow` mode, Aegis runs the full pipeline, writes structured audit logs and `mode="shadow"` metrics, and forwards the request to the origin.
+3. **Explicit `enforce` vs. `shadow` mode:** Set globally (`server.enforcement`), per route (`server.proxy.routes[].enforcement`), per route profile, or per terminal (`allow`/`deny`) rule. In `shadow` mode, Aegis runs the full pipeline, writes structured audit logs and `mode="shadow"` metrics, and forwards the request to the origin. See §7 for which setting wins.
 
 ---
 
@@ -22,6 +22,17 @@ This guide explains how `aegis.yaml` works at runtime: evaluation precedence, st
 - Direct TLS termination computes native JA4 fingerprints from Go stdlib `tls.ClientHelloInfo` ([ADR-0007](adr/0007-ja4-via-stdlib-clienthelloinfo.md)). Native JA4 always overrides `ja4_header`.
 - Request paths are canonicalized before routing and policy evaluation (`//` and `/./` collapse). Paths containing `..` traversal, `;` or `%3b`, NUL bytes, backslashes, or `%2f` return `400`.
 - IPv6 prefix aggregation defaults to `/56` with a hard limit of `<= /64` (never `/128`) so `/64` address rotation cannot evade buckets or bans.
+- **Visitor network (ASN).** Aegis uses each visitor's network number in scoring, bans, behavior
+  buckets, events and history. It comes from one of two standard sources (both optional):
+  - **Behind Cloudflare:** have Cloudflare send it in a header. In the Cloudflare dashboard, for each
+    domain: Rules → Overview → Create rule → Request Header Transform Rule; apply to all incoming
+    requests; Set dynamic, header `X-Aegis-ASN`, value `to_string(ip.src.asnum)`; deploy. Then set
+    `identity.asn_header: X-Aegis-ASN`. Aegis trusts the header only from `identity.trusted_proxies`
+    (for example cloudflared). Aegis does not make this change for you: it never writes to Cloudflare.
+  - **Anywhere:** `identity.geoip_asn_mmdb` reads an ASN database in the MaxMind MMDB format: MaxMind
+    GeoLite2-ASN (free account; keep it current with MaxMind's `geoipupdate`), or the free DB-IP
+    "IP to ASN Lite" or IPinfo Lite MMDB files. Country works the same way with `country_header` (for
+    example `CF-IPCountry`) or `geoip_country_mmdb`.
 
 ---
 
@@ -35,7 +46,7 @@ Evaluation order is deterministic and returned in full by `POST /api/v1/explain`
    - A valid `HS256` MAC with a matching `binding_hash` skips challenge tiers, while still checking hard bans in `StateStore` and `bypass_pass: true` behavioral buckets.
    - A valid MAC with a mismatched binding clears the cookie, emits `token.binding_mismatch`, and re-evaluates the request without banning on a single shift. Seeing the same `jti` across `>= behavior.replay_threshold` distinct bindings within `behavior.replay_window` emits `token.replayed`.
 4. **Signal pipeline:**
-   - Feeds (`blocklist` short-circuits `deny` with `+90`, `challengelist` `+40`, `datacenter` `+15`), then automated `StateStore` bans (`store:auto`), then behavioral leaky buckets, then origin latency backpressure, then policy rules (top-to-bottom; explicit rules run before `presets`).
+   - Feeds (`blocklist` short-circuits `deny` with `+90`, `challengelist` `+40`, `datacenter` `+15`, and verified-crawler preset impersonation `+50` by default when a loaded preset's `User-Agent` is claimed from an IP outside its feed, configurable via `feeds[].impersonation_check` / `impersonation_score`), then automated `StateStore` bans (`store:auto`), then behavioral leaky buckets, then origin latency backpressure, then policy rules (top-to-bottom; explicit rules run before `presets`).
 5. **Action ladder:**
    - The accumulated score maps against `scoring.thresholds` (`1 <= metarefresh <= pow <= deny`): `< metarefresh` allows, `< pow` serves `metarefresh`, `< deny` serves `pow-sha256` (difficulty scaled linearly from `pow_difficulty.min` to `max`), and `>= deny` returns `403`.
    - Browsers (`Accept: text/html`) receive inline or redirect HTML challenges with `Cache-Control: no-store, private` and hash-pinned CSP. Non-browsers follow `challenge.non_browser_action` (`json_429`, `json_403`, or `allow`).
@@ -57,6 +68,7 @@ CEL expressions are type-checked and compiled at startup and reload. Runtime err
 | `req.ip` | `string` | Normalized client IP |
 | `req.prefix` | `string` | Aggregated IPv4/IPv6 CIDR prefix |
 | `req.asn` | `uint` | Autonomous System Number (`0` if unknown; compare with `uint`, e.g. `req.asn == 13335u`) |
+| `req.asn_org` | `string` | Name of the organization running that network (empty unless the ASN database carries names) |
 | `req.country` | `string` | ISO-3166 alpha-2 country code |
 | `req.ja4` | `string` | TLS JA4 fingerprint (empty if unavailable) |
 | `req.host` | `string` | Request host |
@@ -64,10 +76,28 @@ CEL expressions are type-checked and compiled at startup and reload. Runtime err
 | `req.path` | `string` | Canonicalized URL path |
 | `req.ua` | `string` | `User-Agent` header |
 | `headers` | `map<string, string>` | Canonicalized request headers (guard lookups with `"X-Name" in headers`) |
-| `tags` | `list<string>` | Signal tags from feeds, Web Bot Auth (`web_bot_auth:*`), CrowdSec, and behavior (`behavior:*`) |
+| `tags` | `list<string>` | Signal tags from feeds, Web Bot Auth (`web_bot_auth:*`), and behavior (`behavior:*`) |
 | `score` | `int` | Running score accumulated before this rule |
 
 Built-in CEL helpers (`(string, string) -> bool`): `in_cidr(ip, cidr)`, `path_match(path, glob)`, and `regex(str, pattern)` (linear-time Go RE2).
+
+### Visitors from datacenters
+
+People rarely browse from a hosting provider; scrapers often do. Load a list of datacenter networks and add the `datacenter-challenge` preset to ask those visitors for a proof of work:
+
+```yaml
+feeds:
+  - preset: datacenters-ipv4   # from github.com/X4BNet/lists_vpn
+  - preset: server-ips         # from github.com/jhassine/server-ip-addresses
+policies:
+  profiles:
+    default:
+      presets: [datacenter-challenge]
+```
+
+The feeds alone add `+15`, tag requests `feed:datacenter`, and mark their events `datacenter: true`. The preset adds `+25`, which reaches the default `pow` threshold. Safelisted addresses (verified crawlers) are left alone. Both lists are maintained by third parties, cover IPv4 only, and are fetched from GitHub every 12 hours. They also include some VPN and office networks, so expect a few real people to see the challenge; it does not block them.
+
+With an ASN database (`identity.geoip`), events also carry `asn_org`, and a behavior bucket with `scope: asn` counts a scraper that changes address within one network.
 
 ---
 
@@ -89,6 +119,216 @@ Built-in CEL helpers (`(string, string) -> bool`): `in_cidr(ip, cidr)`, `path_ma
 ## 6. Live reload semantics
 
 - **Triggers:** `SIGHUP`, symlink-safe file watching (`server.watch_reload: true`), or `PUT /api/v1/config` (with dry-run `POST /api/v1/config/validate`). `PUT /api/v1/config` restores `"[REDACTED]"` secret placeholders from the active live config on the server and returns `400` if a placeholder targets an unset field.
-- **Hot-reloadable:** Routes, forward-auth settings, TLS and admin mTLS certificates and CA bundles, `identity`, `scoring`, `policies`, `feeds`, `web_bot_auth`, `crowdsec`, `cloudflare`, `behavior` buckets (counters preserved when bucket name and window match), challenge templates and TTL, `keys.json`, and admin bearer tokens.
+- **Hot-reloadable:** Routes, forward-auth settings, TLS and admin mTLS certificates and CA bundles, `identity`, `scoring`, `policies`, `feeds`, `web_bot_auth`, `cloudflare`, `behavior` buckets (counters preserved when bucket name and window match), challenge templates and TTL, `keys.json`, and admin bearer tokens.
 - **Restart required (warned on reload):** `server.listen`, `server.admin_listen`, `server.admin.unix_socket`, `server.admin.max_recent_events`, `server.tls.enabled`, `server.log_format`, `server.proxy.dial_timeout`, `server.proxy.response_header_timeout`, `store.backend`, `store.path`, and `store.redis`.
 - **Rejected on reload (fail-closed):** Changing `server.mode`, toggling `identity.proxy_protocol`, or toggling `server.admin` mTLS on or off.
+- **Never through the Control API or console:** settings that say where a secret is read from or sent, which TLS material is trusted, and which local files Aegis reads or writes: every `*_env` and `*_file` secret setting, `cloudflare.api_base_url`, `store.redis.addr` and their plaintext/TLS switches, TLS certificate and CA files, `store.path`, `events.history.path`, `events.history.table_prefix`, `events.outputs[].path`, `policies.anubis_imports`, `challenge.templates_dir`, `challenge.branding.logo_file`, `identity.geoip_*_mmdb`, `feeds[].path` and `web_bot_auth.directories[].path`. `PUT /api/v1/config` returns `400` if one differs from the live config, and dry-run validate warns, so a console login cannot make Aegis read a file and send it elsewhere or write to an arbitrary file. Change them in `aegis.yaml` on the server (file watch or `SIGHUP` still apply them). The full list is `internal/ingress/admin/serveronly.go`. The only exception is [connecting an integration](#connecting-integrations-without-editing-files).
+
+### Connecting integrations without editing files
+
+With `server.admin.writable: true`, admins can set up Cloudflare and alert webhooks through the Control API instead of creating secret files by hand:
+
+| Endpoint | Sets |
+| --- | --- |
+| `PUT /api/v1/integrations/cloudflare/connection` | `enabled`, `account_id`, `api_token` (never `api_base_url`) |
+| `PUT /api/v1/integrations/alerts/webhook` | one webhook by `name`; adding one turns `alerts.enabled` on |
+| `DELETE /api/v1/integrations/alerts/webhook/{name}` | removes it |
+
+- Tokens and webhook addresses are saved to files (mode `0600`) in a `secrets` directory next to `store.path`, or `.secrets` next to the config file when there is no `store.path`. They are never returned. Include that directory in your backups.
+- Leave a secret field empty to keep the saved one; `clear_api_token` removes it. Files you created elsewhere are never deleted.
+- Saving rewrites `aegis.yaml`, so comments in it are lost (as when saving from the console's settings pages).
+
+---
+
+## 7. Routes
+
+`server.proxy.routes` is an ordered list. The first route whose `hosts` and `paths` both match takes the request. Put specific sites first and a `*` catch-all last. Aegis warns when an earlier route makes a later one unreachable. A request that matches no route gets `404`, and its host is listed under `unmatched` in `aegisctl status` and on the console Overview.
+
+| Field | Meaning |
+|---|---|
+| `name` | Unique; used in logs, events, `aegisctl status` and the check result. |
+| `hosts` | Exact hostnames, or `*`. Empty matches every host. |
+| `paths` | Exact paths or `/prefix/*`. Empty matches every path. |
+| `upstream` | The origin URL. For hosted platforms, use the platform's own address (`https://name.pages.dev`). |
+| `rewrite_host` | Send the upstream's hostname instead of the visitor's. Required for platforms that pick the site by `Host` (Cloudflare Pages/Workers, Render, Fly, Cloud Run, Vercel, Netlify); Aegis warns when it is missing. Also drops Cloudflare client headers that such upstreams reject (error 1000). |
+| `profile` | Policy profile for this route (`default` when empty). |
+| `enforcement` | `shadow` makes the site watch-only; `enforce` makes it enforce even when the global or profile mode is shadow. Empty inherits. |
+| `strip_request_headers` | Request headers removed before proxying. |
+| `display_name` | Name shown on this site's challenge page instead of the hostname. |
+
+**Mode precedence.**
+- A route set to `shadow` is watch-only for everything: rules, behavior buckets and bans. A newly added site never blocks a visitor.
+- Otherwise a terminal rule's own `mode` wins, then the route's `enforcement`, then the profile's `enforcement`, then `server.enforcement`.
+
+**Checking a route.** `aegisctl check <host>` (or the console's check button) fetches `https://<host><challenge.path_prefix>/check` from outside. It reports whether the request reached this Aegis, which route it matched, and whether the sender was in `identity.trusted_proxies`. See [Putting a site behind Aegis](ADDING_A_SITE.md).
+
+**Test address.** With `challenge.self_test: true`, `https://<any host><challenge.path_prefix>/test` always challenges (PoW, or metarefresh with `?kind=metarefresh`), even on a watch-only route. It uses the real token, verify and pass flow; once passed, Aegis serves its own page instead of the site. This works in proxy mode only. Repeated tests are not counted toward abandoned-challenge buckets.
+
+**Challenge page branding.** `challenge.branding` sets what the challenge page shows:
+- `name`: shown instead of the hostname, for every site (a route's `display_name` wins);
+- `logo_file`: a PNG, JPEG, GIF, WebP or SVG image of at most 64 KiB, shown above the name. It is inlined into the page as a `data:` URI and reloaded when the file changes. A missing or non-image file fails the load, like a bad template;
+- `hide_footer: true` drops the "Protected by Aegis" line.
+
+Custom templates (`challenge.templates_dir`) get the same values as `{{.Name}}`, `{{.Logo}}` (empty when no logo is set) and `{{.Footer}}`, next to `{{.Host}}`.
+
+**Load-time warnings.** Startup, every reload, and config validate/apply report settings that load but are probably wrong:
+- a hosted-platform upstream without `rewrite_host`;
+- `client_ip_headers` with only loopback `trusted_proxies`;
+- an unreachable route;
+- global shadow with several routes.
+
+At runtime, a sender outside `trusted_proxies` that supplies a `client_ip_headers` header is counted in `aegis_untrusted_client_ip_header_total` and logged once per network per hour.
+
+## 8. Event history and outputs
+
+Every visit produces an event (allowed, challenged, blocked, banned...). By default the console keeps the
+last `server.admin.max_recent_events` in memory, and a restart or deploy empties that list. The `events`
+section keeps history and sends copies elsewhere. Everything here is optional ([ADR-0011](adr/0011-event-history.md)).
+
+```yaml
+events:
+  history:
+    backend: file                      # memory (default), file, sqlite, postgres, mysql or clickhouse
+    path: /var/lib/aegis/events.db     # its own file; must differ from store.path
+    keep: 168h                         # delete events older than this [1h, 8760h]
+    max_events: 100000                 # and keep at most this many; the oldest go first
+    record:
+      kinds: [request.denied, challenge.issued, challenge.solved, challenge.failed,
+              token.binding_mismatch, token.replayed, verify.probe]   # the default: all but request.allowed
+      allowed_sample_percent: 1        # also keep 1% of allowed visits [0, 100]; not set: 1 for file, 100 for a database
+  outputs:                             # optional copies of every event, one JSON object per line; none by default
+    - type: stdout
+    - type: file
+      path: /var/log/aegis/events.jsonl
+      max_size_mb: 100                 # start a new file at this size; the old one is renamed events-<time>-size.jsonl
+      max_files: 5                     # old files to keep; the default; at least 1
+      max_age_days: 0                  # also delete old files older than this; 0 (the default): no age limit
+      compression: none                # compress old files: none (the default), gzip or zstd
+      scope: all                       # all (the default), web (no router logs) or ingested (router logs only)
+```
+
+- **What `file` keeps:** every event kind listed in `record.kinds`, a share of allowed visits, and
+  per-minute counts of every event by kind and domain, so totals stay exact even though allowed visits
+  are sampled. 100,000 events take up to about 85 MB (measured with every field filled); the file stops growing once `keep` or
+  `max_events` is reached because freed space is reused.
+- **In a database (`sqlite`, `postgres`, `mysql`, `clickhouse`; [ADR-0014](adr/0014-database-event-history.md)):** the same
+  model in two tables, `aegis_events` (one row per kept event: typed columns plus the full event as
+  JSON) and `aegis_event_counts` (per-minute counts), so you can query history with your own tools.
+  Databases keep every visit unless `record` says otherwise.
+
+  ```yaml
+  events:
+    history:
+      backend: postgres
+      dsn_env: AEGIS_HISTORY_DSN       # or dsn_file; e.g. postgres://aegis:…@db:5432/aegis?sslmode=verify-full
+      table_prefix: aegis_             # the default; lets several installs share one database
+      keep: 720h                       # 0 = Aegis deletes nothing (use the database's own retention)
+  ```
+
+  - `mysql` (MySQL 8.0+ or MariaDB 10.6+) works like `postgres`, with the driver's DSN form, e.g.
+    `aegis:…@tcp(db:3306)/aegis?tls=true`; `keep` must be set. Hosts longer than 255 characters
+    (only junk Host headers) are stored cut to 255; the full host stays in the event's JSON.
+  - `clickhouse` keeps every event in one `MergeTree` table (`aegis_events`) and computes per-minute
+    counts when asked, so `record` cannot be narrowed. DSN e.g.
+    `clickhouse://aegis:…@db:9000/aegis?secure=true`. `keep` becomes the table's `TTL` (deleted in
+    the background by ClickHouse); `keep: 0` leaves any TTL you set yourself.
+  - Each database driver can be left out of a smaller build with a Go build tag: `aegis_no_sqlite`,
+    `aegis_no_postgres`, `aegis_no_mysql`, `aegis_no_clickhouse` (all four: about 15 MB smaller).
+  - `sqlite` uses `path` (default `/var/lib/aegis/events.sqlite`) and `max_events`, like `file`.
+  - `postgres` reads the connection string from `dsn_env` or `dsn_file` (it holds a password), with
+    the driver's standard options for TLS and timeouts. `keep` also prunes counts; `max_events` does
+    not apply. The events table can be turned into a TimescaleDB hypertable as is:
+    `SELECT create_hypertable('aegis_events', by_range('ts'), migrate_data => true);`
+  - Aegis creates and upgrades its tables with [goose](https://github.com/pressly/goose) migrations on
+    the first successful connection (applied versions in `aegis_goose_db_version`; one instance at a
+    time), refuses tables a newer Aegis upgraded further, and never changes tables it did not
+    create. A database that is down does not stop Aegis: it starts without the refilled event list,
+    history reads answer `503`, and writes retry with backoff (events in the meantime are dropped and
+    counted).
+  - `dsn_env`, `dsn_file` and `table_prefix` can only be changed in `aegis.yaml` on the server.
+- **Router and firewall logs (`events.history.ingested`)** arrive in large numbers through
+  `POST /api/v1/events`. Left alone they share `keep` and `max_events` with your web events and can push
+  them out. Give them their own limits, or stop saving them. These three settings apply without a restart.
+
+  ```yaml
+  events:
+    history:
+      backend: file
+      ingested:
+        enabled: true        # false: do not save them (live view, charts, alerts and bans still work)
+        keep: 24h            # not set: same as history.keep
+        max_events: 50000    # not set: shares history.max_events (file and sqlite only)
+  ```
+
+  `clickhouse` supports only `enabled`; its table TTL covers every event.
+- **Delete now:** `POST /api/v1/events/prune` (needs `server.admin.writable`) deletes stored events at
+  once. It cannot be undone.
+
+  ```json
+  {"scope": "ingested", "older_than": "24h", "include_counts": false, "compact": true}
+  ```
+
+  `scope` is `ingested` or `all` and must be given. Without `older_than` everything in scope goes.
+  `include_counts` also deletes the numbers behind the charts. `compact` gives the space back to the disk
+  (`file` and `sqlite`); it needs free space for a second copy while it runs, and if it fails the
+  response says so in `compact_error`, with the events still deleted. `clickhouse` answers `409`: set a TTL
+  there. `GET /api/v1/events/stats` shows how much is stored.
+- **Outputs are not sampled:** use them (with Vector, Fluent Bit, Grafana Alloy or a cloud agent) to keep
+  every visit in your own log system. A stdout output shares stdout with the JSON logs; event lines have a
+  `kind` field, log lines have `msg` and `level`.
+- **Files are off by default.** Aegis writes no event files unless `outputs` lists a `file`. File
+  rotation uses [Timberjack](https://github.com/DeRuina/timberjack), a maintained fork of the
+  common Go library lumberjack. `max_age_days` is checked when Aegis starts and each time a new file
+  is started. In containers, `stdout` with the container runtime's own log rotation is often simpler.
+- **Visitors are never slowed down:** history and outputs write in the background about once a second. If
+  one falls behind, events are dropped and counted in `aegis_event_sink_dropped_total{sink}`; failed
+  writes count in `aegis_event_sink_errors_total{sink}`.
+- **Querying:** `GET /api/v1/events?since=…&until=…&kind=…&host=…&limit=…` reads a time range (RFC 3339
+  times; `until` is exclusive); `GET /api/v1/events/counts?since=…&until=…&kind=…&host=…` returns the
+  per-minute counts (default: the last hour, including the current minute so far). With `backend: file` the console's recent list is refilled from history at
+  startup.
+- Changing anything under `events` takes effect after a restart.
+
+### Summary report
+
+`GET /api/v1/events/summary?since=&until=&host=&route=` answers "what was stopped, how, and from where" (default: the last 24 hours, at most 31 days): visit totals, router drops, what each protection blocked (`observed` counts watch-only hits), the top 10 networks, countries and sites, and a timeline. `host` and `route` filter web traffic only.
+
+Totals, sites and the timeline come from the per-minute counts and are exact. Protections, networks and countries come from stored events, at most 50,000 of each (web and router); past that `truncated` is `true` and those parts cover the newest. When history keeps only a sample of allowed visits (`allowed_sample_percent`), their share in the breakdowns is estimated, as are all figures filtered by `route`.
+
+## Cloudflare (read-only)
+
+Aegis only reads from Cloudflare; it never changes anything in your Cloudflare account
+([ADR-0012](adr/0012-cloudflare-read-only.md)). The `cloudflare:` block names a token and the zones
+(domains) Aegis may read; `aegisctl integrations test cloudflare` (or the console's test button)
+checks them with read-only requests.
+
+- **Token:** create one under My Profile → API Tokens with only **Zone: Read** for the zones you list.
+  Restrict it to the server's IP address (Client IP Address Filtering) and give it an expiry date.
+  Store it in a file readable only by Aegis (`api_token_file`) or an environment variable
+  (`api_token_env`).
+- **Zone ID:** shown on each domain's Overview page in the dashboard.
+- **Exporting bans for Cloudflare (you apply them):** Aegis can prepare its active bans in
+  Cloudflare's own formats; you review them and apply them yourself
+  ([ADR-0013](adr/0013-cloudflare-export.md)). `aegisctl export cloudflare` prints the CSV for the
+  dashboard's Upload CSV (`--format json` adds the suggested rules and the bans left out, with
+  reasons); the console's Integrations page has the same export, and `GET /api/v1/export/cloudflare`
+  serves it. Once: create an account IP list (Configurations → Lists, type IP, for example
+  `aegis_blocklist`; the Free plan allows one list of up to 10,000 items) and, in each zone, a custom
+  rule with the expression `ip.src in $aegis_blocklist` and the action Managed Challenge. Then, each
+  time: Upload CSV adds the new bans. Upload only adds, and Cloudflare does not expire list items, so
+  delete ended bans in the dashboard (the console shows what changed since your last export), or
+  replace the whole list with your own token:
+  `aegisctl --json export cloudflare | jq .items > items.json`, then
+  `curl -X PUT https://api.cloudflare.com/client/v4/accounts/<account_id>/rules/lists/<list_id>/items -H "Authorization: Bearer <your token>" -H "Content-Type: application/json" --data @items.json`.
+  That token needs Account Filter Lists: Edit; keep it separate from Aegis's read-only token, and
+  never give it to Aegis.
+  Left out on purpose: private and special addresses, ranges broader than IPv4 /24 or IPv6 /48, anything that
+  overlaps `identity.trusted_proxies` or Cloudflare's own addresses or network (AS13335), JA4 bans, and bans past 10,000
+  (operator bans are kept first). ASN bans come as a rule expression
+  (`ip.src.asnum in {...}`), since ASN lists are Enterprise-only.
+- **Removed settings:** `dry_run`, `writer_enabled`, `list_id`, `max_items`, `item_ttl`,
+  `reconcile_interval`, `asn_rule`, `under_attack`, `export`, `zones[].asn_rule` and
+  `zones[].under_attack` belonged to the old write integration. A config that still sets one
+  still loads: Aegis ignores the setting and warns about it (in the log and in the console's
+  validate result). Delete it; saving the settings from the console does this for you.
+  `aegis cloudflare setup` was removed too.

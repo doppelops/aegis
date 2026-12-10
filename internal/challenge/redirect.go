@@ -85,10 +85,11 @@ func (c *Challenger) ServeChallengePage(w http.ResponseWriter, r *http.Request, 
 		return writeStatusErr(w, http.StatusForbidden)
 	}
 	w.Header().Set("Content-Security-Policy", cspForNext(pg.csp, p.Next))
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	if r.Method == http.MethodGet {
-		_ = pg.tmpl.Execute(w, map[string]any{"VerifyURL": c.VerifyPath(), "Token": tok, "Nonce": p.Nonce, "Difficulty": p.Difficulty})
+		_ = pg.tmpl.Execute(w, c.pageData("", siteName(p.Next, r.Host), c.VerifyPath(), tok, p))
 	}
 	return http.StatusOK
 }

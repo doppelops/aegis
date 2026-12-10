@@ -52,7 +52,7 @@ func ConfigHasStrongBinding(cfg config.Config) bool {
 	for _, field := range cfg.Challenge.Token.BindFields {
 		if field == "ip_prefix" ||
 			(field == "ja4" && (cfg.Server.TLS.Enabled || (cfg.Identity.JA4Header != "" && hasTrusted))) ||
-			(field == "asn" && (cfg.Identity.GeoIPASNMMDB != "" || (cfg.Identity.ASNHeader != "" && hasTrusted))) {
+			(field == "asn" && (cfg.Identity.GeoIPASNMMDB != "" || cfg.Identity.GeoIP.ASN.Enabled() || (cfg.Identity.ASNHeader != "" && hasTrusted))) {
 			return true
 		}
 	}

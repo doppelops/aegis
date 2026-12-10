@@ -6,9 +6,18 @@ import (
 )
 
 // PresetNames lists the supported built-in starter policy presets in documentation order.
-var PresetNames = []string{"public-discovery", "link-previews", "common-probes", "ai-scrapers"}
+var PresetNames = []string{"public-discovery", "link-previews", "common-probes", "ai-scrapers", "datacenter-challenge"}
 
 var builtinPresets = map[string][]RuleConfig{
+	// Visitors from hosting and cloud networks solve a proof of work: this +25 plus the datacenter
+	// feed's +15 reaches the default pow threshold. Needs a feed of kind "datacenter".
+	"datacenter-challenge": {
+		{
+			ID:     "preset:datacenter-challenge:feeds",
+			Tags:   StringList{"feed:datacenter", "!feed:safelist"},
+			Weight: 25,
+		},
+	},
 	"public-discovery": {
 		{
 			ID:     "preset:public-discovery:acme",
@@ -34,8 +43,8 @@ var builtinPresets = map[string][]RuleConfig{
 		{
 			ID:      "preset:link-previews:unfurlers",
 			Methods: StringList{"GET", "HEAD"},
-			// UA-based skip_challenge (spoofable for challenge-tier rules until paired with v0.3
-			// verified-crawler safelists / Web Bot Auth); still honors deny rules, blocklists, and bans.
+			// Matches on the User-Agent alone, so any client can claim it and skip challenges; no shipped
+			// example turns it on. Deny rules, blocklists and bans still apply.
 			Action: "skip_challenge",
 			CEL:    `regex(req.ua, "(?i)(Slackbot|Discordbot|Twitterbot|LinkedInBot|facebookexternalhit|Facebot|WhatsApp|TelegramBot|Bluesky|Mastodon|Applebot)")`,
 		},
@@ -60,7 +69,7 @@ var builtinPresets = map[string][]RuleConfig{
 		{
 			ID:     "preset:ai-scrapers:http-clients",
 			Weight: 35,
-			CEL:    `regex(req.ua, "(?i)^(python-requests|python-urllib|Go-http-client|libwww-perl|Wget|axios|node-fetch)/")`,
+			CEL:    `regex(req.ua, "(?i)^(curl|python-requests|python-urllib|Go-http-client|libwww-perl|Wget|axios|node-fetch)/")`,
 		},
 	},
 }

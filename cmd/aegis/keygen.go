@@ -30,11 +30,13 @@ func runKeygen(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("aegis keygen", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	var outPath, outDir, hosts string
-	var force, adminToken, mtls bool
+	var force, ifMissing, adminToken, secret, mtls bool
 	var validFor time.Duration
 	fs.StringVar(&outPath, "out", "", "output file path written with 0600 permissions (recommended over stdout redirection)")
 	fs.BoolVar(&force, "force", false, "atomically replace an existing --out or --mtls file (discards prior keys)")
+	fs.BoolVar(&ifMissing, "if-missing", false, "skip without error when --out already exists as a regular file")
 	fs.BoolVar(&adminToken, "admin-token", false, "generate a 256-bit aegis_adm_ bearer token instead of keys.json")
+	fs.BoolVar(&secret, "secret", false, "generate a 256-bit hex secret instead of keys.json (for passwords and API keys)")
 	fs.BoolVar(&mtls, "mtls", false, "generate a dedicated P-384 admin mTLS bundle (CA, server, and client certs/keys) in --out-dir")
 	fs.StringVar(&outDir, "out-dir", "", "output directory for --mtls PEM files (written with 0600 permissions)")
 	fs.StringVar(&hosts, "hosts", "localhost,127.0.0.1,::1", "comma-separated DNS names and IPs for --mtls server certificate SANs")
@@ -45,12 +47,53 @@ func runKeygen(args []string, stdout, stderr io.Writer) error {
 	if fs.NArg() > 0 {
 		return fmt.Errorf("keygen: unexpected positional arguments: %v", fs.Args())
 	}
+	if adminToken && secret {
+		return errors.New("keygen: --admin-token and --secret cannot be combined")
+	}
 	if mtls {
-		if adminToken || outPath != "" {
-			return errors.New("keygen: --mtls cannot be combined with --admin-token or --out")
+		if adminToken || secret || outPath != "" || ifMissing {
+			return errors.New("keygen: --mtls cannot be combined with --admin-token, --secret, --out, or --if-missing")
 		}
 		return runMTLSKeygen(outDir, hosts, validFor, force, stdout)
 	}
+	if err := validateKeygenOutFlags(fs, outDir, outPath, force, ifMissing); err != nil {
+		return err
+	}
+
+	gen := func() ([]byte, error) { return generateKeyMaterial(adminToken) }
+	if secret {
+		gen = generateSecret
+	}
+	payload, err := gen()
+	if err != nil {
+		return err
+	}
+	if outPath == "" {
+		_, err = stdout.Write(payload)
+		return err
+	}
+	if ifMissing {
+		return writeSecretFileIfMissing(outPath, payload)
+	}
+	return writeSecretFile(outPath, payload, force)
+}
+
+func writeSecretFileIfMissing(path string, data []byte) error {
+	err := writeSecretFile(path, data, false)
+	if !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	info, statErr := os.Lstat(path)
+	if statErr != nil {
+		return fmt.Errorf("keygen: stat existing %q: %w", path, statErr)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("keygen: existing %q is not a regular file", path)
+	}
+	return nil
+}
+
+func validateKeygenOutFlags(fs *flag.FlagSet, outDir, outPath string, force, ifMissing bool) error {
 	if outDir != "" {
 		return errors.New("keygen: --out-dir is only valid with --mtls")
 	}
@@ -63,16 +106,21 @@ func runKeygen(args []string, stdout, stderr io.Writer) error {
 	if outFlagSet && outPath == "" {
 		return errors.New("keygen: --out must not be empty")
 	}
+	if ifMissing && force {
+		return errors.New("keygen: --if-missing cannot be combined with --force")
+	}
+	if ifMissing && outPath == "" {
+		return errors.New("keygen: --if-missing requires --out")
+	}
+	return nil
+}
 
-	payload, err := generateKeyMaterial(adminToken)
-	if err != nil {
-		return err
+func generateSecret() ([]byte, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return nil, fmt.Errorf("keygen: read entropy: %w", err)
 	}
-	if outPath == "" {
-		_, err = stdout.Write(payload)
-		return err
-	}
-	return writeSecretFile(outPath, payload, force)
+	return []byte(hex.EncodeToString(b) + "\n"), nil
 }
 
 func generateKeyMaterial(adminToken bool) ([]byte, error) {

@@ -38,6 +38,64 @@ components:
         - scopes
         - endpoints
       type: object
+    CloudflareExport:
+      properties:
+        asns:
+          items:
+            type: integer
+          type: array
+        generated_at:
+          format: date-time
+          type: string
+        items:
+          items:
+            properties:
+              comment:
+                type: string
+              ip:
+                type: string
+            required:
+              - ip
+            type: object
+          type: array
+        list_name:
+          type: string
+        rules:
+          items:
+            properties:
+              action:
+                type: string
+              description:
+                type: string
+              expression:
+                type: string
+            required:
+              - description
+              - expression
+              - action
+            type: object
+          type: array
+        skipped:
+          items:
+            properties:
+              key:
+                type: string
+              reason:
+                type: string
+            required:
+              - key
+              - reason
+            type: object
+          type: array
+        truncated:
+          type: integer
+      required:
+        - generated_at
+        - list_name
+        - items
+        - rules
+        - truncated
+      type: object
     Decision:
       properties:
         action:
@@ -73,6 +131,83 @@ components:
       required:
         - decisions
       type: object
+    DomainsReport:
+      properties:
+        catch_all:
+          type: string
+        domains:
+          items:
+            properties:
+              cloudflare:
+                type: boolean
+              domain:
+                description: Registered domain (Public Suffix List); empty for IP addresses and names without a public suffix
+                type: string
+              hostnames:
+                items:
+                  properties:
+                    blocked:
+                      type: integer
+                    challenged:
+                      type: integer
+                    host:
+                      type: string
+                    last_seen:
+                      format: date-time
+                      type: string
+                    requests:
+                      type: integer
+                    site:
+                      type: string
+                    status:
+                      description: 'unmatched: visits reach no site (404). catch_all: only the catch-all site takes them. not_set_up: named in the Cloudflare settings, no site lists it. no_traffic: a site lists it, no visits in the window. watch_only: a watch-only site takes it. protected: a site takes it and visits arrive.'
+                      enum:
+                        - unmatched
+                        - catch_all
+                        - not_set_up
+                        - no_traffic
+                        - watch_only
+                        - protected
+                      type: string
+                  required:
+                    - host
+                    - status
+                    - requests
+                    - challenged
+                    - blocked
+                  type: object
+                type: array
+              status:
+                description: 'unmatched: visits reach no site (404). catch_all: only the catch-all site takes them. not_set_up: named in the Cloudflare settings, no site lists it. no_traffic: a site lists it, no visits in the window. watch_only: a watch-only site takes it. protected: a site takes it and visits arrive.'
+                enum:
+                  - unmatched
+                  - catch_all
+                  - not_set_up
+                  - no_traffic
+                  - watch_only
+                  - protected
+                type: string
+            required:
+              - domain
+              - status
+              - cloudflare
+              - hostnames
+            type: object
+          type: array
+        since:
+          format: date-time
+          type: string
+        truncated:
+          type: integer
+        until:
+          format: date-time
+          type: string
+      required:
+        - since
+        - until
+        - domains
+        - truncated
+      type: object
     Error:
       properties:
         error:
@@ -86,9 +221,15 @@ components:
           type: string
         asn:
           type: integer
+        asn_org:
+          type: string
         client_ip:
           type: string
         country:
+          type: string
+        datacenter:
+          type: boolean
+        host:
           type: string
         ja4:
           type: string
@@ -118,6 +259,8 @@ components:
       properties:
         asn:
           type: integer
+        asn_org:
+          type: string
         client_ip:
           type: string
         country:
@@ -143,6 +286,92 @@ components:
       required:
         - client_ip
       type: object
+    IngestEventRequest:
+      properties:
+        client_ip:
+          type: string
+        host:
+          type: string
+        kind:
+          enum:
+            - firewall.drop
+          type: string
+        reason:
+          type: string
+        route:
+          type: string
+        score:
+          type: integer
+        timestamp:
+          format: date-time
+          type: string
+      required:
+        - client_ip
+      type: object
+    IntegrationCheck:
+      properties:
+        name:
+          type: string
+        ok:
+          type: boolean
+        steps:
+          items:
+            properties:
+              detail:
+                type: string
+              name:
+                type: string
+              ok:
+                type: boolean
+            required:
+              - name
+              - ok
+            type: object
+          type: array
+      required:
+        - name
+        - ok
+        - steps
+      type: object
+    IntegrationTestRequest:
+      properties:
+        name:
+          enum:
+            - cloudflare
+          type: string
+      required:
+        - name
+      type: object
+    IntegrationsStatus:
+      properties:
+        cloudflare:
+          properties:
+            enabled:
+              type: boolean
+            token_set:
+              type: boolean
+            zones:
+              items:
+                properties:
+                  hosts:
+                    items:
+                      type: string
+                    type: array
+                  name:
+                    type: string
+                  zone_id:
+                    type: string
+                required:
+                  - zone_id
+                type: object
+              type: array
+          required:
+            - enabled
+            - token_set
+          type: object
+      required:
+        - cloudflare
+      type: object
     ProbeStatus:
       properties:
         status:
@@ -156,6 +385,8 @@ components:
           enum:
             - deny
           type: string
+        automated:
+          type: boolean
         key:
           type: string
         reason:
@@ -173,16 +404,115 @@ components:
         - scope
         - key
       type: object
+    RouteStatus:
+      properties:
+        hosts:
+          items:
+            type: string
+          type: array
+        last_request_at:
+          format: date-time
+          type: string
+        mode:
+          enum:
+            - enforce
+            - shadow
+          type: string
+        name:
+          type: string
+        requests:
+          type: integer
+      required:
+        - name
+        - hosts
+        - mode
+        - requests
+      type: object
+    SiteCheck:
+      properties:
+        answered_by_aegis:
+          type: boolean
+        behind_aegis:
+          type: boolean
+        host:
+          type: string
+        http_status:
+          type: integer
+        mode:
+          type: string
+        problems:
+          items:
+            type: string
+          type: array
+        route:
+          type: string
+        seen:
+          properties:
+            at:
+              format: date-time
+              type: string
+            client_ip:
+              type: string
+            host:
+              type: string
+            peer:
+              type: string
+            profile:
+              type: string
+            route:
+              type: string
+            trusted_peer:
+              type: boolean
+          type: object
+        this_instance:
+          type: boolean
+        url:
+          type: string
+      required:
+        - host
+        - route
+        - url
+        - behind_aegis
+        - answered_by_aegis
+        - this_instance
+        - problems
+      type: object
+    SiteCheckRequest:
+      properties:
+        host:
+          description: A hostname listed in a route's hosts
+          type: string
+      required:
+        - host
+      type: object
     Status:
       properties:
         enforcement:
           type: string
+        integrations:
+          $ref: '#/components/schemas/IntegrationsStatus'
         mode:
           type: string
         ready:
           type: boolean
+        route_activity:
+          items:
+            $ref: '#/components/schemas/RouteStatus'
+          type: array
         routes:
           type: integer
+        unmatched:
+          properties:
+            hosts:
+              items:
+                $ref: '#/components/schemas/UnmatchedHost'
+              type: array
+            requests:
+              type: integer
+          required:
+            - requests
+            - hosts
+          type: object
         uptime_seconds:
           type: integer
       required:
@@ -191,6 +521,8 @@ components:
         - enforcement
         - routes
         - uptime_seconds
+        - route_activity
+        - unmatched
       type: object
     StoredDecision:
       properties:
@@ -215,6 +547,20 @@ components:
         - key
         - action
         - created_at
+      type: object
+    UnmatchedHost:
+      properties:
+        host:
+          type: string
+        last_request_at:
+          format: date-time
+          type: string
+        requests:
+          type: integer
+      required:
+        - host
+        - requests
+        - last_request_at
       type: object
     ValidateConfigResponse:
       properties:
@@ -263,6 +609,40 @@ paths:
                 $ref: '#/components/schemas/Error'
           description: Forbidden Host
       summary: Discover Control API version, write mode, scopes, and endpoints
+  /api/v1/check:
+    post:
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SiteCheckRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SiteCheck'
+          description: Check result
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Host not listed in any route
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unauthorized
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Another check is running
+      summary: Fetch a route hostname's check address (<path_prefix>/check) from outside and report whether it reaches this Aegis
   /api/v1/config:
     get:
       responses:
@@ -478,14 +858,80 @@ paths:
                 $ref: '#/components/schemas/Error'
           description: Store unavailable or full
       summary: 'Create or update a scoped decision (requires writable: true)'
+  /api/v1/domains:
+    get:
+      description: 'A domain is a view, not a setting: sites own their hostnames. Traffic comes from event history in [since, until) (default the last 7 days); hostnames that reached no site come from memory since start. At most 500 hostnames.'
+      parameters:
+        - description: RFC 3339 start (default until minus 7 days)
+          in: query
+          name: since
+          schema:
+            format: date-time
+            type: string
+        - description: RFC 3339 end, exclusive (default now); at most 31 days after since
+          in: query
+          name: until
+          schema:
+            format: date-time
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DomainsReport'
+          description: The Domains report
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Invalid time range
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unauthorized
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Event history unavailable
+      summary: Every hostname from the sites, the traffic and the Cloudflare settings, grouped by registered domain, each with a status
   /api/v1/events:
     get:
       parameters:
-        - in: query
+        - description: '0 or omitted: all recent events, or 1000 for a filtered query'
+          in: query
           name: limit
           schema:
+            maximum: 10000
             minimum: 0
             type: integer
+        - description: RFC 3339 start (inclusive)
+          in: query
+          name: since
+          schema:
+            format: date-time
+            type: string
+        - description: RFC 3339 end (exclusive)
+          in: query
+          name: until
+          schema:
+            format: date-time
+            type: string
+        - description: Comma-separated event kinds
+          in: query
+          name: kind
+          schema:
+            type: string
+        - description: Domain (case-insensitive)
+          in: query
+          name: host
+          schema:
+            type: string
         - in: query
           name: stream
           schema:
@@ -508,13 +954,13 @@ paths:
             text/event-stream:
               schema:
                 type: string
-          description: Recent events JSON or text/event-stream SSE
+          description: Events oldest first (the newest matches when limited), or text/event-stream SSE
         "400":
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
-          description: Invalid limit
+          description: Invalid limit, time, or kind
         "401":
           content:
             application/json:
@@ -526,8 +972,354 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
-          description: SSE subscriber cap reached
-      summary: Fetch recent buffered lifecycle events or stream SSE (?stream=1)
+          description: SSE subscriber cap reached or event history unavailable
+      summary: Recent lifecycle events, a time range from events.history (since, until, kind, host), or an SSE stream (?stream=1)
+    post:
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IngestEventRequest'
+        required: true
+      responses:
+        "202":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Event'
+          description: Accepted event
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Invalid event
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Writes disabled
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Event bus saturated
+      summary: 'Ingest an external firewall.drop event from a local sidecar (requires writable: true)'
+  /api/v1/events/counts:
+    get:
+      parameters:
+        - in: query
+          name: since
+          schema:
+            format: date-time
+            type: string
+        - description: A partial last minute is included
+          in: query
+          name: until
+          schema:
+            format: date-time
+            type: string
+        - description: Comma-separated event kinds
+          in: query
+          name: kind
+          schema:
+            type: string
+        - description: Domain (case-insensitive)
+          in: query
+          name: host
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                properties:
+                  counts:
+                    items:
+                      properties:
+                        count:
+                          type: integer
+                        host:
+                          type: string
+                        kind:
+                          type: string
+                        minute:
+                          format: date-time
+                          type: string
+                      required:
+                        - minute
+                        - kind
+                        - count
+                      type: object
+                    type: array
+                  since:
+                    format: date-time
+                    type: string
+                  until:
+                    format: date-time
+                    type: string
+                required:
+                  - since
+                  - until
+                  - counts
+                type: object
+          description: Counts oldest minute first
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Invalid time range or kind
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unauthorized
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Event history unavailable
+      summary: 'Per-minute event counts by kind and domain (default: the last hour; at most 31 days)'
+  /api/v1/events/prune:
+    post:
+      requestBody:
+        content:
+          application/json:
+            schema:
+              properties:
+                compact:
+                  description: Give freed space back to the disk (backends file and sqlite)
+                  type: boolean
+                include_counts:
+                  description: Also delete the per-minute counts behind the charts
+                  type: boolean
+                older_than:
+                  description: 'A duration such as 24h; omitted: everything'
+                  type: string
+                scope:
+                  enum:
+                    - ingested
+                    - all
+                  type: string
+              required:
+                - scope
+              type: object
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                properties:
+                  backend:
+                    type: string
+                  bytes_after:
+                    type: integer
+                  bytes_before:
+                    type: integer
+                  compact_error:
+                    type: string
+                  compacted:
+                    type: boolean
+                  deleted_counts:
+                    type: integer
+                  deleted_events:
+                    type: integer
+                required:
+                  - backend
+                  - deleted_events
+                  - deleted_counts
+                  - bytes_before
+                  - bytes_after
+                  - compacted
+                  - compact_error
+                type: object
+          description: What was deleted. A failed compaction is reported in compact_error; the deletes stand.
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Invalid scope or older_than
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Writes disabled
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Backend cannot delete on demand
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Event history unavailable
+      summary: 'Delete stored events now (requires writable: true). Cannot be undone.'
+  /api/v1/events/stats:
+    get:
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                properties:
+                  backend:
+                    type: string
+                  disk_bytes:
+                    type: integer
+                  ingested_enabled:
+                    type: boolean
+                  ingested_events:
+                    type: integer
+                  ingested_max_events:
+                    type: integer
+                  oldest_ingested:
+                    format: date-time
+                    type: string
+                  oldest_web:
+                    format: date-time
+                    type: string
+                  web_events:
+                    type: integer
+                  web_max_events:
+                    description: Shared with ingested events when ingested_max_events is absent
+                    type: integer
+                required:
+                  - backend
+                  - web_events
+                  - ingested_events
+                  - ingested_enabled
+                type: object
+          description: Stored history; limits, sizes and times that do not apply are left out
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unauthorized
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Event history unavailable
+      summary: How much event history is stored, split between web events and ingested logs
+  /api/v1/events/summary:
+    get:
+      parameters:
+        - in: query
+          name: since
+          schema:
+            format: date-time
+            type: string
+        - in: query
+          name: until
+          schema:
+            format: date-time
+            type: string
+        - description: Domain (case-insensitive); web traffic only
+          in: query
+          name: host
+          schema:
+            type: string
+        - description: Site name; web traffic only
+          in: query
+          name: route
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                properties:
+                  methods:
+                    items:
+                      type: object
+                    type: array
+                  router:
+                    type: object
+                  since:
+                    format: date-time
+                    type: string
+                  timeline:
+                    items:
+                      type: object
+                    type: array
+                  top_asns:
+                    items:
+                      type: object
+                    type: array
+                  top_countries:
+                    items:
+                      type: object
+                    type: array
+                  top_hosts:
+                    items:
+                      type: object
+                    type: array
+                  truncated:
+                    type: boolean
+                  until:
+                    format: date-time
+                    type: string
+                  web:
+                    type: object
+                required:
+                  - since
+                  - until
+                  - truncated
+                  - web
+                  - router
+                  - methods
+                  - top_asns
+                  - top_countries
+                  - top_hosts
+                  - timeline
+                type: object
+          description: 'Totals, defense layers, top networks, countries and sites, and a timeline. truncated: more than 50,000 events matched, so breakdowns cover the newest'
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Invalid time range
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unauthorized
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Event history unavailable
+      summary: 'What was stopped, how, and from where (default: the last 24 hours; at most 31 days)'
   /api/v1/explain:
     post:
       requestBody:
@@ -562,6 +1354,261 @@ paths:
                 $ref: '#/components/schemas/Error'
           description: Engine unavailable
       summary: Dry-run policy and signal evaluation for a synthetic request
+  /api/v1/export/cloudflare:
+    get:
+      parameters:
+        - description: json (default) or csv (Cloudflare's IP list upload format)
+          in: query
+          name: format
+          schema:
+            enum:
+              - json
+              - csv
+            type: string
+        - description: Only operator bans
+          in: query
+          name: manual_only
+          schema:
+            type: boolean
+        - description: Cloudflare list name for the suggested rule (default aegis_blocklist)
+          in: query
+          name: list_name
+          schema:
+            pattern: ^[a-z0-9_]{1,50}$
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CloudflareExport'
+            text/csv:
+              schema:
+                type: string
+          description: The export
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Invalid format, manual_only or list_name
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unauthorized
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Store unavailable
+      summary: Prepare the active bans for the operator to apply to Cloudflare themselves (Aegis never writes to Cloudflare)
+  /api/v1/integrations/alerts/webhook:
+    put:
+      requestBody:
+        content:
+          application/json:
+            schema:
+              additionalProperties: false
+              properties:
+                allow_insecure_http:
+                  type: boolean
+                cooldown:
+                  type: string
+                format:
+                  enum:
+                    - ""
+                    - json
+                    - slack
+                    - discord
+                  type: string
+                name:
+                  pattern: ^[a-z0-9][a-z0-9_-]{0,63}$
+                  type: string
+                threshold:
+                  type: integer
+                triggers:
+                  items:
+                    type: string
+                  type: array
+                url:
+                  maxLength: 4096
+                  type: string
+                  writeOnly: true
+                window:
+                  type: string
+              required:
+                - name
+              type: object
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApplyConfigResponse'
+          description: Saved and applied
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApplyConfigResponse'
+          description: Invalid request or config
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Writes disabled
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApplyConfigResponse'
+          description: Config or secret file cannot be written
+      summary: 'Add or update an alert webhook (requires writable: true). url is required for a new one; leave it out to keep the saved address.'
+  /api/v1/integrations/alerts/webhook/{name}:
+    delete:
+      parameters:
+        - in: path
+          name: name
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApplyConfigResponse'
+          description: Saved and applied
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApplyConfigResponse'
+          description: Invalid request or config
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Writes disabled
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApplyConfigResponse'
+          description: No webhook with that name
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApplyConfigResponse'
+          description: Config or secret file cannot be written
+      summary: 'Remove an alert webhook and its saved address (requires writable: true)'
+  /api/v1/integrations/cloudflare/connection:
+    put:
+      requestBody:
+        content:
+          application/json:
+            schema:
+              additionalProperties: false
+              properties:
+                account_id:
+                  type: string
+                api_token:
+                  maxLength: 4096
+                  type: string
+                  writeOnly: true
+                clear_api_token:
+                  type: boolean
+                enabled:
+                  type: boolean
+              required:
+                - enabled
+              type: object
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApplyConfigResponse'
+          description: Saved and applied
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApplyConfigResponse'
+          description: Invalid request or config
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Writes disabled
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApplyConfigResponse'
+          description: Config or secret file cannot be written
+      summary: 'Set up the read-only Cloudflare integration (requires writable: true)'
+  /api/v1/integrations/test:
+    post:
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IntegrationTestRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IntegrationCheck'
+          description: Test result (ok false when a step failed)
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unknown integration
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unauthorized
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Another test is running
+      summary: Run a read-only connection test against the Cloudflare API
   /api/v1/status:
     get:
       responses:

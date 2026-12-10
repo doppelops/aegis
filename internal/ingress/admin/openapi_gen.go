@@ -6,6 +6,7 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 
@@ -39,9 +40,9 @@ func main() {
 		},
 		"security": s{m{"bearerAuth": s{}}, m{"mutualTLS": s{}}},
 		"paths": m{
-			"/healthz": m{"get": m{"summary": "Liveness probe", "security": s{}, "responses": m{"200": jsonResp("OK", "ProbeStatus")}}},
-			"/readyz":  m{"get": m{"summary": "Readiness probe", "security": s{}, "responses": m{"200": jsonResp("Ready", "ProbeStatus"), "503": jsonResp("Draining", "ProbeStatus")}}},
-			"/metrics": m{"get": m{"summary": "Prometheus metrics", "security": s{}, "responses": m{"200": m{"description": "Prometheus exposition text", "content": m{"text/plain": m{"schema": m{"type": "string"}}}}}}},
+			"/healthz":             m{"get": m{"summary": "Liveness probe", "security": s{}, "responses": m{"200": jsonResp("OK", "ProbeStatus")}}},
+			"/readyz":              m{"get": m{"summary": "Readiness probe", "security": s{}, "responses": m{"200": jsonResp("Ready", "ProbeStatus"), "503": jsonResp("Draining", "ProbeStatus")}}},
+			"/metrics":             m{"get": m{"summary": "Prometheus metrics", "security": s{}, "responses": m{"200": m{"description": "Prometheus exposition text", "content": m{"text/plain": m{"schema": m{"type": "string"}}}}}}},
 			"/api/v1/capabilities": m{"get": m{"summary": "Discover Control API version, write mode, scopes, and endpoints", "responses": m{"200": jsonResp("Capabilities", "Capabilities"), "401": errResp("Unauthorized"), "403": errResp("Forbidden Host")}}},
 			"/api/v1/status":       m{"get": m{"summary": "Runtime readiness, mode, enforcement, routes, and uptime", "responses": m{"200": jsonResp("Status", "Status"), "401": errResp("Unauthorized")}}},
 			"/api/v1/decisions": m{
@@ -54,8 +55,16 @@ func main() {
 				"put": m{"summary": "Validate, atomically write, and live-reload aegis.yaml (requires writable: true)", "requestBody": yamlBody(), "responses": m{"200": jsonResp("Applied", "ApplyConfigResponse"), "400": jsonResp("Invalid or reload-incompatible config", "ApplyConfigResponse"), "401": errResp("Unauthorized"), "403": errResp("Writes disabled"), "413": jsonResp("Payload exceeds 256 KiB", "ApplyConfigResponse"), "415": jsonResp("Unsupported Media Type", "ApplyConfigResponse"), "503": jsonResp("Config file unavailable or read-only", "ApplyConfigResponse")}},
 			},
 			"/api/v1/config/validate": m{"post": m{"summary": "Dry-run validate aegis.yaml without disk I/O or mutation", "requestBody": yamlBody(), "responses": m{"200": jsonResp("Valid", "ValidateConfigResponse"), "400": jsonResp("Invalid config", "ValidateConfigResponse"), "401": errResp("Unauthorized"), "413": jsonResp("Payload exceeds 256 KiB", "ValidateConfigResponse"), "415": jsonResp("Unsupported Media Type", "ValidateConfigResponse"), "503": jsonResp("Validator unavailable or busy", "ValidateConfigResponse")}}},
-			"/api/v1/events":          m{"get": m{"summary": "Fetch recent buffered lifecycle events or stream SSE (?stream=1)", "parameters": s{m{"name": "limit", "in": "query", "schema": m{"type": "integer", "minimum": 0}}, m{"name": "stream", "in": "query", "schema": m{"type": "string", "enum": s{"1"}}}}, "responses": m{"200": m{"description": "Recent events JSON or text/event-stream SSE", "content": m{"application/json": m{"schema": m{"type": "object", "required": s{"events"}, "properties": m{"events": m{"type": "array", "items": m{"$ref": "#/components/schemas/Event"}}}}}, "text/event-stream": m{"schema": m{"type": "string"}}}}, "400": errResp("Invalid limit"), "401": errResp("Unauthorized"), "503": errResp("SSE subscriber cap reached")}}},
-			"/api/v1/explain":         m{"post": m{"summary": "Dry-run policy and signal evaluation for a synthetic request", "requestBody": jsonBody("ExplainRequest"), "responses": m{"200": jsonResp("Decision trace", "Decision"), "400": errResp("Invalid request"), "401": errResp("Unauthorized"), "503": errResp("Engine unavailable")}}},
+			"/api/v1/events": m{
+				"get":  m{"summary": "Recent lifecycle events, a time range from events.history (since, until, kind, host), or an SSE stream (?stream=1)", "parameters": s{m{"name": "limit", "in": "query", "description": "0 or omitted: all recent events, or 1000 for a filtered query", "schema": m{"type": "integer", "minimum": 0, "maximum": 10000}}, m{"name": "since", "in": "query", "description": "RFC 3339 start (inclusive)", "schema": m{"type": "string", "format": "date-time"}}, m{"name": "until", "in": "query", "description": "RFC 3339 end (exclusive)", "schema": m{"type": "string", "format": "date-time"}}, m{"name": "kind", "in": "query", "description": "Comma-separated event kinds", "schema": m{"type": "string"}}, m{"name": "host", "in": "query", "description": "Domain (case-insensitive)", "schema": m{"type": "string"}}, m{"name": "stream", "in": "query", "schema": m{"type": "string", "enum": s{"1"}}}}, "responses": m{"200": m{"description": "Events oldest first (the newest matches when limited), or text/event-stream SSE", "content": m{"application/json": m{"schema": m{"type": "object", "required": s{"events"}, "properties": m{"events": m{"type": "array", "items": m{"$ref": "#/components/schemas/Event"}}}}}, "text/event-stream": m{"schema": m{"type": "string"}}}}, "400": errResp("Invalid limit, time, or kind"), "401": errResp("Unauthorized"), "503": errResp("SSE subscriber cap reached or event history unavailable")}},
+				"post": m{"summary": "Ingest an external firewall.drop event from a local sidecar (requires writable: true)", "requestBody": jsonBody("IngestEventRequest"), "responses": m{"202": jsonResp("Accepted event", "Event"), "400": errResp("Invalid event"), "401": errResp("Unauthorized"), "403": errResp("Writes disabled"), "503": errResp("Event bus saturated")}},
+			},
+			"/api/v1/events/summary": m{"get": m{"summary": "What was stopped, how, and from where (default: the last 24 hours; at most 31 days)", "parameters": s{m{"name": "since", "in": "query", "schema": m{"type": "string", "format": "date-time"}}, m{"name": "until", "in": "query", "schema": m{"type": "string", "format": "date-time"}}, m{"name": "host", "in": "query", "description": "Domain (case-insensitive); web traffic only", "schema": m{"type": "string"}}, m{"name": "route", "in": "query", "description": "Site name; web traffic only", "schema": m{"type": "string"}}}, "responses": m{"200": m{"description": "Totals, defense layers, top networks, countries and sites, and a timeline. truncated: more than 50,000 events matched, so breakdowns cover the newest", "content": m{"application/json": m{"schema": m{"type": "object", "required": s{"since", "until", "truncated", "web", "router", "methods", "top_asns", "top_countries", "top_hosts", "timeline"}, "properties": m{"since": m{"type": "string", "format": "date-time"}, "until": m{"type": "string", "format": "date-time"}, "truncated": m{"type": "boolean"}, "web": m{"type": "object"}, "router": m{"type": "object"}, "methods": m{"type": "array", "items": m{"type": "object"}}, "top_asns": m{"type": "array", "items": m{"type": "object"}}, "top_countries": m{"type": "array", "items": m{"type": "object"}}, "top_hosts": m{"type": "array", "items": m{"type": "object"}}, "timeline": m{"type": "array", "items": m{"type": "object"}}}}}}}, "400": errResp("Invalid time range"), "401": errResp("Unauthorized"), "503": errResp("Event history unavailable")}}},
+			"/api/v1/events/counts":  m{"get": m{"summary": "Per-minute event counts by kind and domain (default: the last hour; at most 31 days)", "parameters": s{m{"name": "since", "in": "query", "schema": m{"type": "string", "format": "date-time"}}, m{"name": "until", "in": "query", "description": "A partial last minute is included", "schema": m{"type": "string", "format": "date-time"}}, m{"name": "kind", "in": "query", "description": "Comma-separated event kinds", "schema": m{"type": "string"}}, m{"name": "host", "in": "query", "description": "Domain (case-insensitive)", "schema": m{"type": "string"}}}, "responses": m{"200": m{"description": "Counts oldest minute first", "content": m{"application/json": m{"schema": m{"type": "object", "required": s{"since", "until", "counts"}, "properties": m{"since": m{"type": "string", "format": "date-time"}, "until": m{"type": "string", "format": "date-time"}, "counts": m{"type": "array", "items": m{"type": "object", "required": s{"minute", "kind", "count"}, "properties": m{"minute": m{"type": "string", "format": "date-time"}, "kind": m{"type": "string"}, "host": m{"type": "string"}, "count": m{"type": "integer"}}}}}}}}}, "400": errResp("Invalid time range or kind"), "401": errResp("Unauthorized"), "503": errResp("Event history unavailable")}}},
+			"/api/v1/events/stats":   m{"get": m{"summary": "How much event history is stored, split between web events and ingested logs", "responses": m{"200": m{"description": "Stored history; limits, sizes and times that do not apply are left out", "content": m{"application/json": m{"schema": m{"type": "object", "required": s{"backend", "web_events", "ingested_events", "ingested_enabled"}, "properties": m{"backend": m{"type": "string"}, "disk_bytes": m{"type": "integer"}, "web_events": m{"type": "integer"}, "web_max_events": m{"type": "integer", "description": "Shared with ingested events when ingested_max_events is absent"}, "ingested_events": m{"type": "integer"}, "ingested_max_events": m{"type": "integer"}, "ingested_enabled": m{"type": "boolean"}, "oldest_web": m{"type": "string", "format": "date-time"}, "oldest_ingested": m{"type": "string", "format": "date-time"}}}}}}, "401": errResp("Unauthorized"), "503": errResp("Event history unavailable")}}},
+			"/api/v1/events/prune":   m{"post": m{"summary": "Delete stored events now (requires writable: true). Cannot be undone.", "requestBody": m{"required": true, "content": m{"application/json": m{"schema": m{"type": "object", "required": s{"scope"}, "properties": m{"scope": m{"type": "string", "enum": s{"ingested", "all"}}, "older_than": m{"type": "string", "description": "A duration such as 24h; omitted: everything"}, "include_counts": m{"type": "boolean", "description": "Also delete the per-minute counts behind the charts"}, "compact": m{"type": "boolean", "description": "Give freed space back to the disk (backends file and sqlite)"}}}}}}, "responses": m{"200": m{"description": "What was deleted. A failed compaction is reported in compact_error; the deletes stand.", "content": m{"application/json": m{"schema": m{"type": "object", "required": s{"backend", "deleted_events", "deleted_counts", "bytes_before", "bytes_after", "compacted", "compact_error"}, "properties": m{"backend": m{"type": "string"}, "deleted_events": m{"type": "integer"}, "deleted_counts": m{"type": "integer"}, "bytes_before": m{"type": "integer"}, "bytes_after": m{"type": "integer"}, "compacted": m{"type": "boolean"}, "compact_error": m{"type": "string"}}}}}}, "400": errResp("Invalid scope or older_than"), "401": errResp("Unauthorized"), "403": errResp("Writes disabled"), "409": errResp("Backend cannot delete on demand"), "503": errResp("Event history unavailable")}}},
+			"/api/v1/check":          m{"post": m{"summary": "Fetch a route hostname's check address (<path_prefix>/check) from outside and report whether it reaches this Aegis", "requestBody": jsonBody("SiteCheckRequest"), "responses": m{"200": jsonResp("Check result", "SiteCheck"), "400": errResp("Host not listed in any route"), "401": errResp("Unauthorized"), "503": errResp("Another check is running")}}},
+			"/api/v1/explain":        m{"post": m{"summary": "Dry-run policy and signal evaluation for a synthetic request", "requestBody": jsonBody("ExplainRequest"), "responses": m{"200": jsonResp("Decision trace", "Decision"), "400": errResp("Invalid request"), "401": errResp("Unauthorized"), "503": errResp("Engine unavailable")}}},
 		},
 		"components": m{
 			"securitySchemes": m{
@@ -66,18 +75,26 @@ func main() {
 				"Error":                  m{"type": "object", "required": s{"error"}, "properties": m{"error": m{"type": "string"}}},
 				"ProbeStatus":            m{"type": "object", "required": s{"status"}, "properties": m{"status": m{"type": "string"}}},
 				"Capabilities":           m{"type": "object", "required": s{"api_version", "writable", "config_writable", "scopes", "endpoints"}, "properties": m{"api_version": m{"type": "string", "const": "v1"}, "writable": m{"type": "boolean"}, "config_writable": m{"type": "boolean"}, "scopes": m{"type": "array", "items": m{"type": "string"}}, "endpoints": m{"type": "array", "items": m{"type": "string"}}}},
-				"Status":                 m{"type": "object", "required": s{"ready", "mode", "enforcement", "routes", "uptime_seconds"}, "properties": m{"ready": m{"type": "boolean"}, "mode": m{"type": "string"}, "enforcement": m{"type": "string"}, "routes": m{"type": "integer"}, "uptime_seconds": m{"type": "integer"}}},
-				"PutDecisionRequest":     m{"type": "object", "required": s{"scope", "key"}, "properties": m{"scope": m{"type": "string", "enum": s{"ip", "prefix", "asn", "ja4"}}, "key": m{"type": "string"}, "action": m{"type": "string", "enum": s{"deny"}}, "reason": m{"type": "string"}, "ttl": m{"type": "string"}}},
+				"Status":                 m{"type": "object", "required": s{"ready", "mode", "enforcement", "routes", "uptime_seconds", "route_activity", "unmatched"}, "properties": m{"ready": m{"type": "boolean"}, "mode": m{"type": "string"}, "enforcement": m{"type": "string"}, "routes": m{"type": "integer"}, "uptime_seconds": m{"type": "integer"}, "route_activity": m{"type": "array", "items": m{"$ref": "#/components/schemas/RouteStatus"}}, "unmatched": m{"type": "object", "required": s{"requests", "hosts"}, "properties": m{"requests": m{"type": "integer"}, "hosts": m{"type": "array", "items": m{"$ref": "#/components/schemas/UnmatchedHost"}}}}}},
+				"RouteStatus":            m{"type": "object", "required": s{"name", "hosts", "mode", "requests"}, "properties": m{"name": m{"type": "string"}, "hosts": m{"type": "array", "items": m{"type": "string"}}, "mode": m{"type": "string", "enum": s{"enforce", "shadow"}}, "requests": m{"type": "integer"}, "last_request_at": m{"type": "string", "format": "date-time"}}},
+				"UnmatchedHost":          m{"type": "object", "required": s{"host", "requests", "last_request_at"}, "properties": m{"host": m{"type": "string"}, "requests": m{"type": "integer"}, "last_request_at": m{"type": "string", "format": "date-time"}}},
+				"SiteCheckRequest":       m{"type": "object", "required": s{"host"}, "properties": m{"host": m{"type": "string", "description": "A hostname listed in a route's hosts"}}},
+				"SiteCheck":              m{"type": "object", "required": s{"host", "route", "url", "behind_aegis", "answered_by_aegis", "this_instance", "problems"}, "properties": m{"host": m{"type": "string"}, "route": m{"type": "string"}, "url": m{"type": "string"}, "behind_aegis": m{"type": "boolean"}, "http_status": m{"type": "integer"}, "answered_by_aegis": m{"type": "boolean"}, "this_instance": m{"type": "boolean"}, "mode": m{"type": "string"}, "problems": m{"type": "array", "items": m{"type": "string"}}, "seen": m{"type": "object", "properties": m{"host": m{"type": "string"}, "route": m{"type": "string"}, "profile": m{"type": "string"}, "peer": m{"type": "string"}, "trusted_peer": m{"type": "boolean"}, "client_ip": m{"type": "string"}, "at": m{"type": "string", "format": "date-time"}}}}},
+				"PutDecisionRequest":     m{"type": "object", "required": s{"scope", "key"}, "properties": m{"scope": m{"type": "string", "enum": s{"ip", "prefix", "asn", "ja4"}}, "key": m{"type": "string"}, "action": m{"type": "string", "enum": s{"deny"}}, "reason": m{"type": "string"}, "ttl": m{"type": "string"}, "automated": m{"type": "boolean"}}},
 				"StoredDecision":         m{"type": "object", "required": s{"scope", "key", "action", "created_at"}, "properties": m{"scope": m{"type": "string"}, "key": m{"type": "string"}, "action": m{"type": "string"}, "reason": m{"type": "string"}, "automated": m{"type": "boolean"}, "created_at": m{"type": "string", "format": "date-time"}, "expires_at": m{"type": "string", "format": "date-time"}}},
 				"DecisionList":           m{"type": "object", "required": s{"decisions"}, "properties": m{"decisions": m{"type": "array", "items": m{"$ref": "#/components/schemas/StoredDecision"}}}},
 				"ValidateConfigResponse": m{"type": "object", "required": s{"valid"}, "properties": m{"valid": m{"type": "boolean"}, "warnings": m{"type": "array", "items": m{"type": "string"}}, "error": m{"type": "string"}}},
 				"ApplyConfigResponse":    m{"type": "object", "required": s{"applied"}, "properties": m{"applied": m{"type": "boolean"}, "warnings": m{"type": "array", "items": m{"type": "string"}}, "error": m{"type": "string"}}},
-				"Event":                  m{"type": "object", "required": s{"kind", "timestamp", "score"}, "properties": m{"kind": m{"type": "string"}, "timestamp": m{"type": "string", "format": "date-time"}, "client_ip": m{"type": "string"}, "prefix": m{"type": "string"}, "asn": m{"type": "integer"}, "country": m{"type": "string"}, "ja4": m{"type": "string"}, "route": m{"type": "string"}, "action": m{"type": "string"}, "mode": m{"type": "string"}, "score": m{"type": "integer"}, "reason": m{"type": "string"}, "token_id": m{"type": "string"}}},
-				"ExplainRequest":         m{"type": "object", "required": s{"client_ip"}, "properties": m{"client_ip": m{"type": "string"}, "host": m{"type": "string"}, "method": m{"type": "string"}, "path": m{"type": "string"}, "user_agent": m{"type": "string"}, "ja4": m{"type": "string"}, "asn": m{"type": "integer"}, "country": m{"type": "string"}, "route": m{"type": "string"}, "profile": m{"type": "string"}, "headers": m{"type": "object", "additionalProperties": m{"type": "string"}}}},
+				"Event":                  m{"type": "object", "required": s{"kind", "timestamp", "score"}, "properties": m{"kind": m{"type": "string"}, "timestamp": m{"type": "string", "format": "date-time"}, "client_ip": m{"type": "string"}, "prefix": m{"type": "string"}, "asn": m{"type": "integer"}, "asn_org": m{"type": "string"}, "datacenter": m{"type": "boolean"}, "country": m{"type": "string"}, "ja4": m{"type": "string"}, "route": m{"type": "string"}, "action": m{"type": "string"}, "mode": m{"type": "string"}, "score": m{"type": "integer"}, "reason": m{"type": "string"}, "token_id": m{"type": "string"}}},
+				"IngestEventRequest":     m{"type": "object", "required": s{"client_ip"}, "properties": m{"kind": m{"type": "string", "enum": s{"firewall.drop"}}, "client_ip": m{"type": "string"}, "host": m{"type": "string"}, "route": m{"type": "string"}, "reason": m{"type": "string"}, "score": m{"type": "integer"}, "timestamp": m{"type": "string", "format": "date-time"}}},
+				"ExplainRequest":         m{"type": "object", "required": s{"client_ip"}, "properties": m{"client_ip": m{"type": "string"}, "host": m{"type": "string"}, "method": m{"type": "string"}, "path": m{"type": "string"}, "user_agent": m{"type": "string"}, "ja4": m{"type": "string"}, "asn": m{"type": "integer"}, "asn_org": m{"type": "string"}, "country": m{"type": "string"}, "route": m{"type": "string"}, "profile": m{"type": "string"}, "headers": m{"type": "object", "additionalProperties": m{"type": "string"}}}},
 				"Decision":               m{"type": "object", "required": s{"action", "mode", "score"}, "properties": m{"action": m{"type": "string"}, "mode": m{"type": "string"}, "score": m{"type": "integer"}, "reason": m{"type": "string"}, "difficulty": m{"type": "integer"}, "evaluated_at": m{"type": "string", "format": "date-time"}, "audit": m{"type": s{"array", "null"}, "items": m{"type": "object"}}}},
 			},
 		},
 	}
+
+	addIntegrationSchemas(spec)
+	addDomainSchemas(spec)
 
 	var buf bytes.Buffer
 	buf.WriteString("# Code generated by internal/ingress/admin/openapi_gen.go; DO NOT EDIT.\n")
@@ -97,4 +114,127 @@ func main() {
 		fmt.Fprintf(os.Stderr, "write %s: %v\n", outPath, err)
 		os.Exit(1)
 	}
+}
+
+func ref(name string) m { return m{"$ref": "#/components/schemas/" + name} }
+
+func str() m     { return m{"type": "string"} }
+func integer() m { return m{"type": "integer"} }
+func boolean() m { return m{"type": "boolean"} }
+func ts() m      { return m{"type": "string", "format": "date-time"} }
+func strs() m    { return m{"type": "array", "items": str()} }
+func counts() m  { return m{"type": "object", "additionalProperties": m{"type": "integer"}} }
+
+// withSync adds the SyncState fields that the Go types embed.
+func withSync(props m) m {
+	props["last_attempt_at"], props["last_success_at"], props["last_error_at"], props["last_error"], props["ok"] = ts(), ts(), ts(), str(), boolean()
+	return props
+}
+
+// addDomainSchemas documents GET /api/v1/domains.
+func addDomainSchemas(spec m) {
+	spec["paths"].(m)["/api/v1/domains"] = m{"get": m{
+		"summary": "Every hostname from the sites, the traffic and the Cloudflare settings, grouped by registered domain, each with a status",
+		"description": "A domain is a view, not a setting: sites own their hostnames. Traffic comes from event history in [since, until) " +
+			"(default the last 7 days); hostnames that reached no site come from memory since start. At most 500 hostnames.",
+		"parameters": s{
+			m{"name": "since", "in": "query", "description": "RFC 3339 start (default until minus 7 days)", "schema": ts()},
+			m{"name": "until", "in": "query", "description": "RFC 3339 end, exclusive (default now); at most 31 days after since", "schema": ts()},
+		},
+		"responses": m{
+			"200": jsonResp("The Domains report", "DomainsReport"), "400": errResp("Invalid time range"),
+			"401": errResp("Unauthorized"), "503": errResp("Event history unavailable"),
+		},
+	}}
+	status := m{"type": "string", "enum": s{"unmatched", "catch_all", "not_set_up", "no_traffic", "watch_only", "protected"},
+		"description": "unmatched: visits reach no site (404). catch_all: only the catch-all site takes them. not_set_up: named in the " +
+			"Cloudflare settings, no site lists it. no_traffic: a site lists it, no visits in the window. watch_only: a watch-only " +
+			"site takes it. protected: a site takes it and visits arrive."}
+	schemas := spec["components"].(m)["schemas"].(m)
+	schemas["DomainsReport"] = m{"type": "object", "required": s{"since", "until", "domains", "truncated"}, "properties": m{
+		"since": ts(), "until": ts(), "catch_all": str(), "truncated": integer(),
+		"domains": m{"type": "array", "items": m{"type": "object", "required": s{"domain", "status", "cloudflare", "hostnames"}, "properties": m{
+			"domain":     m{"type": "string", "description": "Registered domain (Public Suffix List); empty for IP addresses and names without a public suffix"},
+			"status":     status,
+			"cloudflare": boolean(),
+			"hostnames": m{"type": "array", "items": m{"type": "object", "required": s{"host", "status", "requests", "challenged", "blocked"}, "properties": m{
+				"host": str(), "site": str(), "status": status, "requests": integer(), "challenged": integer(), "blocked": integer(), "last_seen": ts(),
+			}}},
+		}}},
+	}}
+}
+
+// addConnectionPaths documents the endpoints that set up Cloudflare and alert webhooks.
+// Secrets in their requests are write-only: saved to files only Aegis reads, never returned.
+func addConnectionPaths(paths m) {
+	str, flag := m{"type": "string"}, m{"type": "boolean"}
+	secret := m{"type": "string", "writeOnly": true, "maxLength": 4096}
+	responses := func(extra m) m {
+		r := m{"200": jsonResp("Saved and applied", "ApplyConfigResponse"), "400": jsonResp("Invalid request or config", "ApplyConfigResponse"), "401": errResp("Unauthorized"), "403": errResp("Writes disabled"), "503": jsonResp("Config or secret file cannot be written", "ApplyConfigResponse")}
+		maps.Copy(r, extra)
+		return r
+	}
+	put := func(summary string, required s, properties m) m {
+		return m{"put": m{"summary": summary, "requestBody": m{"required": true, "content": m{"application/json": m{"schema": m{"type": "object", "required": required, "additionalProperties": false, "properties": properties}}}}, "responses": responses(nil)}}
+	}
+	paths["/api/v1/integrations/cloudflare/connection"] = put("Set up the read-only Cloudflare integration (requires writable: true)", s{"enabled"},
+		m{"enabled": flag, "api_token": secret, "clear_api_token": flag, "account_id": str})
+	paths["/api/v1/integrations/alerts/webhook"] = put("Add or update an alert webhook (requires writable: true). url is required for a new one; leave it out to keep the saved address.", s{"name"},
+		m{"name": m{"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"}, "url": secret, "format": m{"type": "string", "enum": s{"", "json", "slack", "discord"}}, "triggers": m{"type": "array", "items": str}, "threshold": m{"type": "integer"}, "window": str, "cooldown": str, "allow_insecure_http": flag})
+	paths["/api/v1/integrations/alerts/webhook/{name}"] = m{"delete": m{"summary": "Remove an alert webhook and its saved address (requires writable: true)", "parameters": s{m{"name": "name", "in": "path", "required": true, "schema": str}}, "responses": responses(m{"404": jsonResp("No webhook with that name", "ApplyConfigResponse")})}}
+}
+
+// addIntegrationSchemas documents GET /api/v1/status integrations, POST /api/v1/integrations/test
+// and GET /api/v1/export/cloudflare.
+func addIntegrationSchemas(spec m) {
+	paths := spec["paths"].(m)
+	paths["/api/v1/integrations/test"] = m{"post": m{
+		"summary":     "Run a read-only connection test against the Cloudflare API",
+		"requestBody": jsonBody("IntegrationTestRequest"),
+		"responses": m{
+			"200": jsonResp("Test result (ok false when a step failed)", "IntegrationCheck"), "400": errResp("Unknown integration"),
+			"401": errResp("Unauthorized"), "503": errResp("Another test is running"),
+		},
+	}}
+	addConnectionPaths(paths)
+	paths["/api/v1/export/cloudflare"] = m{"get": m{
+		"summary": "Prepare the active bans for the operator to apply to Cloudflare themselves (Aegis never writes to Cloudflare)",
+		"parameters": s{
+			m{"name": "format", "in": "query", "description": "json (default) or csv (Cloudflare's IP list upload format)", "schema": m{"type": "string", "enum": s{"json", "csv"}}},
+			m{"name": "manual_only", "in": "query", "description": "Only operator bans", "schema": m{"type": "boolean"}},
+			m{"name": "list_name", "in": "query", "description": "Cloudflare list name for the suggested rule (default aegis_blocklist)", "schema": m{"type": "string", "pattern": "^[a-z0-9_]{1,50}$"}},
+		},
+		"responses": m{
+			"200": m{"description": "The export", "content": m{
+				"application/json": m{"schema": ref("CloudflareExport")},
+				"text/csv":         m{"schema": m{"type": "string"}},
+			}},
+			"400": errResp("Invalid format, manual_only or list_name"), "401": errResp("Unauthorized"), "503": errResp("Store unavailable"),
+		},
+	}}
+	schemas := spec["components"].(m)["schemas"].(m)
+	schemas["CloudflareExport"] = m{"type": "object", "required": s{"generated_at", "list_name", "items", "rules", "truncated"}, "properties": m{
+		"generated_at": ts(), "list_name": str(), "truncated": integer(),
+		"items": m{"type": "array", "items": m{"type": "object", "required": s{"ip"}, "properties": m{"ip": str(), "comment": str()}}},
+		"asns":  m{"type": "array", "items": integer()},
+		"rules": m{"type": "array", "items": m{"type": "object", "required": s{"description", "expression", "action"}, "properties": m{
+			"description": str(), "expression": str(), "action": str(),
+		}}},
+		"skipped": m{"type": "array", "items": m{"type": "object", "required": s{"key", "reason"}, "properties": m{"key": str(), "reason": str()}}},
+	}}
+	schemas["Status"].(m)["properties"].(m)["integrations"] = ref("IntegrationsStatus")
+	schemas["Event"].(m)["properties"].(m)["host"] = str()
+	schemas["IntegrationTestRequest"] = m{"type": "object", "required": s{"name"}, "properties": m{"name": m{"type": "string", "enum": s{"cloudflare"}}}}
+	schemas["IntegrationCheck"] = m{"type": "object", "required": s{"name", "ok", "steps"}, "properties": m{
+		"name": str(), "ok": boolean(),
+		"steps": m{"type": "array", "items": m{"type": "object", "required": s{"name", "ok"}, "properties": m{"name": str(), "ok": boolean(), "detail": str()}}},
+	}}
+	schemas["IntegrationsStatus"] = m{"type": "object", "required": s{"cloudflare"}, "properties": m{
+		"cloudflare": m{"type": "object", "required": s{"enabled", "token_set"}, "properties": m{
+			"enabled": boolean(), "token_set": boolean(),
+			"zones": m{"type": "array", "items": m{"type": "object", "required": s{"zone_id"}, "properties": m{
+				"name": str(), "zone_id": str(), "hosts": strs(),
+			}}},
+		}},
+	}}
 }

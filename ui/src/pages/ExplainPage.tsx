@@ -1,10 +1,11 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Alert,
   Badge,
   Button,
   Card,
   Code,
+  Divider,
   Group,
   NumberInput,
   Select,
@@ -16,9 +17,18 @@ import {
   Title,
 } from '@mantine/core';
 import { IconPlayerPlay } from '@tabler/icons-react';
-import { api, actionColor, DecisionResult } from '../api/client';
+import { api, actionColor, DecisionResult, ExplainRequest } from '../api/client';
+import { FieldLabel } from '../components/FieldLabel';
+import { PageHeader } from '../components/PageHeader';
 
-export function ExplainPage() {
+interface Props {
+  routeNames: string[];
+  profileNames: string[];
+  prefill: Partial<ExplainRequest> | null;
+  onConsumePrefill: () => void;
+}
+
+export function ExplainPage({ routeNames, profileNames, prefill, onConsumePrefill }: Props) {
   const [clientIP, setClientIP] = useState('203.0.113.10');
   const [method, setMethod] = useState('GET');
   const [path, setPath] = useState('/');
@@ -33,6 +43,22 @@ export function ExplainPage() {
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [result, setResult] = useState<DecisionResult | null>(null);
+
+  useEffect(() => {
+    if (!prefill) return;
+    if (prefill.client_ip) setClientIP(prefill.client_ip);
+    if (prefill.method) setMethod(prefill.method);
+    if (prefill.path) setPath(prefill.path);
+    if (prefill.host !== undefined) setHost(prefill.host);
+    if (prefill.user_agent !== undefined) setUserAgent(prefill.user_agent);
+    setAsn(prefill.asn ?? '');
+    setCountry(prefill.country ?? '');
+    setJa4(prefill.ja4 ?? '');
+    setRoute(prefill.route ?? '');
+    setProfile(prefill.profile ?? '');
+    setResult(null);
+    onConsumePrefill();
+  }, [prefill, onConsumePrefill]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -62,45 +88,66 @@ export function ExplainPage() {
 
   return (
     <Stack gap="md">
-      <div>
-        <Title order={2}>Explain Debugger</Title>
-        <Text size="sm" c="dimmed">
-          Dry-run any synthetic request through Aegis&apos;s live feeds, policies, and scoring engine (zero bucket side effects)
-        </Text>
-      </div>
+      <PageHeader
+        title="Test request"
+        description="Run a dry-run request through live feeds, rules, and scoring without changing rate-limit counters."
+      />
 
       <Card withBorder padding="md">
         <form onSubmit={handleSubmit}>
           <Stack gap="sm">
             <SimpleGrid cols={{ base: 1, sm: 3 }} spacing="sm">
               <TextInput
-                label="Client IP"
+                label={<FieldLabel label="Client IP" tip="Visitor IPv4 or IPv6 address to simulate." />}
                 value={clientIP}
                 onChange={(e) => setClientIP(e.currentTarget.value)}
                 required
               />
               <Select
-                label="HTTP Method"
+                label="Method"
                 data={['GET', 'POST', 'HEAD', 'PUT', 'DELETE', 'OPTIONS']}
                 value={method}
+                allowDeselect={false}
                 onChange={(v) => setMethod(v ?? 'GET')}
               />
               <TextInput label="Path" value={path} onChange={(e) => setPath(e.currentTarget.value)} />
             </SimpleGrid>
             <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm">
               <TextInput label="User-Agent" value={userAgent} onChange={(e) => setUserAgent(e.currentTarget.value)} />
-              <TextInput label="Host (optional)" placeholder="example.com" value={host} onChange={(e) => setHost(e.currentTarget.value)} />
+              <TextInput
+                label={<FieldLabel label="Host" tip="Optional Host header used to match a site if Site is left blank." />}
+                placeholder="example.com"
+                value={host}
+                onChange={(e) => setHost(e.currentTarget.value)}
+              />
             </SimpleGrid>
+
+            <Divider label="Optional context" labelPosition="left" mt="xs" />
+
             <SimpleGrid cols={{ base: 1, sm: 5 }} spacing="sm">
-              <NumberInput label="ASN (optional)" placeholder="15169" min={0} value={asn} onChange={setAsn} hideControls />
-              <TextInput label="Country (optional)" placeholder="US" maxLength={2} value={country} onChange={(e) => setCountry(e.currentTarget.value)} />
-              <TextInput label="JA4 (optional)" placeholder="t13d1516h2_..." value={ja4} onChange={(e) => setJa4(e.currentTarget.value)} />
-              <TextInput label="Route (optional)" placeholder="app" value={route} onChange={(e) => setRoute(e.currentTarget.value)} />
-              <TextInput label="Profile (optional)" placeholder="default" value={profile} onChange={(e) => setProfile(e.currentTarget.value)} />
+              <Select
+                label={<FieldLabel label="Site" tip="Force evaluation against a specific configured site." />}
+                placeholder="Auto"
+                clearable
+                data={routeNames}
+                value={route || null}
+                onChange={(v) => setRoute(v ?? '')}
+              />
+              <Select
+                label={<FieldLabel label="Profile" tip="Override the policy profile to test." />}
+                placeholder="From site"
+                clearable
+                data={profileNames}
+                value={profile || null}
+                onChange={(v) => setProfile(v ?? '')}
+              />
+              <NumberInput label="ASN" placeholder="15169" min={0} value={asn} onChange={setAsn} hideControls />
+              <TextInput label="Country" placeholder="US" maxLength={2} value={country} onChange={(e) => setCountry(e.currentTarget.value)} />
+              <TextInput label="JA4" placeholder="t13d1516h2_..." value={ja4} onChange={(e) => setJa4(e.currentTarget.value)} />
             </SimpleGrid>
             <Group justify="flex-end" mt="xs">
               <Button type="submit" loading={loading} leftSection={<IconPlayerPlay size={16} />}>
-                Run Explain
+                Run simulation
               </Button>
             </Group>
           </Stack>
@@ -108,7 +155,7 @@ export function ExplainPage() {
       </Card>
 
       {err && (
-        <Alert color="red" title="Explain failed">
+        <Alert color="red" title="Simulation failed">
           {err}
         </Alert>
       )}
@@ -129,18 +176,18 @@ export function ExplainPage() {
                 </Badge>
               ) : null}
               <Badge size="md" variant="outline" color="gray">
-                {result.mode}
+                {result.mode === 'shadow' ? 'watch only' : result.mode}
               </Badge>
             </Group>
             {result.reason && <Code>{result.reason}</Code>}
           </Group>
 
           <Title order={5} mb="sm">
-            Evaluation Audit Trace
+            Evaluation trace
           </Title>
           {!result.audit || result.audit.length === 0 ? (
             <Text size="sm" c="dimmed">
-              No rules or providers contributed score deltas (baseline clean allow).
+              No rules or feeds matched. Request passed with score 0.
             </Text>
           ) : (
             <Timeline active={result.audit.length} bulletSize={18} lineWidth={2}>

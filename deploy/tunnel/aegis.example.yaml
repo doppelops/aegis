@@ -1,0 +1,112 @@
+# Aegis behind a Cloudflare Tunnel, fronting several sites. Copy to config/aegis.yaml and edit routes.
+# Every public hostname in the tunnel points at http://aegis:8080; Aegis picks the route by Host.
+version: 1
+
+server:
+  mode: proxy
+  listen: "0.0.0.0:8080"
+  admin_listen: "127.0.0.1:9090"
+  enforcement: enforce # or shadow: log what would be challenged or blocked, pass everything
+  access_log: true
+  watch_reload: true   # edits to this file apply within seconds; no restart
+  watch_interval: 2s
+  admin:
+    writable: true # lets the console save settings and bans; it authenticates with this token
+    token_file: "/var/lib/aegis/admin.token" # created by the aegis-admin-token service
+  proxy:
+    routes:
+      # A site on a platform that routes by hostname (Cloudflare Pages/Workers, Render, Fly, Cloud Run):
+      # rewrite_host sends the platform's own hostname and drops Cloudflare client headers it would reject.
+      - name: blog
+        hosts: ["example.org", "www.example.org"]
+        paths: ["/*"]
+        upstream: "https://example-org.pages.dev"
+        rewrite_host: true
+      # A server you run yourself keeps the visitor's Host header. A newly added site starts watch-only:
+      # Aegis logs what it would challenge or block there and lets everything through, while the other
+      # sites enforce. Remove the line (or set enforce) once its traffic looks right.
+      - name: app
+        hosts: ["app.example.com"]
+        paths: ["/*"]
+        upstream: "http://10.0.0.5:3000"
+        enforcement: shadow
+      # Anything else the tunnel sends goes to the echo origin.
+      - name: default
+        hosts: ["*"]
+        paths: ["/*"]
+        upstream: "http://origin:8081"
+
+# Only cloudflared (on the compose network) may set the client IP and country headers.
+identity:
+  trusted_proxies: ["10.213.77.0/24", "127.0.0.1/32", "::1/128"] # keep in step with AEGIS_SUBNET
+  client_ip_headers: ["CF-Connecting-IP"]
+  country_header: "CF-IPCountry"
+
+challenge:
+  non_browser_action: "json_429"
+  self_test: true # https://<any site>/.well-known/aegis/test always challenges, to see the challenge working
+  # branding:
+  #   name: "Example Inc."            # shown instead of the hostname (a route's display_name wins)
+  #   logo_file: /etc/aegis/logo.png  # PNG/JPEG/GIF/WebP/SVG, at most 64 KiB
+  #   hide_footer: true               # drop the "Protected by Aegis" line
+  token:
+    signing_keys_file: "/var/lib/aegis/keys.json" # created by the aegis-init service
+    ttl: "6h"
+    bind_fields: ["ip_prefix", "ua"]
+
+store:
+  backend: bbolt
+  path: "/var/lib/aegis/state.db"
+
+feeds: # verify real search crawlers by published IP ranges; impostors claiming their names are scored up
+  - name: "googlebot"
+    preset: "googlebot"
+  - name: "bingbot"
+    preset: "bingbot"
+
+behavior:
+  enabled: true
+  buckets:
+    - name: "request_burst"
+      scope: "ip"
+      window: "1m"
+      limit: 60
+      score_delta: 45
+      bypass_pass: true
+    - name: "not_found_storm"
+      scope: "ip"
+      match_status: [404, 410]
+      window: "2m"
+      limit: 15
+      score_delta: 50
+    - name: "token_replay_ban"
+      scope: "ip"
+      event: "token.replayed"
+      window: "1m"
+      limit: 0
+      score_delta: 95
+      ban_ttl: "1h"
+
+policies:
+  profiles:
+    default:
+      # Add "link-previews" if Slack or Discord previews matter more: anyone can claim to be them and skip the challenge.
+      presets: ["public-discovery", "common-probes", "ai-scrapers"]
+
+# Event history: keep the console's events across restarts and deploys (default: memory only).
+# Keeps every challenge/block/ban plus 1% of allowed visits, and per-minute counts of everything.
+# events:
+#   history:
+#     backend: file
+#     path: "/var/lib/aegis/events.db"
+#     keep: 168h
+#     max_events: 100000
+
+# Cloudflare (read-only: Aegis never changes your Cloudflare account). Use a token with only
+# Zone: Read; aegisctl integrations test cloudflare checks it.
+# cloudflare:
+#   enabled: true
+#   api_token_file: "/etc/aegis/cloudflare.token"
+#   zones:
+#     - name: "example.com"
+#       zone_id: "your-zone-id"   # dashboard: the domain's Overview page

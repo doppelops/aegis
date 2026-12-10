@@ -5,10 +5,12 @@ package config
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -80,18 +82,24 @@ func (u *Uint32List) UnmarshalYAML(value *yaml.Node) error {
 
 // Config is the root v0.1 aegis.yaml schema accepted under KnownFields(true).
 type Config struct {
-	Version   int             `yaml:"version" json:"version" doc:"Schema version (must be 1)."`
-	Server    ServerConfig    `yaml:"server" json:"server" doc:"HTTP listeners, timeouts, TLS, proxy routes, and admin settings."`
-	Identity  IdentityConfig  `yaml:"identity" json:"identity" doc:"Trusted proxy boundaries, client IP headers, and subnet aggregation."`
-	Scoring   ScoringConfig   `yaml:"scoring" json:"scoring" doc:"Risk action thresholds and PoW difficulty bounds."`
-	Challenge ChallengeConfig `yaml:"challenge" json:"challenge" doc:"Challenge delivery, non-browser fallback, and pass-token settings."`
-	Store     StoreConfig     `yaml:"store" json:"store" doc:"Decision StateStore backend (memory, bbolt, or redis)."`
+	// ignoredKeys are removed settings DecodeRaw dropped from an old config; Lint reports them.
+	ignoredKeys []string
+
+	Version    int              `yaml:"version" json:"version" doc:"Schema version (must be 1)."`
+	Server     ServerConfig     `yaml:"server" json:"server" doc:"HTTP listeners, timeouts, TLS, proxy routes, and admin settings."`
+	Identity   IdentityConfig   `yaml:"identity" json:"identity" doc:"Trusted proxy boundaries, client IP headers, and subnet aggregation."`
+	Scoring    ScoringConfig    `yaml:"scoring" json:"scoring" doc:"Risk action thresholds and PoW difficulty bounds."`
+	Challenge  ChallengeConfig  `yaml:"challenge" json:"challenge" doc:"Challenge delivery, non-browser fallback, and pass-token settings."`
+	Store      StoreConfig      `yaml:"store" json:"store" doc:"Decision StateStore backend (memory, bbolt, or redis)."`
 	Feeds      []FeedConfig     `yaml:"feeds" json:"feeds" doc:"Inline, file, or remote HTTP CIDR/JSON reputation lists."`
 	WebBotAuth WebBotAuthConfig `yaml:"web_bot_auth" json:"web_bot_auth" doc:"Web Bot Auth (RFC 9421 + Ed25519 JWK directory verification synced off the hot path)."`
-	CrowdSec   CrowdSecConfig   `yaml:"crowdsec" json:"crowdsec" doc:"CrowdSec LAPI integration (inbound decision stream and optional outbound alert reporting)."`
-	Cloudflare CloudflareConfig `yaml:"cloudflare" json:"cloudflare" doc:"Optional Cloudflare edge exporter pushing high-confidence bans to a Custom IP List (ADR-0009)."`
+	Cloudflare CloudflareConfig `yaml:"cloudflare" json:"cloudflare" doc:"Optional read-only Cloudflare integration (ADR-0012): Aegis only reads, it never changes the Cloudflare account."`
 	Policies   PoliciesConfig   `yaml:"policies" json:"policies" doc:"Named route policy profiles and structured/CEL rules."`
-	Behavior  BehaviorConfig  `yaml:"behavior" json:"behavior" doc:"Sharded, memory-bounded behavioral leaky buckets (v0.2)."`
+	Behavior   BehaviorConfig   `yaml:"behavior" json:"behavior" doc:"Sharded, memory-bounded behavioral leaky buckets (v0.2)."`
+	Traps      TrapsConfig      `yaml:"traps" json:"traps" doc:"Trap paths that no real visitor asks for (proxy mode, off by default)."`
+	WAF        WAFConfig        `yaml:"waf" json:"waf" doc:"Optional web application firewall (proxy mode, off by default)."`
+	Events     EventsConfig     `yaml:"events" json:"events" doc:"Event history (memory or on disk) and optional JSON-lines copies for log shippers."`
+	Alerts     AlertsConfig     `yaml:"alerts" json:"alerts" doc:"Optional webhook alerts for denial, token-replay, or firewall-drop spikes."`
 }
 
 // ServerConfig holds core listener, mode, admin, TLS, proxy, and forward-auth settings.
@@ -103,11 +111,12 @@ type ServerConfig struct {
 	DrainDelay      Duration `yaml:"drain_delay" json:"drain_delay" doc:"Pause after /readyz flips to 503 before draining."`
 	ShutdownTimeout Duration `yaml:"shutdown_timeout" json:"shutdown_timeout" doc:"Graceful HTTP shutdown deadline."`
 	LogFormat       string   `yaml:"log_format" json:"log_format" doc:"Structured stdout log format: json or text."`
+	AccessLog       bool     `yaml:"access_log" json:"access_log" doc:"Proxy mode: log one line per request to stdout (client IP, country, method, host, path without query, User-Agent, status, action, score, reason). Off by default; restart-only."`
 	WatchReload     bool     `yaml:"watch_reload" json:"watch_reload" doc:"Poll mounted config, key, cert, and feed files (including K8s symlinks) and hot-reload on change."`
 	WatchInterval   Duration `yaml:"watch_interval" json:"watch_interval" doc:"Poll interval for server.watch_reload [1s,5m] (default 5s)."`
 	Admin           struct {
 		UnixSocket         string     `yaml:"unix_socket" json:"unix_socket" doc:"Optional 0660 Unix domain socket path for admin endpoints."`
-		Writable           bool       `yaml:"writable" json:"writable" doc:"Enable POST/DELETE /api/v1/decisions (requires bearer token over TCP)."`
+		Writable           bool       `yaml:"writable" json:"writable" doc:"Enable Control API writes: POST/DELETE /api/v1/decisions and PUT /api/v1/config (requires a bearer token over TCP)."`
 		TokenEnv           string     `yaml:"token_env" json:"token_env" doc:"Environment variable name holding admin bearer token."`
 		TokenFile          string     `yaml:"token_file" json:"token_file" doc:"Path to 0600 file holding admin bearer token(s)."`
 		MTLSClientCAFile   string     `yaml:"mtls_client_ca_file" json:"mtls_client_ca_file" doc:"Path to PEM client CA bundle enabling TLS 1.3 mTLS on admin_listen (allows non-loopback bind)."`
@@ -136,19 +145,30 @@ type ServerConfig struct {
 	} `yaml:"forward_auth" json:"forward_auth" doc:"Forward-auth endpoint path and redirect challenge settings."`
 }
 
+// BrandingConfig sets what the challenge page shows above its message and at its foot.
+type BrandingConfig struct {
+	Name       string `yaml:"name,omitempty" json:"name,omitempty" doc:"Name shown on the challenge page in place of the hostname (a route's display_name wins). At most 64 characters."`
+	LogoFile   string `yaml:"logo_file,omitempty" json:"logo_file,omitempty" doc:"PNG, JPEG, GIF, WebP or SVG file shown above the name, at most 64 KiB; inlined into the page and reloaded when it changes."`
+	HideFooter bool   `yaml:"hide_footer,omitempty" json:"hide_footer,omitempty" doc:"Hide the 'Protected by Aegis' line at the foot of the challenge page."`
+}
+
 // RouteConfig maps host/path patterns to an upstream origin and policy profile.
 type RouteConfig struct {
-	Name        string     `yaml:"name" json:"name" doc:"Unique route identifier."`
-	Hosts       StringList `yaml:"hosts" json:"hosts" doc:"Host match patterns (or *)."`
-	Paths       StringList `yaml:"paths" json:"paths" doc:"Path match patterns (exact or /prefix/*)."`
-	Upstream    string     `yaml:"upstream" json:"upstream" doc:"Upstream http(s) origin URL (no userinfo)."`
-	Profile     string     `yaml:"profile" json:"profile" doc:"Named policy profile attached to this route."`
-	RewriteHost bool       `yaml:"rewrite_host,omitempty" json:"rewrite_host,omitempty" doc:"Rewrite outbound Host header to the upstream URL host; required for Host-routed platforms (Render, Fly, Cloud Run)."`
+	Name                string     `yaml:"name" json:"name" doc:"Unique route identifier."`
+	Hosts               StringList `yaml:"hosts" json:"hosts" doc:"Host match patterns (or *)."`
+	Paths               StringList `yaml:"paths" json:"paths" doc:"Path match patterns (exact or /prefix/*)."`
+	Upstream            string     `yaml:"upstream" json:"upstream" doc:"Upstream http(s) origin URL (no userinfo)."`
+	Profile             string     `yaml:"profile" json:"profile" doc:"Named policy profile attached to this route."`
+	RewriteHost         bool       `yaml:"rewrite_host,omitempty" json:"rewrite_host,omitempty" doc:"Rewrite outbound Host header to the upstream URL host; required for Host-routed platforms (Render, Fly, Cloud Run). Also drops CF-Connecting-IP, CF-Connecting-IPv6 and True-Client-IP, which Cloudflare-fronted upstreams reject (error 1000)."`
+	StripRequestHeaders StringList `yaml:"strip_request_headers,omitempty" json:"strip_request_headers,omitempty" doc:"Request header names removed before proxying to this route's upstream (Host is not allowed)."`
+	DisplayName         string     `yaml:"display_name,omitempty" json:"display_name,omitempty" doc:"Name shown on this route's challenge page in place of the hostname. At most 64 characters."`
+	Enforcement         string     `yaml:"enforcement,omitempty" json:"enforcement,omitempty" doc:"Optional route mode: shadow makes the site watch-only (nothing on it is challenged or blocked, whatever the profile or rules say); enforce overrides global and profile shadow. Empty inherits."`
+	WAF                 string     `yaml:"waf,omitempty" json:"waf,omitempty" doc:"Web application firewall on this route when waf.enabled is true: off, observe or enforce. Empty uses waf.mode."`
 }
 
 // IdentityConfig defines trusted proxy boundaries and client metadata extraction.
 type IdentityConfig struct {
-	TrustedProxies      StringList `yaml:"trusted_proxies" json:"trusted_proxies" doc:"Static CIDRs allowed to supply forwarding/metadata headers."`
+	TrustedProxies      StringList `yaml:"trusted_proxies" json:"trusted_proxies" doc:"Static CIDRs allowed to supply forwarding/metadata headers. The entry cloudflare stands for Cloudflare's published edge ranges (for orange-cloud proxied sites reaching Aegis directly, not through a tunnel)."`
 	TrustedSecretHeader string     `yaml:"trusted_secret_header" json:"trusted_secret_header" doc:"Optional shared-secret header verified constant-time and stripped upstream."`
 	TrustedSecretEnv    string     `yaml:"trusted_secret_env" json:"trusted_secret_env" doc:"Env var name holding expected trusted_secret_header value."`
 	TrustedSecretFile   string     `yaml:"trusted_secret_file" json:"trusted_secret_file" doc:"0600 file path holding expected trusted_secret_header value."`
@@ -157,10 +177,11 @@ type IdentityConfig struct {
 	CountryHeader       string     `yaml:"country_header" json:"country_header" doc:"Optional trusted ISO country header name."`
 	ASNHeader           string     `yaml:"asn_header" json:"asn_header" doc:"Optional trusted ASN header name."`
 	JA4Header           string     `yaml:"ja4_header" json:"ja4_header" doc:"Optional trusted JA4 header name (empty by default)."`
-	GeoIPASNMMDB        string     `yaml:"geoip_asn_mmdb" json:"geoip_asn_mmdb" doc:"Optional ASN MaxMind MMDB file path."`
-	GeoIPCountryMMDB    string     `yaml:"geoip_country_mmdb" json:"geoip_country_mmdb" doc:"Optional Country MaxMind MMDB file path."`
-	IPv4PrefixBits      int        `yaml:"ipv4_prefix_bits" json:"ipv4_prefix_bits" doc:"IPv4 subnet aggregation bits (default 24)."`
-	IPv6PrefixBits      int        `yaml:"ipv6_prefix_bits" json:"ipv6_prefix_bits" doc:"IPv6 subnet aggregation bits (default 56, max 64)."`
+	GeoIPASNMMDB        string      `yaml:"geoip_asn_mmdb" json:"geoip_asn_mmdb" doc:"Optional local ASN MaxMind MMDB file path (server-only)."`
+	GeoIPCountryMMDB    string      `yaml:"geoip_country_mmdb" json:"geoip_country_mmdb" doc:"Optional local Country MaxMind MMDB file path (server-only)."`
+	GeoIP               GeoIPConfig `yaml:"geoip,omitempty" json:"geoip,omitzero" doc:"Optional auto-fetched remote MMDB databases held in memory (zero file management)."`
+	IPv4PrefixBits      int         `yaml:"ipv4_prefix_bits" json:"ipv4_prefix_bits" doc:"IPv4 subnet aggregation bits (default 24)."`
+	IPv6PrefixBits      int         `yaml:"ipv6_prefix_bits" json:"ipv6_prefix_bits" doc:"IPv6 subnet aggregation bits (default 56, max 64)."`
 }
 
 // ScoringConfig sets risk thresholds and PoW difficulty range.
@@ -188,12 +209,17 @@ type LoadBackpressureConfig struct {
 
 // ChallengeConfig configures challenge delivery and pass tokens.
 type ChallengeConfig struct {
-	Delivery         string   `yaml:"delivery" json:"delivery" doc:"Challenge delivery mode: inline or redirect."`
-	PathPrefix       string   `yaml:"path_prefix" json:"path_prefix" doc:"Internal challenge verification path prefix."`
-	DefaultKind      string   `yaml:"default_kind" json:"default_kind" doc:"Default challenge type: pow-sha256 or metarefresh."`
-	NonBrowserAction string   `yaml:"non_browser_action" json:"non_browser_action" doc:"Action for non-browser clients: allow, json_429, or json_403."`
-	ChallengeTTL     Duration `yaml:"challenge_ttl" json:"challenge_ttl" doc:"Validity window for issued challenge nonces."`
-	TemplatesDir     string   `yaml:"templates_dir" json:"templates_dir" doc:"Optional directory for custom HTML challenge templates."`
+	Delivery    string    `yaml:"delivery" json:"delivery" doc:"Challenge delivery mode: inline or redirect."`
+	PathPrefix  string    `yaml:"path_prefix" json:"path_prefix" doc:"Internal challenge verification path prefix."`
+	DefaultKind string    `yaml:"default_kind" json:"default_kind" doc:"Default challenge type: pow-sha256, pow-argon2id (memory-hard WebAssembly solver) or metarefresh."`
+	PoW         PoWConfig `yaml:"pow" json:"pow" doc:"Proof-of-work parameters and /verify limits."`
+
+	Automation       AutomationCheckConfig `yaml:"automation" json:"automation" doc:"Checks for automated browsers (Playwright, Puppeteer, Selenium) when a proof-of-work answer arrives."`
+	NonBrowserAction string                `yaml:"non_browser_action" json:"non_browser_action" doc:"Action for non-browser clients: allow, json_429, or json_403."`
+	ChallengeTTL     Duration              `yaml:"challenge_ttl" json:"challenge_ttl" doc:"Validity window for issued challenge nonces."`
+	TemplatesDir     string                `yaml:"templates_dir" json:"templates_dir" doc:"Optional directory for custom HTML challenge templates."`
+	Branding         BrandingConfig        `yaml:"branding" json:"branding" doc:"Name, logo and footer shown on the challenge page."`
+	SelfTest         bool                  `yaml:"self_test" json:"self_test" doc:"Serve <path_prefix>/test on every host (proxy mode): it always challenges (PoW, or metarefresh with ?kind=metarefresh), even on watch-only routes, and once passed shows an Aegis page instead of the site."`
 	Token            struct {
 		CookieName           string     `yaml:"cookie_name" json:"cookie_name" doc:"Pass-token cookie name."`
 		TTL                  Duration   `yaml:"ttl" json:"ttl" doc:"Pass-token cookie lifetime."`
@@ -202,6 +228,34 @@ type ChallengeConfig struct {
 		SigningKeysFile      string     `yaml:"signing_keys_file" json:"signing_keys_file" doc:"Path to 0600 keys.json holding 256-bit HS256 keys."`
 	} `yaml:"token" json:"token" doc:"Stateless HS256 pass-token cookie configuration."`
 }
+
+// PoWConfig tunes the proof-of-work algorithms and protects /verify from being flooded.
+type PoWConfig struct {
+	Argon2MemoryKiB     int    `yaml:"argon2_memory_kib" json:"argon2_memory_kib" doc:"pow-argon2id memory per guess in KiB [1024,16384] (default 4096). The server uses the same amount to check one answer."`
+	Argon2Time          int    `yaml:"argon2_time" json:"argon2_time" doc:"pow-argon2id passes over memory [1,4] (default 1)."`
+	Argon2Parallelism   int    `yaml:"argon2_parallelism" json:"argon2_parallelism" doc:"pow-argon2id lanes [1,2] (default 1)."`
+	Argon2Bits          int    `yaml:"argon2_bits" json:"argon2_bits" doc:"Leading zero bits a pow-argon2id answer needs [1,12] (default 4, about 16 guesses). scoring.pow_difficulty applies to pow-sha256 only."`
+	Argon2MaxConcurrent int    `yaml:"argon2_max_concurrent" json:"argon2_max_concurrent" doc:"Most pow-argon2id answers checked at once [0,16]; 0 means the CPU count, at most 4. Extra answers get 503."`
+	VerifyRateLimit     int    `yaml:"verify_rate_limit" json:"verify_rate_limit" doc:"Answers accepted per client IP (IPv6: per /64) per minute [1,600] (default 30). Extra answers get 429."`
+	WasmFallback        string `yaml:"wasm_fallback" json:"wasm_fallback" doc:"What a browser without WebAssembly may send for pow-argon2id instead: reject (default), sha256_harder (SHA-256 two bits harder, up to 24) or sha256 (scoring difficulty, 16 bits if none). Enabling a fallback is easier for bots than Argon2id, and any client can ask for it."`
+}
+
+// AutomationCheckConfig controls the automated-browser checks run by the challenge page.
+type AutomationCheckConfig struct {
+	Mode      string `yaml:"mode" json:"mode" doc:"off (default), observe (let them through, but count them and mark the event) or enforce (refuse the answer). Only catches tools that do not hide."`
+	Threshold int    `yaml:"threshold" json:"threshold" doc:"Score that counts as automated [20,200] (default 80). webdriver, a HeadlessChrome User-Agent or an automation variable score 100 each; a zero-size window, no languages, or missing or unreadable signals score 40 each."`
+}
+
+// Bounds on PoWConfig.
+const (
+	MinArgon2MemoryKiB   = 1024
+	MaxArgon2MemoryKiB   = 16384
+	MaxArgon2Time        = 4
+	MaxArgon2Parallelism = 2
+	MaxArgon2Bits        = 12
+	MaxArgon2Concurrent  = 16
+	MaxVerifyRateLimit   = 600
+)
 
 // StoreConfig configures the decision StateStore backend (memory, bbolt, or redis).
 type StoreConfig struct {
@@ -230,16 +284,18 @@ type RedisStoreConfig struct {
 
 // FeedConfig defines an inline, local file, or remote HTTP CIDR/JSON feed entry.
 type FeedConfig struct {
-	Name              string     `yaml:"name" json:"name" doc:"Feed name (defaults to preset name when preset is set)."`
-	Preset            string     `yaml:"preset" json:"preset" doc:"Built-in verified-crawler feed preset (googlebot, bingbot, applebot, openai-searchbot default to kind: safelist & 12h refresh; openai-gptbot and openai-chatgpt-user require explicit kind)."`
-	Type              string     `yaml:"type" json:"type" doc:"Feed source type: inline, file, or http."`
-	Kind              string     `yaml:"kind" json:"kind" doc:"Feed kind: safelist (short-circuits ahead of policies/behavior), blocklist, challengelist, or datacenter."`
-	Path              string     `yaml:"path" json:"path" doc:"File path for file-backed feeds."`
-	URL               string     `yaml:"url" json:"url" doc:"HTTPS URL for remote http feeds (http:// requires allow_insecure_http)."`
-	Format            string     `yaml:"format" json:"format" doc:"Payload format for file/http feeds: cidr (default) or json."`
-	RefreshInterval   Duration   `yaml:"refresh_interval" json:"refresh_interval" doc:"Poll interval for remote http feeds (default 1h, or 12h for presets; range [1m,24h])."`
-	AllowInsecureHTTP bool       `yaml:"allow_insecure_http" json:"allow_insecure_http" doc:"Allow plaintext http:// URLs for local/LAN remote feeds."`
-	CIDRs             StringList `yaml:"cidrs" json:"cidrs" doc:"Inline CIDR entries."`
+	Name               string     `yaml:"name" json:"name" doc:"Feed name (defaults to preset name when preset is set)."`
+	Preset             string     `yaml:"preset" json:"preset" doc:"Built-in feed preset. Verified crawlers: googlebot, bingbot, applebot, openai-searchbot (default kind: safelist, 12h refresh) and openai-gptbot, openai-chatgpt-user (require explicit kind). Public threat blocklists: spamhaus-drop, spamhaus-dropv6, emergingthreats-compromised, cins-army (default kind: blocklist, 6h refresh). Hosting and cloud networks: datacenters-ipv4, server-ips (IPv4, default kind: datacenter, 12h refresh)."`
+	Type               string     `yaml:"type" json:"type" doc:"Feed source type: inline, file, or http."`
+	Kind               string     `yaml:"kind" json:"kind" doc:"Feed kind: safelist (short-circuits ahead of policies/behavior), blocklist, challengelist, or datacenter."`
+	Path               string     `yaml:"path" json:"path" doc:"File path for file-backed feeds."`
+	URL                string     `yaml:"url" json:"url" doc:"HTTPS URL for remote http feeds (http:// requires allow_insecure_http)."`
+	Format             string     `yaml:"format" json:"format" doc:"Payload format for file/http feeds: cidr (default) or json."`
+	RefreshInterval    Duration   `yaml:"refresh_interval" json:"refresh_interval" doc:"Poll interval for remote http feeds (default 1h, or 6h/12h for presets; range [1m,24h])."`
+	AllowInsecureHTTP  bool       `yaml:"allow_insecure_http" json:"allow_insecure_http" doc:"Allow plaintext http:// URLs for local/LAN remote feeds."`
+	CIDRs              StringList `yaml:"cidrs" json:"cidrs" doc:"Inline CIDR entries."`
+	ImpersonationCheck string     `yaml:"impersonation_check,omitempty" json:"impersonation_check,omitempty" doc:"Crawler User-Agent impersonation check for built-in feed presets: score (default for safelist presets) or off."`
+	ImpersonationScore int        `yaml:"impersonation_score,omitempty" json:"impersonation_score,omitzero" doc:"Score delta added when a request claims this preset crawler's User-Agent from an IP outside its loaded feed (default 50; range [1,100])."`
 }
 
 // WebBotAuthConfig configures RFC 9421 HTTP Message Signature verification against trusted Ed25519 JWK directories.
@@ -261,60 +317,33 @@ type WebBotAuthDirectoryConfig struct {
 	AllowInsecureHTTP bool     `yaml:"allow_insecure_http" json:"allow_insecure_http" doc:"Allow plaintext http:// directory URLs for local/LAN testing (url directories only)."`
 }
 
-// CrowdSecConfig configures bidirectional CrowdSec LAPI integration (inbound decision stream and outbound alerts).
-type CrowdSecConfig struct {
-	Enabled           bool     `yaml:"enabled" json:"enabled" doc:"Enable CrowdSec LAPI decision-stream polling (default false)."`
-	LAPIURL           string   `yaml:"lapi_url" json:"lapi_url" doc:"Base URL of the CrowdSec Local API (https:// required unless allow_insecure_http is true)."`
-	APIKeyEnv         string   `yaml:"api_key_env" json:"api_key_env" doc:"Environment variable holding the CrowdSec bouncer X-Api-Key (mutually exclusive with api_key_file)."`
-	APIKeyFile        string   `yaml:"api_key_file" json:"api_key_file" doc:"Path to file holding the CrowdSec bouncer X-Api-Key (mutually exclusive with api_key_env)."`
-	PollInterval      Duration `yaml:"poll_interval" json:"poll_interval" doc:"Decision stream poll interval [5s,5m] (default 10s)."`
-	AllowInsecureHTTP bool     `yaml:"allow_insecure_http" json:"allow_insecure_http" doc:"Allow plaintext http:// LAPI URLs for loopback/LAN deployments."`
-	PushAlerts        bool     `yaml:"push_alerts" json:"push_alerts" doc:"Push high-confidence challenge-abuse alerts to CrowdSec LAPI POST /v1/alerts (default false)."`
-	MachineID         string   `yaml:"machine_id" json:"machine_id" doc:"CrowdSec watcher machine_id for POST /v1/watchers/login (required when push_alerts is true)."`
-	PasswordEnv       string   `yaml:"password_env" json:"password_env" doc:"Environment variable holding the CrowdSec watcher password (mutually exclusive with password_file)."`
-	PasswordFile      string   `yaml:"password_file" json:"password_file" doc:"Path to file holding the CrowdSec watcher password (mutually exclusive with password_env)."`
-	AlertThreshold    int      `yaml:"alert_threshold" json:"alert_threshold" doc:"Minimum challenge.failed events per IP within alert_window before pushing an alert [1,1000] (default 5)."`
-	AlertWindow       Duration `yaml:"alert_window" json:"alert_window" doc:"Window for counting challenge.failed events and deduplicating outbound alerts [10s,1h] (default 5m)."`
-	AlertDecisionTTL  Duration `yaml:"alert_decision_ttl" json:"alert_decision_ttl" doc:"Ban decision duration attached to pushed CrowdSec alerts [1m,24h] (default 1h)."`
-}
-
-// CloudflareConfig configures the optional Cloudflare edge exporter (ADR-0009).
+// CloudflareConfig configures the optional, read-only Cloudflare integration (ADR-0012). Aegis only
+// reads from Cloudflare; it never changes anything in the account.
 type CloudflareConfig struct {
-	Enabled           bool     `yaml:"enabled" json:"enabled" doc:"Enable the Cloudflare edge exporter (default false)."`
-	DryRun            bool     `yaml:"dry_run" json:"dry_run" doc:"Log and meter Cloudflare writes without mutating the Cloudflare API (default true)."`
-	WriterEnabled     bool     `yaml:"writer_enabled" json:"writer_enabled" doc:"Single-writer HA ownership flag: allow this node to write Cloudflare resources (default true; set false on standby replicas)."`
-	APIBaseURL        string   `yaml:"api_base_url" json:"api_base_url" doc:"Cloudflare API v4 base URL (defaults to https://api.cloudflare.com/client/v4)."`
-	AllowInsecureHTTP bool     `yaml:"allow_insecure_http" json:"allow_insecure_http" doc:"Allow plaintext http:// api_base_url for local test harnesses."`
-	APITokenEnv       string   `yaml:"api_token_env" json:"api_token_env" doc:"Environment variable holding a minimally scoped Cloudflare API Bearer token (mutually exclusive with api_token_file)."`
-	APITokenFile      string   `yaml:"api_token_file" json:"api_token_file" doc:"Path to file holding a minimally scoped Cloudflare API Bearer token (mutually exclusive with api_token_env)."`
-	AccountID         string   `yaml:"account_id" json:"account_id" doc:"Cloudflare Account ID owning the target Custom IP List."`
-	ListID            string   `yaml:"list_id" json:"list_id" doc:"Pre-created Cloudflare Custom IP List ID managed by Aegis."`
-	MaxItems          int                         `yaml:"max_items" json:"max_items" doc:"Plan-aware cap on synced Custom IP List items [1,10000] (default 1000)."`
-	ItemTTL           Duration                    `yaml:"item_ttl" json:"item_ttl" doc:"Local TTL for automated token.replayed IP/prefix entries [1m,24h] (default 1h)."`
-	ReconcileInterval Duration                    `yaml:"reconcile_interval" json:"reconcile_interval" doc:"Background reconciliation interval [5s,10m] (default 30s)."`
-	ASNRule           CloudflareASNRuleConfig     `yaml:"asn_rule" json:"asn_rule" doc:"Optional single Aegis-owned Cloudflare Custom WAF rule updated from manual ASN bans."`
-	UnderAttack       CloudflareUnderAttackConfig `yaml:"under_attack" json:"under_attack" doc:"Optional hysteresis-gated Cloudflare Under Attack security-level trigger."`
+	Enabled           bool                   `yaml:"enabled" json:"enabled" doc:"Enable the read-only Cloudflare integration (default false). Aegis only reads from Cloudflare; it never changes the account."`
+	APIBaseURL        string                 `yaml:"api_base_url" json:"api_base_url" doc:"Cloudflare API v4 base URL (defaults to https://api.cloudflare.com/client/v4)."`
+	AllowInsecureHTTP bool                   `yaml:"allow_insecure_http" json:"allow_insecure_http" doc:"Allow plaintext http:// api_base_url for local test harnesses."`
+	APITokenEnv       string                 `yaml:"api_token_env" json:"api_token_env" doc:"Environment variable holding a read-only Cloudflare API token (mutually exclusive with api_token_file)."`
+	APITokenFile      string                 `yaml:"api_token_file" json:"api_token_file" doc:"Path to a file holding a read-only Cloudflare API token (mutually exclusive with api_token_env)."`
+	AccountID         string                 `yaml:"account_id,omitempty" json:"account_id,omitempty" doc:"Optional Cloudflare account ID, for account-owned tokens and account-level reads."`
+	Zones             []CloudflareZoneConfig `yaml:"zones,omitempty" json:"zones,omitempty" doc:"Cloudflare zones (domains) Aegis reads, and which Aegis hosts belong to each."`
 }
 
-// CloudflareASNRuleConfig targets one pre-created Aegis-owned Custom WAF rule for manual ASN bans (ADR-0009).
-type CloudflareASNRuleConfig struct {
-	Enabled   bool   `yaml:"enabled" json:"enabled" doc:"Enable syncing manual ASN bans to a single designated Cloudflare Custom WAF rule (default false)."`
-	ZoneID    string `yaml:"zone_id" json:"zone_id" doc:"Cloudflare Zone ID owning the Custom WAF ruleset."`
-	RulesetID string `yaml:"ruleset_id" json:"ruleset_id" doc:"Cloudflare Custom WAF ruleset ID."`
-	RuleID    string `yaml:"rule_id" json:"rule_id" doc:"Pre-created Aegis-owned rule ID inside ruleset_id."`
-	Action    string `yaml:"action" json:"action" doc:"Cloudflare rule action: managed_challenge (default), js_challenge, or block."`
-	MaxASNs   int    `yaml:"max_asns" json:"max_asns" doc:"Maximum manual banned ASNs included in the rule expression [1,200] (default 50)."`
+// CloudflareZoneConfig names one Cloudflare zone (domain) Aegis reads.
+type CloudflareZoneConfig struct {
+	Name   string     `yaml:"name" json:"name" doc:"The zone's domain, for example example.com."`
+	ZoneID string     `yaml:"zone_id" json:"zone_id" doc:"Cloudflare Zone ID (dashboard: the domain's Overview page)."`
+	Hosts  StringList `yaml:"hosts,omitempty" json:"hosts,omitempty" doc:"Aegis hostnames served through this zone (default: all)."`
 }
 
-// CloudflareUnderAttackConfig configures hysteresis-gated Under Attack toggling on high-confidence abuse spikes (ADR-0009).
-type CloudflareUnderAttackConfig struct {
-	Enabled               bool     `yaml:"enabled" json:"enabled" doc:"Enable hysteresis-gated Under Attack security-level toggling (default false)."`
-	ZoneID                string   `yaml:"zone_id" json:"zone_id" doc:"Cloudflare Zone ID whose security_level setting is managed."`
-	EnableThreshold       int      `yaml:"enable_threshold" json:"enable_threshold" doc:"High-confidence abuse events within window to enable under_attack [1,100000] (default 200)."`
-	DisableThreshold      int      `yaml:"disable_threshold" json:"disable_threshold" doc:"Event count at or below which baseline_security_level is restored after min_hold (< enable_threshold; default 40)."`
-	Window                Duration `yaml:"window" json:"window" doc:"Sliding observation window for Under Attack hysteresis [10s,30m] (default 1m)."`
-	MinHold               Duration `yaml:"min_hold" json:"min_hold" doc:"Minimum time to remain in under_attack before restoring baseline [1m,24h] (default 15m)."`
-	BaselineSecurityLevel string   `yaml:"baseline_security_level" json:"baseline_security_level" doc:"Security level restored after an attack subsides: off, essentially_off, low, medium, or high (default high)."`
+// removedCrowdSecKey is the top-level block of the removed CrowdSec integration.
+const removedCrowdSecKey = "crowdsec"
+
+// removedCloudflareKeys are settings of the old Cloudflare write integration (ADR-0009, superseded
+// by ADR-0012). DecodeRaw drops them from old configs and Lint reports them.
+var removedCloudflareKeys = []string{
+	"dry_run", "writer_enabled", "list_id", "max_items", "item_ttl", "reconcile_interval",
+	"asn_rule", "under_attack", "export",
 }
 
 // PoliciesConfig maps named profiles to enforcement rules and optional Anubis botPolicies.yaml imports.
@@ -356,7 +385,7 @@ type BehaviorConfig struct {
 type BucketConfig struct {
 	Name        string   `yaml:"name" json:"name" doc:"Unique tag-safe bucket name (tag behavior:<name>)."`
 	Scope       string   `yaml:"scope" json:"scope" doc:"Aggregation key: ip, prefix, asn, ja4, or ip+ja4."`
-	Event       string   `yaml:"event" json:"event" doc:"Optional event counted: challenge.failed, challenge.abandoned, or token.replayed."`
+	Event       string   `yaml:"event" json:"event" doc:"Optional event counted: challenge.failed, challenge.abandoned, token.replayed, or verify.probe (a tokenless GET of the verify address: a weak link-scanner signal, so no ban_ttl)."`
 	MatchStatus []int    `yaml:"match_status" json:"match_status" doc:"Optional origin HTTP statuses counted (exclusive with event; proxy mode only)."`
 	Window      Duration `yaml:"window" json:"window" doc:"Leak window: limit events drain per window."`
 	Limit       int      `yaml:"limit" json:"limit" doc:"Events per window tolerated before the bucket trips (0 allowed for token.replayed to trip on first replay)."`
@@ -374,6 +403,7 @@ func MarshalYAML(cfg Config) ([]byte, error) {
 func Default() Config {
 	var c Config
 	c.Version = 1
+	c.Events = defaultEvents()
 	c.Server.Listen, c.Server.AdminListen = ":8080", "127.0.0.1:9090"
 	c.Server.Mode, c.Server.Enforcement, c.Server.LogFormat = "proxy", "enforce", "json"
 	c.Server.ShutdownTimeout = Duration(15 * time.Second)
@@ -395,6 +425,11 @@ func Default() Config {
 	c.Challenge.Delivery, c.Challenge.PathPrefix = "inline", "/.well-known/aegis"
 	c.Challenge.DefaultKind, c.Challenge.NonBrowserAction = "pow-sha256", "json_429"
 	c.Challenge.ChallengeTTL = Duration(5 * time.Minute)
+	c.Challenge.Automation = AutomationCheckConfig{Mode: "off", Threshold: 80}
+	c.Challenge.PoW = PoWConfig{
+		Argon2MemoryKiB: 4096, Argon2Time: 1, Argon2Parallelism: 1, Argon2Bits: 4,
+		VerifyRateLimit: 30, WasmFallback: "reject",
+	}
 	c.Challenge.Token.CookieName, c.Challenge.Token.TTL = "aegis_pass", Duration(24*time.Hour)
 	c.Challenge.Token.BindFields = StringList{"ja4", "asn", "ua"}
 	c.Store.Backend = "memory"
@@ -402,27 +437,13 @@ func Default() Config {
 	c.Store.Redis.DialTimeout = Duration(3 * time.Second)
 	c.Store.Redis.IOTimeout = Duration(3 * time.Second)
 	c.Store.Redis.SyncInterval = Duration(30 * time.Second)
+	c.Traps = defaultTraps()
+	c.WAF = defaultWAF()
 	c.Behavior.MaxEntries = 250_000
 	c.Behavior.ReplayThreshold = 3
 	c.Behavior.ReplayWindow = Duration(5 * time.Minute)
 	c.WebBotAuth.MaxClockSkew = Duration(time.Minute)
 	c.WebBotAuth.MaxSignatureAge = Duration(10 * time.Minute)
-	c.CrowdSec.PollInterval = Duration(10 * time.Second)
-	c.CrowdSec.AlertThreshold = 5
-	c.CrowdSec.AlertWindow = Duration(5 * time.Minute)
-	c.CrowdSec.AlertDecisionTTL = Duration(time.Hour)
-	c.Cloudflare.DryRun = true
-	c.Cloudflare.WriterEnabled = true
-	c.Cloudflare.MaxItems = 1000
-	c.Cloudflare.ItemTTL = Duration(time.Hour)
-	c.Cloudflare.ReconcileInterval = Duration(30 * time.Second)
-	c.Cloudflare.ASNRule.Action = "managed_challenge"
-	c.Cloudflare.ASNRule.MaxASNs = 50
-	c.Cloudflare.UnderAttack.EnableThreshold = 200
-	c.Cloudflare.UnderAttack.DisableThreshold = 40
-	c.Cloudflare.UnderAttack.Window = Duration(time.Minute)
-	c.Cloudflare.UnderAttack.MinHold = Duration(15 * time.Minute)
-	c.Cloudflare.UnderAttack.BaselineSecurityLevel = "high"
 	return c
 }
 
@@ -443,13 +464,42 @@ func Load(path string) (Config, error) {
 
 // DecodeRaw strictly decodes a single YAML document onto v0.1 defaults without running semantic Validate().
 func DecodeRaw(r io.Reader) (Config, error) {
+	raw, err := io.ReadAll(io.LimitReader(r, maxConfigFileBytes+1))
+	if err != nil {
+		return Config{}, fmt.Errorf("decode config: %w", err)
+	}
+	if len(raw) > maxConfigFileBytes {
+		return Config{}, fmt.Errorf("decode config: larger than %d bytes", maxConfigFileBytes)
+	}
+	cfg, err := decodeStrict(raw)
+	if err == nil || errors.Is(err, errEmptyConfig) {
+		return cfg, err
+	}
+	// An older config (written by hand, or saved whole by the console) may still carry removed
+	// settings. Refusing to start would take every site down on upgrade, so they are dropped and
+	// reported by Lint instead.
+	stripped, removed := stripRemovedKeys(raw)
+	if len(removed) == 0 {
+		return Config{}, err
+	}
+	cfg, err = decodeStrict(stripped)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.ignoredKeys = removed
+	return cfg, nil
+}
+
+var errEmptyConfig = errors.New("decode config: empty YAML document")
+
+func decodeStrict(raw []byte) (Config, error) {
 	cfg := Default()
 	cfg.Version = 0 // require explicit `version: 1` in YAML
-	dec := yaml.NewDecoder(r)
+	dec := yaml.NewDecoder(bytes.NewReader(raw))
 	dec.KnownFields(true)
 	if err := dec.Decode(&cfg); err != nil {
 		if errors.Is(err, io.EOF) {
-			return Config{}, errors.New("decode config: empty YAML document")
+			return Config{}, errEmptyConfig
 		}
 		return Config{}, fmt.Errorf("decode config: %w", err)
 	}
@@ -457,6 +507,76 @@ func DecodeRaw(r io.Reader) (Config, error) {
 		return Config{}, fmt.Errorf("decode config: %w", err)
 	}
 	return cfg, nil
+}
+
+// stripRemovedKeys removes the old CrowdSec block and Cloudflare write settings from a
+// single-document config, returning the new document and the settings removed (none if there was
+// nothing to remove or the document could not be read).
+func stripRemovedKeys(raw []byte) ([]byte, []string) {
+	var doc yaml.Node
+	dec := yaml.NewDecoder(bytes.NewReader(raw))
+	if dec.Decode(&doc) != nil || len(doc.Content) != 1 {
+		return nil, nil
+	}
+	var extra yaml.Node
+	if !errors.Is(dec.Decode(&extra), io.EOF) {
+		return nil, nil // more than one document: let the strict decode report it
+	}
+	cf := mappingValue(doc.Content[0], "cloudflare")
+	removed := append(deleteKeys(cf, "cloudflare.", removedCloudflareKeys), stripZoneKeys(mappingValue(cf, "zones"))...)
+	removed = append(removed, deleteKeys(doc.Content[0], "", []string{removedCrowdSecKey})...)
+	if len(removed) == 0 {
+		return nil, nil
+	}
+	out, err := yaml.Marshal(&doc)
+	if err != nil {
+		return nil, nil
+	}
+	return out, removed
+}
+
+// stripZoneKeys removes the old per-zone write settings from every zone, naming each once.
+func stripZoneKeys(zones *yaml.Node) []string {
+	if zones == nil || zones.Kind != yaml.SequenceNode {
+		return nil
+	}
+	var removed []string
+	for _, z := range zones.Content {
+		removed = append(removed, deleteKeys(z, "cloudflare.zones[].", []string{"asn_rule", "under_attack"})...)
+	}
+	slices.Sort(removed)
+	return slices.Compact(removed)
+}
+
+// mappingValue returns the value node for key in mapping node m, or nil.
+func mappingValue(m *yaml.Node, key string) *yaml.Node {
+	if m == nil || m.Kind != yaml.MappingNode {
+		return nil
+	}
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value == key {
+			return m.Content[i+1]
+		}
+	}
+	return nil
+}
+
+// deleteKeys removes keys from mapping node m and returns them, prefixed, in the order found.
+func deleteKeys(m *yaml.Node, prefix string, keys []string) []string {
+	if m == nil || m.Kind != yaml.MappingNode {
+		return nil
+	}
+	var removed []string
+	kept := m.Content[:0]
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if slices.Contains(keys, m.Content[i].Value) {
+			removed = append(removed, prefix+m.Content[i].Value)
+			continue
+		}
+		kept = append(kept, m.Content[i], m.Content[i+1])
+	}
+	m.Content = kept
+	return removed
 }
 
 // Decode strictly decodes a single YAML document onto v0.1 defaults and validates it.
@@ -493,11 +613,11 @@ func (c Config) scoringPolicy() engine.ScoringPolicy {
 func (c Config) ToRuntimeSnapshot() engine.RuntimeSnapshot {
 	routes := make([]engine.Route, 0, len(c.Server.Proxy.Routes))
 	for _, rt := range c.Server.Proxy.Routes {
-		routes = append(routes, engine.Route{Name: rt.Name, Hosts: rt.Hosts, Paths: rt.Paths, Upstream: rt.Upstream, Profile: rt.Profile, RewriteHost: rt.RewriteHost})
+		routes = append(routes, engine.Route{Name: rt.Name, Hosts: rt.Hosts, Paths: rt.Paths, Upstream: rt.Upstream, Profile: rt.Profile, RewriteHost: rt.RewriteHost, StripRequestHeaders: rt.StripRequestHeaders, Enforcement: engine.Mode(rt.Enforcement)})
 	}
 	baseURL, _ := ValidateChallengeBaseURL(c.Server.ForwardAuth.ChallengeBaseURL)
 	return engine.RuntimeSnapshot{
-		Enforcement: engine.Mode(c.Server.Enforcement), Routes: routes, Scoring: c.scoringPolicy(),
+		Enforcement: engine.Mode(c.Server.Enforcement), Routes: routes, Scoring: c.scoringPolicy(), SelfTest: c.Challenge.SelfTest,
 		AuthPath: c.Server.ForwardAuth.AuthPath, ChallengeBaseURL: baseURL, AllowedRedirectHosts: c.Server.ForwardAuth.AllowedRedirectHosts,
 	}
 }
@@ -610,11 +730,14 @@ func DiffRestartRequired(prev, next Config) []string {
 		{"server.admin.max_recent_events", prev.Server.Admin.MaxRecentEvents != next.Server.Admin.MaxRecentEvents},
 		{"server.tls.enabled", prev.Server.TLS.Enabled != next.Server.TLS.Enabled},
 		{"server.log_format", prev.Server.LogFormat != next.Server.LogFormat},
+		{"server.access_log", prev.Server.AccessLog != next.Server.AccessLog},
 		{"server.proxy.dial_timeout", prev.Server.Proxy.DialTimeout != next.Server.Proxy.DialTimeout},
 		{"server.proxy.response_header_timeout", prev.Server.Proxy.ResponseHeaderTimeout != next.Server.Proxy.ResponseHeaderTimeout},
 		{"store.backend", prev.Store.Backend != next.Store.Backend},
 		{"store.path", prev.Store.Path != next.Store.Path},
 		{"store.redis", prev.Store.Redis != next.Store.Redis},
+		{"events.history", !prev.Events.History.Equal(next.Events.History)},
+		{"events.outputs", !slices.Equal(prev.Events.Outputs, next.Events.Outputs)},
 	}
 	for _, c := range checks {
 		if c.diff {
@@ -622,4 +745,43 @@ func DiffRestartRequired(prev, next Config) []string {
 		}
 	}
 	return changed
+}
+
+// RouteByName returns the configured route with the given name.
+func (c Config) RouteByName(name string) (RouteConfig, bool) {
+	for _, rt := range c.Server.Proxy.Routes {
+		if rt.Name == name {
+			return rt, true
+		}
+	}
+	return RouteConfig{}, false
+}
+
+// RouteMode returns the enforcement mode a route's decisions get when no rule sets its own: the route's
+// own enforcement, else that of its profile ("default" when unset), else server.enforcement.
+func (c Config) RouteMode(name string) string {
+	rt, ok := c.RouteByName(name)
+	if !ok {
+		return c.Server.Enforcement
+	}
+	if rt.Enforcement != "" {
+		return rt.Enforcement
+	}
+	if p, ok := c.Policies.Profiles[cmp.Or(rt.Profile, "default")]; ok && p.Enforcement != "" {
+		return p.Enforcement
+	}
+	return c.Server.Enforcement
+}
+
+// RouteForHost returns the name of the first route listing host exactly (case-insensitive, no "*").
+func (c Config) RouteForHost(host string) (string, bool) {
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	for _, rt := range c.Server.Proxy.Routes {
+		for _, h := range rt.Hosts {
+			if h != "*" && strings.EqualFold(strings.TrimSuffix(h, "."), host) {
+				return rt.Name, true
+			}
+		}
+	}
+	return "", false
 }

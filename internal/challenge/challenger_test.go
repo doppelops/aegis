@@ -255,7 +255,7 @@ func TestPoWPageWebWorkerCSPHashAndSelfContained(t *testing.T) {
 	}
 	sum := sha256.Sum256([]byte(script))
 	wantPin := "script-src 'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"
-	for _, want := range []string{"default-src 'none'", wantPin, "worker-src blob:", "frame-ancestors 'none'"} {
+	for _, want := range []string{"default-src 'none'", wantPin, "worker-src blob:", "connect-src 'self'", "frame-ancestors 'none'"} {
 		if !strings.Contains(csp, want) {
 			t.Fatalf("pow CSP missing %q: %q", want, csp)
 		}
@@ -265,8 +265,10 @@ func TestPoWPageWebWorkerCSPHashAndSelfContained(t *testing.T) {
 			t.Fatalf("pow HTML missing %q", want)
 		}
 	}
+	// The footer links to the project; a link loads nothing, so it is the one external URL allowed.
+	selfContained := strings.Replace(body, `href="https://github.com/doppelops/aegis"`, "", 1)
 	for _, forbidden := range []string{"http://", "https://", "src=\"//", "href=\"//"} {
-		if strings.Contains(body, forbidden) {
+		if strings.Contains(selfContained, forbidden) {
 			t.Fatalf("pow HTML must be self-contained without external reference %q", forbidden)
 		}
 	}

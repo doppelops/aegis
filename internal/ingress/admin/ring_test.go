@@ -171,8 +171,11 @@ func TestEventsEndpointStreamsSSEAndEndsOnClose(t *testing.T) {
 	if stream.Header.Get("Content-Type") != "text/event-stream" || stream.Header.Get("Cache-Control") != "no-store, private" {
 		t.Fatalf("stream headers = %v", stream.Header)
 	}
-	_ = ring.Handle(context.Background(), engine.Event{Kind: engine.EventRequestDenied, Score: 95})
 	sc := bufio.NewScanner(stream.Body)
+	if !sc.Scan() || sc.Text() != ": connected" {
+		t.Fatalf("initial SSE comment = %q (err=%v), want ': connected'", sc.Text(), sc.Err())
+	}
+	_ = ring.Handle(context.Background(), engine.Event{Kind: engine.EventRequestDenied, Score: 95})
 	var lines []string
 	for len(lines) < 2 && sc.Scan() {
 		if sc.Text() != "" {

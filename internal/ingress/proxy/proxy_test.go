@@ -54,7 +54,7 @@ func TestProxyExtractErrorReturns400(t *testing.T) {
 	if rec := doRequest(bad, "h", "/x"); rec.Code != http.StatusBadRequest || hits.Load() != 0 {
 		t.Fatalf("extract error: status=%d origin hits=%d, want 400 and 0", rec.Code, hits.Load())
 	}
-	if body := scrapeMetrics(metrics); !strings.Contains(body, `action="none",status_class="4xx"`) {
+	if body := scrapeMetrics(metrics); !strings.Contains(body, `action="none",route="",status_class="4xx"`) {
 		t.Fatalf("expected action=none 4xx metric, got:\n%s", body)
 	}
 }
@@ -86,6 +86,63 @@ func TestProxyRewriteHostOption(t *testing.T) {
 	}
 	if rec := doRequest(h, "edge.example.com", "/rewrite"); rec.Code != http.StatusOK || gotHost != wantUpstreamHost || gotXFH != "edge.example.com" {
 		t.Fatalf("rewrite route: status=%d host=%q xfh=%q, want 200 %q edge.example.com", rec.Code, gotHost, gotXFH, wantUpstreamHost)
+	}
+}
+
+func TestProxyStripRequestHeaders(t *testing.T) {
+	var got http.Header
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Clone()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer origin.Close()
+
+	h, err := proxy.New(engine.New(nil, nil), rawPathExtractor{}, telemetry.NewMetrics(), nil, proxy.Options{})
+	if err != nil {
+		t.Fatalf("proxy.New: %v", err)
+	}
+	if err := h.Reload(engine.RuntimeSnapshot{
+		Routes: []engine.Route{
+			{Name: "plain", Paths: []string{"/plain"}, Upstream: origin.URL},
+			{Name: "rewrite", Paths: []string{"/rewrite"}, Upstream: origin.URL, RewriteHost: true},
+			{Name: "listed", Paths: []string{"/listed"}, Upstream: origin.URL, StripRequestHeaders: []string{"x-secret", "X-SECRET"}},
+		},
+	}); err != nil {
+		t.Fatalf("Reload: %v", err)
+	}
+	send := func(path string) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "http://edge.example.com"+path, nil)
+		for _, k := range []string{"CF-Connecting-IP", "CF-Connecting-IPv6", "True-Client-IP", "X-Secret", "CF-Ray"} {
+			req.Header.Set(k, "v")
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: status=%d, want 200", path, rec.Code)
+		}
+	}
+
+	send("/plain") // nothing stripped
+	requireHeaders(t, "plain", got, []string{"Cf-Connecting-Ip", "True-Client-Ip", "X-Secret"}, nil)
+	send("/rewrite") // only the Cloudflare client set
+	requireHeaders(t, "rewrite_host", got, []string{"Cf-Ray", "X-Secret"}, []string{"Cf-Connecting-Ip", "Cf-Connecting-Ipv6", "True-Client-Ip"})
+	send("/listed") // only the listed header
+	requireHeaders(t, "strip_request_headers", got, []string{"Cf-Connecting-Ip"}, []string{"X-Secret"})
+}
+
+// requireHeaders fails unless every name in present reached the origin and none in absent did.
+func requireHeaders(t *testing.T, route string, got http.Header, present, absent []string) {
+	t.Helper()
+	for _, k := range present {
+		if got.Get(k) == "" {
+			t.Fatalf("%s route dropped %s", route, k)
+		}
+	}
+	for _, k := range absent {
+		if got.Get(k) != "" {
+			t.Fatalf("%s route forwarded %s", route, k)
+		}
 	}
 }
 
@@ -219,7 +276,7 @@ func TestProxyUnreachableOriginReturns502AndRecordsMetric(t *testing.T) {
 	if !strings.Contains(body, "aegis_origin_errors_total 1") {
 		t.Fatalf("expected aegis_origin_errors_total 1 in:\n%s", body)
 	}
-	if !strings.Contains(body, `aegis_requests_total{action="allow",status_class="5xx"} 1`) {
+	if !strings.Contains(body, `aegis_requests_total{action="allow",route="broken",status_class="5xx"} 1`) {
 		t.Fatalf("expected 5xx request count in:\n%s", body)
 	}
 }
@@ -309,7 +366,7 @@ func TestProxyClientCancelNotCountedAsOriginError(t *testing.T) {
 	if !strings.Contains(body, "aegis_origin_errors_total 0") {
 		t.Fatalf("client cancel must not increment aegis_origin_errors_total:\n%s", body)
 	}
-	if !strings.Contains(body, `aegis_requests_total{action="allow",status_class="4xx"} 1`) {
+	if !strings.Contains(body, `aegis_requests_total{action="allow",route="default",status_class="4xx"} 1`) {
 		t.Fatalf("expected client cancel recorded as 4xx:\n%s", body)
 	}
 }
@@ -341,7 +398,7 @@ func TestProxy103EarlyHintsRecordsFinalStatus(t *testing.T) {
 	}
 
 	body := scrapeMetrics(metrics)
-	if !strings.Contains(body, `aegis_requests_total{action="allow",status_class="2xx"} 1`) {
+	if !strings.Contains(body, `aegis_requests_total{action="allow",route="default",status_class="2xx"} 1`) {
 		t.Fatalf("expected 2xx final status after 103 Early Hints:\n%s", body)
 	}
 	if strings.Contains(body, `status_class="1xx"`) {
@@ -468,7 +525,7 @@ func TestProxy101UpgradeRecords1xxAndStreams(t *testing.T) {
 		t.Fatalf("unexpected upgrade response: status=%q payload=%q", statusLine, string(payload))
 	}
 	body := scrapeMetrics(metrics)
-	if !strings.Contains(body, `aegis_requests_total{action="allow",status_class="1xx"} 1`) {
+	if !strings.Contains(body, `aegis_requests_total{action="allow",route="default",status_class="1xx"} 1`) {
 		t.Fatalf("expected 1xx status for 101 upgrade:\n%s", body)
 	}
 	if !strings.Contains(body, "aegis_origin_errors_total 0") {

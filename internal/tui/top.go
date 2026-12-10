@@ -43,7 +43,7 @@ func (c *EventCounts) add(kind engine.EventKind) {
 	switch kind {
 	case engine.EventRequestAllowed:
 		c.Allowed++
-	case engine.EventRequestDenied:
+	case engine.EventRequestDenied, engine.EventFirewallDrop:
 		c.Denied++
 	case engine.EventChallengeIssued:
 		c.Issued++
@@ -53,6 +53,8 @@ func (c *EventCounts) add(kind engine.EventKind) {
 		c.Failed++
 	case engine.EventTokenBindingMismatch, engine.EventTokenReplayed:
 		c.TokenWarn++
+	case engine.EventVerifyProbe:
+		c.Other++
 	default:
 		c.Other++
 	}

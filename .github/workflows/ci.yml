@@ -73,6 +73,8 @@ jobs:
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
       - name: Verify go.mod tidy
         run: make mod-tidy-check
+      - name: Verify embedded WASM checksum
+        run: make wasm-check
       - name: Verify generated docs drift
         run: make docs-drift
       - name: Check internal markdown links

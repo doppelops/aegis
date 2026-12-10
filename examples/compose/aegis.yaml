@@ -13,19 +13,35 @@ server:
         hosts: ["*"]
         paths: ["/*"]
         upstream: "http://origin:8081"
+        profile: default
+
+policies:
+  profiles:
+    default:
+      presets:
+        - public-discovery # Skip challenges on /robots.txt, /sitemap*.xml, /llms.txt, /.well-known/mcp.json; allow ACME
+        # - link-previews  # Off: lets Slack, Discord etc. fetch previews unchallenged, but anyone can claim to be them
+        - common-probes    # Deny /.env, /.git/*, /wp-login.php, /xmlrpc.php, /phpmyadmin/*, /actuator/*, /cgi-bin/*
+        - ai-scrapers      # Challenge AI crawlers, Scrapy & HeadlessChrome (PoW) and generic HTTP clients (metarefresh)
+      rules:
+        # Demo rule: triggers the SHA-256 PoW challenge (default pow threshold 40, deny 90).
+        # Weight 45 keeps both browsers (45) and curl with Accept: text/html (45 + 35 = 80) in the PoW tier.
+        - id: demo-challenge-me
+          paths: ["/challenge-me", "/challenge-me/*"]
+          weight: 45
 
 scoring:
   load_backpressure:
     enabled: true
     p95_latency_ms_trigger: 200
-    # Kept below default metarefresh threshold (20) so compose boots without pre-generating keys.json.
-    # Run `aegis keygen --out keys.json` and set challenge.token.signing_keys_file to trigger challenges.
-    max_score_offset: 15
+    max_score_offset: 25
     window: 30s
     min_samples: 10
 
 challenge:
   token:
+    # Auto-generated on first `docker compose up` by the aegis-init service.
+    signing_keys_file: "/var/lib/aegis/keys.json"
     bind_fields: ["ip_prefix", "ua"]
 
 store:

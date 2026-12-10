@@ -16,8 +16,8 @@ import (
 )
 
 const (
-	maxAnubisFileBytes, maxAnubisRules, maxAnubisCIDRs                      = 1 << 20, 1000, 10_000
-	maxAnubisHeaderRegexes, maxAnubisHexDifficulty, maxAnubisWeightAdjust   = 10_000, 8, 1000
+	maxAnubisFileBytes, maxAnubisRules, maxAnubisCIDRs                    = 1 << 20, 1000, 10_000
+	maxAnubisHeaderRegexes, maxAnubisHexDifficulty, maxAnubisWeightAdjust = 10_000, 8, 1000
 )
 
 // HeaderRegex matches a canonicalized HTTP request header (any value, or Host via RequestMeta.Host) against a compiled RE2 regex.
@@ -143,14 +143,28 @@ func LoadAnubisImports(paths []string) ([]AnubisRule, error) {
 	l := anubisLoader{seen: make(map[string]struct{})}
 	for _, p := range paths {
 		raw, err := ReadBoundedRegularFile(p, maxAnubisFileBytes)
-		if err == nil {
-			err = l.decode(bytes.NewReader(raw))
-		}
 		if err != nil {
 			return nil, fmt.Errorf("anubis import %q: %w", p, err)
 		}
+		if err := l.decode(bytes.NewReader(raw)); err != nil {
+			return nil, fmt.Errorf("anubis import %q: %s", p, redactQuoted(err.Error()))
+		}
 	}
 	return l.rules, nil
+}
+
+// lineRE finds the line numbers a YAML decode error mentions.
+var lineRE = regexp.MustCompile(`line \d+`)
+
+// redactQuoted replaces a decode error with one that keeps only its line numbers, so pointing an
+// import at a secret file (a token, a key) never shows any of its content (values or key names) in
+// an error message or API response.
+func redactQuoted(msg string) string {
+	lines := lineRE.FindAllString(msg, 3)
+	if len(lines) == 0 {
+		return "not a valid Anubis botPolicies.yaml"
+	}
+	return "not a valid Anubis botPolicies.yaml (" + strings.Join(lines, ", ") + ")"
 }
 
 // DecodeAnubisPolicies strictly decodes an Anubis botPolicies.yaml document into validated AnubisRules.

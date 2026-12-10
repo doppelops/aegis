@@ -15,11 +15,12 @@ Generated from `internal/config.Config` and `config.Default()`. Unknown keys are
 | `server.drain_delay` | `duration` | `"0s"` | Pause after /readyz flips to 503 before draining. |
 | `server.shutdown_timeout` | `duration` | `"15s"` | Graceful HTTP shutdown deadline. |
 | `server.log_format` | `string` | `"json"` | Structured stdout log format: json or text. |
+| `server.access_log` | `bool` | `false` | Proxy mode: log one line per request to stdout (client IP, country, method, host, path without query, User-Agent, status, action, score, reason). Off by default; restart-only. |
 | `server.watch_reload` | `bool` | `false` | Poll mounted config, key, cert, and feed files (including K8s symlinks) and hot-reload on change. |
 | `server.watch_interval` | `duration` | `"5s"` | Poll interval for server.watch_reload [1s,5m] (default 5s). |
 | `server.admin` | `object` | — | Control API transport, token, mTLS, and event ring buffer settings. |
 | `server.admin.unix_socket` | `string` | `""` | Optional 0660 Unix domain socket path for admin endpoints. |
-| `server.admin.writable` | `bool` | `false` | Enable POST/DELETE /api/v1/decisions (requires bearer token over TCP). |
+| `server.admin.writable` | `bool` | `false` | Enable Control API writes: POST/DELETE /api/v1/decisions and PUT /api/v1/config (requires a bearer token over TCP). |
 | `server.admin.token_env` | `string` | `""` | Environment variable name holding admin bearer token. |
 | `server.admin.token_file` | `string` | `""` | Path to 0600 file holding admin bearer token(s). |
 | `server.admin.mtls_client_ca_file` | `string` | `""` | Path to PEM client CA bundle enabling TLS 1.3 mTLS on admin_listen (allows non-loopback bind). |
@@ -43,13 +44,17 @@ Generated from `internal/config.Config` and `config.Default()`. Unknown keys are
 | `server.proxy.routes[].paths` | `[]string` | — | Path match patterns (exact or /prefix/*). |
 | `server.proxy.routes[].upstream` | `string` | — | Upstream http(s) origin URL (no userinfo). |
 | `server.proxy.routes[].profile` | `string` | — | Named policy profile attached to this route. |
-| `server.proxy.routes[].rewrite_host` | `bool` | — | Rewrite outbound Host header to the upstream URL host; required for Host-routed platforms (Render, Fly, Cloud Run). |
+| `server.proxy.routes[].rewrite_host` | `bool` | — | Rewrite outbound Host header to the upstream URL host; required for Host-routed platforms (Render, Fly, Cloud Run). Also drops CF-Connecting-IP, CF-Connecting-IPv6 and True-Client-IP, which Cloudflare-fronted upstreams reject (error 1000). |
+| `server.proxy.routes[].strip_request_headers` | `[]string` | — | Request header names removed before proxying to this route's upstream (Host is not allowed). |
+| `server.proxy.routes[].display_name` | `string` | — | Name shown on this route's challenge page in place of the hostname. At most 64 characters. |
+| `server.proxy.routes[].enforcement` | `string` | — | Optional route mode: shadow makes the site watch-only (nothing on it is challenged or blocked, whatever the profile or rules say); enforce overrides global and profile shadow. Empty inherits. |
+| `server.proxy.routes[].waf` | `string` | — | Web application firewall on this route when waf.enabled is true: off, observe or enforce. Empty uses waf.mode. |
 | `server.forward_auth` | `object` | — | Forward-auth endpoint path and redirect challenge settings. |
 | `server.forward_auth.auth_path` | `string` | `"/_aegis/auth"` | Forward-auth verification path. |
 | `server.forward_auth.challenge_base_url` | `string` | `""` | Public base URL (https:// or loopback http://) for forward-auth challenge redirects. |
 | `server.forward_auth.allowed_redirect_hosts` | `[]string` | `[]` | Explicit host allowlist permitted as post-challenge redirect targets (prevents open redirects). |
 | `identity` | `object` | — | Trusted proxy boundaries, client IP headers, and subnet aggregation. |
-| `identity.trusted_proxies` | `[]string` | `["127.0.0.1/32","::1/128"]` | Static CIDRs allowed to supply forwarding/metadata headers. |
+| `identity.trusted_proxies` | `[]string` | `["127.0.0.1/32","::1/128"]` | Static CIDRs allowed to supply forwarding/metadata headers. The entry cloudflare stands for Cloudflare's published edge ranges (for orange-cloud proxied sites reaching Aegis directly, not through a tunnel). |
 | `identity.trusted_secret_header` | `string` | `""` | Optional shared-secret header verified constant-time and stripped upstream. |
 | `identity.trusted_secret_env` | `string` | `""` | Env var name holding expected trusted_secret_header value. |
 | `identity.trusted_secret_file` | `string` | `""` | 0600 file path holding expected trusted_secret_header value. |
@@ -58,8 +63,19 @@ Generated from `internal/config.Config` and `config.Default()`. Unknown keys are
 | `identity.country_header` | `string` | `""` | Optional trusted ISO country header name. |
 | `identity.asn_header` | `string` | `""` | Optional trusted ASN header name. |
 | `identity.ja4_header` | `string` | `""` | Optional trusted JA4 header name (empty by default). |
-| `identity.geoip_asn_mmdb` | `string` | `""` | Optional ASN MaxMind MMDB file path. |
-| `identity.geoip_country_mmdb` | `string` | `""` | Optional Country MaxMind MMDB file path. |
+| `identity.geoip_asn_mmdb` | `string` | `""` | Optional local ASN MaxMind MMDB file path (server-only). |
+| `identity.geoip_country_mmdb` | `string` | `""` | Optional local Country MaxMind MMDB file path (server-only). |
+| `identity.geoip` | `object` | — | Optional auto-fetched remote MMDB databases held in memory (zero file management). |
+| `identity.geoip.asn` | `object` | — | Optional auto-fetched ASN MMDB source (built-in preset or custom HTTPS URL). |
+| `identity.geoip.asn.preset` | `string` | `""` | Built-in keyless MMDB preset: iptoasn-asn, origin-asn, dbip-asn (for asn) or iptoasn-country, server-country, dbip-country (for country). |
+| `identity.geoip.asn.url` | `string` | `""` | Custom HTTPS URL to a .mmdb or .mmdb.gz database (server-only). |
+| `identity.geoip.asn.refresh_interval` | `duration` | `"0s"` | Background refresh interval in [1h, 168h] (default 24h). |
+| `identity.geoip.asn.allow_insecure_http` | `bool` | `false` | Allow http:// for custom url (local tests/mirrors only; server-only). |
+| `identity.geoip.country` | `object` | — | Optional auto-fetched Country MMDB source (built-in preset or custom HTTPS URL). |
+| `identity.geoip.country.preset` | `string` | `""` | Built-in keyless MMDB preset: iptoasn-asn, origin-asn, dbip-asn (for asn) or iptoasn-country, server-country, dbip-country (for country). |
+| `identity.geoip.country.url` | `string` | `""` | Custom HTTPS URL to a .mmdb or .mmdb.gz database (server-only). |
+| `identity.geoip.country.refresh_interval` | `duration` | `"0s"` | Background refresh interval in [1h, 168h] (default 24h). |
+| `identity.geoip.country.allow_insecure_http` | `bool` | `false` | Allow http:// for custom url (local tests/mirrors only; server-only). |
 | `identity.ipv4_prefix_bits` | `int` | `24` | IPv4 subnet aggregation bits (default 24). |
 | `identity.ipv6_prefix_bits` | `int` | `56` | IPv6 subnet aggregation bits (default 56, max 64). |
 | `scoring` | `object` | — | Risk action thresholds and PoW difficulty bounds. |
@@ -79,10 +95,26 @@ Generated from `internal/config.Config` and `config.Default()`. Unknown keys are
 | `challenge` | `object` | — | Challenge delivery, non-browser fallback, and pass-token settings. |
 | `challenge.delivery` | `string` | `"inline"` | Challenge delivery mode: inline or redirect. |
 | `challenge.path_prefix` | `string` | `"/.well-known/aegis"` | Internal challenge verification path prefix. |
-| `challenge.default_kind` | `string` | `"pow-sha256"` | Default challenge type: pow-sha256 or metarefresh. |
+| `challenge.default_kind` | `string` | `"pow-sha256"` | Default challenge type: pow-sha256, pow-argon2id (memory-hard WebAssembly solver) or metarefresh. |
+| `challenge.pow` | `object` | — | Proof-of-work parameters and /verify limits. |
+| `challenge.pow.argon2_memory_kib` | `int` | `4096` | pow-argon2id memory per guess in KiB [1024,16384] (default 4096). The server uses the same amount to check one answer. |
+| `challenge.pow.argon2_time` | `int` | `1` | pow-argon2id passes over memory [1,4] (default 1). |
+| `challenge.pow.argon2_parallelism` | `int` | `1` | pow-argon2id lanes [1,2] (default 1). |
+| `challenge.pow.argon2_bits` | `int` | `4` | Leading zero bits a pow-argon2id answer needs [1,12] (default 4, about 16 guesses). scoring.pow_difficulty applies to pow-sha256 only. |
+| `challenge.pow.argon2_max_concurrent` | `int` | `0` | Most pow-argon2id answers checked at once [0,16]; 0 means the CPU count, at most 4. Extra answers get 503. |
+| `challenge.pow.verify_rate_limit` | `int` | `30` | Answers accepted per client IP (IPv6: per /64) per minute [1,600] (default 30). Extra answers get 429. |
+| `challenge.pow.wasm_fallback` | `string` | `"reject"` | What a browser without WebAssembly may send for pow-argon2id instead: reject (default), sha256_harder (SHA-256 two bits harder, up to 24) or sha256 (scoring difficulty, 16 bits if none). Enabling a fallback is easier for bots than Argon2id, and any client can ask for it. |
+| `challenge.automation` | `object` | — | Checks for automated browsers (Playwright, Puppeteer, Selenium) when a proof-of-work answer arrives. |
+| `challenge.automation.mode` | `string` | `"off"` | off (default), observe (let them through, but count them and mark the event) or enforce (refuse the answer). Only catches tools that do not hide. |
+| `challenge.automation.threshold` | `int` | `80` | Score that counts as automated [20,200] (default 80). webdriver, a HeadlessChrome User-Agent or an automation variable score 100 each; a zero-size window, no languages, or missing or unreadable signals score 40 each. |
 | `challenge.non_browser_action` | `string` | `"json_429"` | Action for non-browser clients: allow, json_429, or json_403. |
 | `challenge.challenge_ttl` | `duration` | `"5m0s"` | Validity window for issued challenge nonces. |
 | `challenge.templates_dir` | `string` | `""` | Optional directory for custom HTML challenge templates. |
+| `challenge.branding` | `object` | — | Name, logo and footer shown on the challenge page. |
+| `challenge.branding.name` | `string` | `""` | Name shown on the challenge page in place of the hostname (a route's display_name wins). At most 64 characters. |
+| `challenge.branding.logo_file` | `string` | `""` | PNG, JPEG, GIF, WebP or SVG file shown above the name, at most 64 KiB; inlined into the page and reloaded when it changes. |
+| `challenge.branding.hide_footer` | `bool` | `false` | Hide the 'Protected by Aegis' line at the foot of the challenge page. |
+| `challenge.self_test` | `bool` | `false` | Serve <path_prefix>/test on every host (proxy mode): it always challenges (PoW, or metarefresh with ?kind=metarefresh), even on watch-only routes, and once passed shows an Aegis page instead of the site. |
 | `challenge.token` | `object` | — | Stateless HS256 pass-token cookie configuration. |
 | `challenge.token.cookie_name` | `string` | `"aegis_pass"` | Pass-token cookie name. |
 | `challenge.token.ttl` | `duration` | `"24h0m0s"` | Pass-token cookie lifetime. |
@@ -109,15 +141,17 @@ Generated from `internal/config.Config` and `config.Default()`. Unknown keys are
 | `store.redis.sync_interval` | `duration` | `"30s"` | Background HSCAN reconciliation interval across replicas [1s,10m] (default 30s). |
 | `feeds` | `[]object` | `[]` | Inline, file, or remote HTTP CIDR/JSON reputation lists. |
 | `feeds[].name` | `string` | — | Feed name (defaults to preset name when preset is set). |
-| `feeds[].preset` | `string` | — | Built-in verified-crawler feed preset (googlebot, bingbot, applebot, openai-searchbot default to kind: safelist & 12h refresh; openai-gptbot and openai-chatgpt-user require explicit kind). |
+| `feeds[].preset` | `string` | — | Built-in feed preset. Verified crawlers: googlebot, bingbot, applebot, openai-searchbot (default kind: safelist, 12h refresh) and openai-gptbot, openai-chatgpt-user (require explicit kind). Public threat blocklists: spamhaus-drop, spamhaus-dropv6, emergingthreats-compromised, cins-army (default kind: blocklist, 6h refresh). Hosting and cloud networks: datacenters-ipv4, server-ips (IPv4, default kind: datacenter, 12h refresh). |
 | `feeds[].type` | `string` | — | Feed source type: inline, file, or http. |
 | `feeds[].kind` | `string` | — | Feed kind: safelist (short-circuits ahead of policies/behavior), blocklist, challengelist, or datacenter. |
 | `feeds[].path` | `string` | — | File path for file-backed feeds. |
 | `feeds[].url` | `string` | — | HTTPS URL for remote http feeds (http:// requires allow_insecure_http). |
 | `feeds[].format` | `string` | — | Payload format for file/http feeds: cidr (default) or json. |
-| `feeds[].refresh_interval` | `duration` | — | Poll interval for remote http feeds (default 1h, or 12h for presets; range [1m,24h]). |
+| `feeds[].refresh_interval` | `duration` | — | Poll interval for remote http feeds (default 1h, or 6h/12h for presets; range [1m,24h]). |
 | `feeds[].allow_insecure_http` | `bool` | — | Allow plaintext http:// URLs for local/LAN remote feeds. |
 | `feeds[].cidrs` | `[]string` | — | Inline CIDR entries. |
+| `feeds[].impersonation_check` | `string` | — | Crawler User-Agent impersonation check for built-in feed presets: score (default for safelist presets) or off. |
+| `feeds[].impersonation_score` | `int` | — | Score delta added when a request claims this preset crawler's User-Agent from an IP outside its loaded feed (default 50; range [1,100]). |
 | `web_bot_auth` | `object` | — | Web Bot Auth (RFC 9421 + Ed25519 JWK directory verification synced off the hot path). |
 | `web_bot_auth.enabled` | `bool` | `false` | Enable Web Bot Auth signature verification (default false). |
 | `web_bot_auth.max_clock_skew` | `duration` | `"1m0s"` | Allowed clock skew on created/expires timestamps [0s,5m] (default 60s). |
@@ -130,48 +164,17 @@ Generated from `internal/config.Config` and `config.Default()`. Unknown keys are
 | `web_bot_auth.directories[].action` | `string` | — | Action on verified signature: allow (default, short-circuit safelist) or tag (tag-only for policy rules). |
 | `web_bot_auth.directories[].refresh_interval` | `duration` | — | Background poll interval for remote url directories [1m,24h] (default 1h). |
 | `web_bot_auth.directories[].allow_insecure_http` | `bool` | — | Allow plaintext http:// directory URLs for local/LAN testing (url directories only). |
-| `crowdsec` | `object` | — | CrowdSec LAPI integration (inbound decision stream and optional outbound alert reporting). |
-| `crowdsec.enabled` | `bool` | `false` | Enable CrowdSec LAPI decision-stream polling (default false). |
-| `crowdsec.lapi_url` | `string` | `""` | Base URL of the CrowdSec Local API (https:// required unless allow_insecure_http is true). |
-| `crowdsec.api_key_env` | `string` | `""` | Environment variable holding the CrowdSec bouncer X-Api-Key (mutually exclusive with api_key_file). |
-| `crowdsec.api_key_file` | `string` | `""` | Path to file holding the CrowdSec bouncer X-Api-Key (mutually exclusive with api_key_env). |
-| `crowdsec.poll_interval` | `duration` | `"10s"` | Decision stream poll interval [5s,5m] (default 10s). |
-| `crowdsec.allow_insecure_http` | `bool` | `false` | Allow plaintext http:// LAPI URLs for loopback/LAN deployments. |
-| `crowdsec.push_alerts` | `bool` | `false` | Push high-confidence challenge-abuse alerts to CrowdSec LAPI POST /v1/alerts (default false). |
-| `crowdsec.machine_id` | `string` | `""` | CrowdSec watcher machine_id for POST /v1/watchers/login (required when push_alerts is true). |
-| `crowdsec.password_env` | `string` | `""` | Environment variable holding the CrowdSec watcher password (mutually exclusive with password_file). |
-| `crowdsec.password_file` | `string` | `""` | Path to file holding the CrowdSec watcher password (mutually exclusive with password_env). |
-| `crowdsec.alert_threshold` | `int` | `5` | Minimum challenge.failed events per IP within alert_window before pushing an alert [1,1000] (default 5). |
-| `crowdsec.alert_window` | `duration` | `"5m0s"` | Window for counting challenge.failed events and deduplicating outbound alerts [10s,1h] (default 5m). |
-| `crowdsec.alert_decision_ttl` | `duration` | `"1h0m0s"` | Ban decision duration attached to pushed CrowdSec alerts [1m,24h] (default 1h). |
-| `cloudflare` | `object` | — | Optional Cloudflare edge exporter pushing high-confidence bans to a Custom IP List (ADR-0009). |
-| `cloudflare.enabled` | `bool` | `false` | Enable the Cloudflare edge exporter (default false). |
-| `cloudflare.dry_run` | `bool` | `true` | Log and meter Cloudflare writes without mutating the Cloudflare API (default true). |
-| `cloudflare.writer_enabled` | `bool` | `true` | Single-writer HA ownership flag: allow this node to write Cloudflare resources (default true; set false on standby replicas). |
+| `cloudflare` | `object` | — | Optional read-only Cloudflare integration (ADR-0012): Aegis only reads, it never changes the Cloudflare account. |
+| `cloudflare.enabled` | `bool` | `false` | Enable the read-only Cloudflare integration (default false). Aegis only reads from Cloudflare; it never changes the account. |
 | `cloudflare.api_base_url` | `string` | `""` | Cloudflare API v4 base URL (defaults to https://api.cloudflare.com/client/v4). |
 | `cloudflare.allow_insecure_http` | `bool` | `false` | Allow plaintext http:// api_base_url for local test harnesses. |
-| `cloudflare.api_token_env` | `string` | `""` | Environment variable holding a minimally scoped Cloudflare API Bearer token (mutually exclusive with api_token_file). |
-| `cloudflare.api_token_file` | `string` | `""` | Path to file holding a minimally scoped Cloudflare API Bearer token (mutually exclusive with api_token_env). |
-| `cloudflare.account_id` | `string` | `""` | Cloudflare Account ID owning the target Custom IP List. |
-| `cloudflare.list_id` | `string` | `""` | Pre-created Cloudflare Custom IP List ID managed by Aegis. |
-| `cloudflare.max_items` | `int` | `1000` | Plan-aware cap on synced Custom IP List items [1,10000] (default 1000). |
-| `cloudflare.item_ttl` | `duration` | `"1h0m0s"` | Local TTL for automated token.replayed IP/prefix entries [1m,24h] (default 1h). |
-| `cloudflare.reconcile_interval` | `duration` | `"30s"` | Background reconciliation interval [5s,10m] (default 30s). |
-| `cloudflare.asn_rule` | `object` | — | Optional single Aegis-owned Cloudflare Custom WAF rule updated from manual ASN bans. |
-| `cloudflare.asn_rule.enabled` | `bool` | `false` | Enable syncing manual ASN bans to a single designated Cloudflare Custom WAF rule (default false). |
-| `cloudflare.asn_rule.zone_id` | `string` | `""` | Cloudflare Zone ID owning the Custom WAF ruleset. |
-| `cloudflare.asn_rule.ruleset_id` | `string` | `""` | Cloudflare Custom WAF ruleset ID. |
-| `cloudflare.asn_rule.rule_id` | `string` | `""` | Pre-created Aegis-owned rule ID inside ruleset_id. |
-| `cloudflare.asn_rule.action` | `string` | `"managed_challenge"` | Cloudflare rule action: managed_challenge (default), js_challenge, or block. |
-| `cloudflare.asn_rule.max_asns` | `int` | `50` | Maximum manual banned ASNs included in the rule expression [1,200] (default 50). |
-| `cloudflare.under_attack` | `object` | — | Optional hysteresis-gated Cloudflare Under Attack security-level trigger. |
-| `cloudflare.under_attack.enabled` | `bool` | `false` | Enable hysteresis-gated Under Attack security-level toggling (default false). |
-| `cloudflare.under_attack.zone_id` | `string` | `""` | Cloudflare Zone ID whose security_level setting is managed. |
-| `cloudflare.under_attack.enable_threshold` | `int` | `200` | High-confidence abuse events within window to enable under_attack [1,100000] (default 200). |
-| `cloudflare.under_attack.disable_threshold` | `int` | `40` | Event count at or below which baseline_security_level is restored after min_hold (< enable_threshold; default 40). |
-| `cloudflare.under_attack.window` | `duration` | `"1m0s"` | Sliding observation window for Under Attack hysteresis [10s,30m] (default 1m). |
-| `cloudflare.under_attack.min_hold` | `duration` | `"15m0s"` | Minimum time to remain in under_attack before restoring baseline [1m,24h] (default 15m). |
-| `cloudflare.under_attack.baseline_security_level` | `string` | `"high"` | Security level restored after an attack subsides: off, essentially_off, low, medium, or high (default high). |
+| `cloudflare.api_token_env` | `string` | `""` | Environment variable holding a read-only Cloudflare API token (mutually exclusive with api_token_file). |
+| `cloudflare.api_token_file` | `string` | `""` | Path to a file holding a read-only Cloudflare API token (mutually exclusive with api_token_env). |
+| `cloudflare.account_id` | `string` | `""` | Optional Cloudflare account ID, for account-owned tokens and account-level reads. |
+| `cloudflare.zones` | `[]object` | `[]` | Cloudflare zones (domains) Aegis reads, and which Aegis hosts belong to each. |
+| `cloudflare.zones[].name` | `string` | — | The zone's domain, for example example.com. |
+| `cloudflare.zones[].zone_id` | `string` | — | Cloudflare Zone ID (dashboard: the domain's Overview page). |
+| `cloudflare.zones[].hosts` | `[]string` | — | Aegis hostnames served through this zone (default: all). |
 | `policies` | `object` | — | Named route policy profiles and structured/CEL rules. |
 | `policies.anubis_imports` | `[]string` | `[]` | Optional paths to Anubis botPolicies.yaml files imported into the default policy profile. |
 | `policies.profiles` | `map[string]object` | — | Named policy profiles referenced by routes. |
@@ -195,10 +198,62 @@ Generated from `internal/config.Config` and `config.Default()`. Unknown keys are
 | `behavior.buckets` | `[]object` | `[]` | Leaky buckets emitting behavior:<name> tags and score deltas when exceeded. |
 | `behavior.buckets[].name` | `string` | — | Unique tag-safe bucket name (tag behavior:<name>). |
 | `behavior.buckets[].scope` | `string` | — | Aggregation key: ip, prefix, asn, ja4, or ip+ja4. |
-| `behavior.buckets[].event` | `string` | — | Optional event counted: challenge.failed, challenge.abandoned, or token.replayed. |
+| `behavior.buckets[].event` | `string` | — | Optional event counted: challenge.failed, challenge.abandoned, token.replayed, or verify.probe (a tokenless GET of the verify address: a weak link-scanner signal, so no ban_ttl). |
 | `behavior.buckets[].match_status` | `[]int` | — | Optional origin HTTP statuses counted (exclusive with event; proxy mode only). |
 | `behavior.buckets[].window` | `duration` | — | Leak window: limit events drain per window. |
 | `behavior.buckets[].limit` | `int` | — | Events per window tolerated before the bucket trips (0 allowed for token.replayed to trip on first replay). |
 | `behavior.buckets[].score_delta` | `int` | — | Score added while the bucket is tripped. |
 | `behavior.buckets[].bypass_pass` | `bool` | — | When true, a tripped bucket overrides valid aegis_pass cookies (closes solve-once, scrape-fast). |
 | `behavior.buckets[].ban_ttl` | `duration` | — | Optional automated ban TTL persisted asynchronously to StateStore (scope ip on token.replayed or challenge.failed only; ADR-0002). |
+| `traps` | `object` | — | Trap paths that no real visitor asks for (proxy mode, off by default). |
+| `traps.enabled` | `bool` | `false` | Turn on trap paths (proxy mode). Off by default. Needs at least one entry in presets or paths. |
+| `traps.presets` | `[]string` | `[]` | Built-in trap sets: wordpress (/wp-login.php, /xmlrpc.php, /wp-admin/*, /wp-includes/*; never use it in front of a real WordPress site) and dotfiles (/.env, /.git/*, /.svn/*, /.htaccess, /.DS_Store). |
+| `traps.paths` | `[]string` | `[]` | Your own trap paths: an exact path, or /prefix/* for the prefix and everything under it. |
+| `traps.action` | `string` | `"ban"` | What a trap hit does: ban (refuse it and ban the address for ban_ttl) or deny (refuse that request only). Watch-only routes only record the hit. |
+| `traps.ban_ttl` | `duration` | `"24h0m0s"` | How long a trap ban lasts [1m,720h] (default 24h). |
+| `traps.status_code` | `int` | `404` | HTTP status sent for a trap hit: 403, 404 (default), 410 or 418. |
+| `traps.never_ban` | `[]string` | `[]` | IP addresses or CIDR ranges a trap never bans. Private, loopback and trusted proxy addresses are never banned either. |
+| `waf` | `object` | — | Optional web application firewall (proxy mode, off by default). |
+| `waf.enabled` | `bool` | `false` | Turn on the web application firewall (proxy mode): the OWASP Core Rule Set checks each request on its way to the upstream for SQL injection, cross-site scripting and similar attacks. Off by default. |
+| `waf.mode` | `string` | `"observe"` | observe (default: record what would be blocked, block nothing) or enforce (block it). Watch-only (shadow) routes are never blocked. A route can override this with its waf setting. |
+| `waf.paranoia_level` | `int` | `1` | Core Rule Set paranoia level 1-4 (default 1). Higher levels catch more and block more legitimate requests. |
+| `waf.exclude_rules` | `[]int` | `[]` | Rule IDs to turn off, for example 911100 to allow PUT, PATCH and DELETE. |
+| `waf.rules_file` | `string` | `""` | Optional file of your own SecLang rules (at most 1 MiB), loaded before the Core Rule Set. Changed only on the server. |
+| `waf.request_body_limit` | `int` | `32768` | Bytes of each request body to inspect [0,10485760] (default 32768). Larger bodies are passed on whole but only this much is checked; 0 checks no bodies. Checking costs about 3 ms of CPU per KiB. |
+| `events` | `object` | — | Event history (memory or on disk) and optional JSON-lines copies for log shippers. |
+| `events.history` | `object` | — | Where the console's event history is kept. |
+| `events.history.backend` | `string` | `"memory"` | memory (default: the last server.admin.max_recent_events, lost on restart), file (the built-in database file), sqlite, postgres, mysql (also MariaDB) or clickhouse (ADR-0014). |
+| `events.history.path` | `string` | `"/var/lib/aegis/events.db"` | Database file for backend file (default /var/lib/aegis/events.db) or sqlite (default /var/lib/aegis/events.sqlite). |
+| `events.history.dsn_env` | `string` | `""` | Environment variable holding the connection string for a server database backend (it usually holds a password). |
+| `events.history.dsn_file` | `string` | `""` | File holding the connection string for a server database backend (instead of dsn_env). |
+| `events.history.table_prefix` | `string` | `""` | Prefix of the tables Aegis creates in a database backend, so installs can share a database (default aegis_). |
+| `events.history.keep` | `duration` | `"168h0m0s"` | How long history is kept [1h,8760h] (default 168h). Backends postgres and clickhouse also allow 0: Aegis deletes nothing and the database's own retention applies. |
+| `events.history.max_events` | `int` | `100000` | Most events backend file or sqlite keeps; the oldest go first [1000,10000000] (default 100000). |
+| `events.history.record` | `object` | — | Which events are kept one by one. Per-minute counts of every event are always kept, so totals stay exact. |
+| `events.history.record.kinds` | `[]string` | `["request.denied","challenge.issued","challenge.solved","challenge.failed","token.binding_mismatch","token.replayed","verify.probe","firewall.drop"]` | Event kinds always kept (default: every kind except request.allowed). |
+| `events.history.record.allowed_sample_percent` | `int` | — | Percent of allowed visits (request.allowed) kept when that kind is not listed in kinds [0,100]. Not set: 1 for backend file, 100 for a database. |
+| `events.history.ingested` | `object` | — | Router and firewall logs sent to POST /api/v1/events: whether history saves them, and their own limits. Changes apply without a restart. |
+| `events.history.ingested.enabled` | `bool` | — | Save them in history. Not set: saved when record.kinds lists firewall.drop. Off, they still show live, count in charts, raise alerts and ban. |
+| `events.history.ingested.keep` | `duration` | `"0s"` | How long to keep them [1h,8760h]. Not set: the same as history.keep. Not for backend clickhouse. |
+| `events.history.ingested.max_events` | `int` | `0` | Most of them backend file or sqlite keeps, apart from other events [100,1000000]. Not set: they share history.max_events. |
+| `events.outputs` | `[]object` | `[]` | Optional extra copies of every event as JSON lines, for a log shipper (Vector, Fluent Bit, Grafana Alloy, a cloud agent) to send anywhere. |
+| `events.outputs[].type` | `string` | — | stdout or file. |
+| `events.outputs[].path` | `string` | — | File to append to (type file). |
+| `events.outputs[].max_size_mb` | `int` | — | Rotate the file at this size [1,10240] (default 100). |
+| `events.outputs[].max_files` | `int` | — | Rotated files to keep besides the current one [1,100] (default 5). |
+| `events.outputs[].max_age_days` | `int` | — | Delete rotated files older than this many days, checked at startup and at each rotation [0,3650] (default 0: no age limit). |
+| `events.outputs[].compression` | `string` | — | Compress rotated files: none, gzip or zstd (default none). |
+| `events.outputs[].scope` | `string` | — | Which events to write: all (default), web (everything but ingested logs) or ingested (router and firewall logs only). |
+| `alerts` | `object` | — | Optional webhook alerts for denial, token-replay, or firewall-drop spikes. |
+| `alerts.enabled` | `bool` | `false` | Enable outbound webhook alerts (default false). |
+| `alerts.webhooks` | `[]object` | `[]` | Configured webhook destinations and rate-spike thresholds. |
+| `alerts.webhooks[].name` | `string` | — | Unique webhook identifier [a-zA-Z0-9_-]{1,64}. |
+| `alerts.webhooks[].url` | `string` | — | Webhook URL (https:// required unless allow_insecure_http is true; server-only and redacted in /api/v1/config). |
+| `alerts.webhooks[].url_env` | `string` | — | Environment variable holding the webhook URL (mutually exclusive with url and url_file; server-only). |
+| `alerts.webhooks[].url_file` | `string` | — | Path to file holding the webhook URL (mutually exclusive with url and url_env; server-only). |
+| `alerts.webhooks[].format` | `string` | — | Payload format: json (default), slack, or discord. |
+| `alerts.webhooks[].triggers` | `[]string` | — | Event triggers: denial_spike, replay_spike, and/or firewall_spike (default [denial_spike, replay_spike]). |
+| `alerts.webhooks[].threshold` | `int` | — | Matching events within window before alerting [1,100000] (default 20). |
+| `alerts.webhooks[].window` | `duration` | — | Sliding window for counting matching events [10s,24h] (default 5m). |
+| `alerts.webhooks[].cooldown` | `duration` | — | Minimum interval between repeated alerts per trigger [10s,24h] (default 15m). |
+| `alerts.webhooks[].allow_insecure_http` | `bool` | — | Allow plaintext http:// webhook URLs for LAN/test receivers (server-only). |

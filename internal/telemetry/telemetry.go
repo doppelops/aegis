@@ -33,80 +33,82 @@ func NewLogger(format string, w io.Writer) *slog.Logger {
 
 // Metrics isolates Aegis's Prometheus registry so tests and replicas share zero global state.
 type Metrics struct {
-	registry           *prometheus.Registry
-	requests           *prometheus.CounterVec
-	originErrors       prometheus.Counter
-	configReloadErrors prometheus.Counter
-	proxyProtoRejected *prometheus.CounterVec
-	providerErrors     *prometheus.CounterVec
-	policyErrors       prometheus.Counter
-	decisions          *prometheus.CounterVec
-	tokenBindingWeak   prometheus.Gauge
-	tokenWeakBindings  prometheus.Counter
-	eventsDropped      prometheus.Counter
-	nonceCacheFull     prometheus.Counter
-	behaviorEvictions  prometheus.Counter
-	storeErrors         prometheus.Counter
-	storeFallbackActive prometheus.Gauge
-	loadScoreOffset    prometheus.Gauge
-	originP95Latency   prometheus.Gauge
-	ready              prometheus.Gauge
-	buildInfo          *prometheus.GaugeVec
-	configReloadTS     prometheus.Gauge
-	challenges         *prometheus.CounterVec
-	tokens             *prometheus.CounterVec
-	behaviorTrips      *prometheus.CounterVec
-	behaviorAutoBans   *prometheus.CounterVec
-	evalDuration       prometheus.Histogram
+	registry                *prometheus.Registry
+	requests                *prometheus.CounterVec
+	originErrors            prometheus.Counter
+	configReloadErrors      prometheus.Counter
+	proxyProtoRejected      *prometheus.CounterVec
+	providerErrors          *prometheus.CounterVec
+	policyErrors            prometheus.Counter
+	decisions               *prometheus.CounterVec
+	tokenBindingWeak        prometheus.Gauge
+	tokenWeakBindings       prometheus.Counter
+	eventsDropped           prometheus.Counter
+	nonceCacheFull          prometheus.Counter
+	behaviorEvictions       prometheus.Counter
+	storeErrors             prometheus.Counter
+	storeFallbackActive     prometheus.Gauge
+	loadScoreOffset         prometheus.Gauge
+	originP95Latency        prometheus.Gauge
+	ready                   prometheus.Gauge
+	buildInfo               *prometheus.GaugeVec
+	configReloadTS          prometheus.Gauge
+	challenges              *prometheus.CounterVec
+	automation              *prometheus.CounterVec
+	wasmFallback            *prometheus.CounterVec
+	waf                     *prometheus.CounterVec
+	tokens                  *prometheus.CounterVec
+	behaviorTrips           *prometheus.CounterVec
+	behaviorAutoBans        *prometheus.CounterVec
+	evalDuration            prometheus.Histogram
 	feedRefreshErrors       *prometheus.CounterVec
 	feedEntries             *prometheus.GaugeVec
 	webBotAuth              *prometheus.CounterVec
 	webBotAuthRefreshErrors *prometheus.CounterVec
-	crowdsecErrors          prometheus.Counter
-	crowdsecDecisions       *prometheus.GaugeVec
-	crowdsecAlertsPushed    *prometheus.CounterVec
-	cloudflareErrors        prometheus.Counter
-	cloudflareActions       *prometheus.CounterVec
+	eventSinkDropped        *prometheus.CounterVec
+	eventSinkErrors         *prometheus.CounterVec
+	untrustedIPHeaders      prometheus.Counter
 }
 
 // NewMetrics constructs a Metrics instance backed by a dedicated Prometheus registry.
 func NewMetrics() *Metrics {
 	reg := prometheus.NewRegistry()
 	m := &Metrics{
-		registry:           reg,
-		requests:           prometheus.NewCounterVec(prometheus.CounterOpts{Name: "aegis_requests_total", Help: "Total HTTP requests handled by Aegis."}, []string{"action", "status_class"}),
-		originErrors:       prometheus.NewCounter(prometheus.CounterOpts{Name: "aegis_origin_errors_total", Help: "Total upstream origin transport errors."}),
-		configReloadErrors: prometheus.NewCounter(prometheus.CounterOpts{Name: "aegis_config_reload_errors_total", Help: "Total rejected configuration reloads."}),
-		proxyProtoRejected: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "aegis_proxy_protocol_rejected_total", Help: "Total rejected PROXY protocol v2 connections."}, []string{"reason"}),
-		providerErrors:     prometheus.NewCounterVec(prometheus.CounterOpts{Name: "aegis_provider_errors_total", Help: "Total fail-open SignalProvider evaluation errors."}, []string{"provider"}),
-		policyErrors:       prometheus.NewCounter(prometheus.CounterOpts{Name: "aegis_policy_errors_total", Help: "Total fail-open policy rule (CEL runtime) errors."}),
-		decisions:          prometheus.NewCounterVec(prometheus.CounterOpts{Name: "aegis_decisions_total", Help: "Total engine decisions by effective mode and action."}, []string{"mode", "action"}),
-		tokenBindingWeak:   prometheus.NewGauge(prometheus.GaugeOpts{Name: "aegis_token_binding_weak", Help: "1 when static config degrades token binding to header-only (ADR-0003)."}),
-		tokenWeakBindings:  prometheus.NewCounter(prometheus.CounterOpts{Name: "aegis_token_weak_bindings_total", Help: "Total pass tokens minted with zero non-empty network/TLS binding signals (ADR-0003)."}),
-		eventsDropped:      prometheus.NewCounter(prometheus.CounterOpts{Name: "aegis_events_dropped_total", Help: "Total async events dropped because the event bus was saturated or stopped."}),
-		nonceCacheFull:     prometheus.NewCounter(prometheus.CounterOpts{Name: "aegis_nonce_cache_full_total", Help: "Total challenge /verify attempts rejected (fail-closed) because the spent-nonce cache was full."}),
-		behaviorEvictions:  prometheus.NewCounter(prometheus.CounterOpts{Name: "aegis_behavior_evictions_total", Help: "Total behavioral bucket entries evicted because a shard reached its behavior.max_entries share."}),
-		storeErrors:         prometheus.NewCounter(prometheus.CounterOpts{Name: "aegis_store_errors_total", Help: "Total fail-open runtime StateStore write errors."}),
-		storeFallbackActive: prometheus.NewGauge(prometheus.GaugeOpts{Name: "aegis_store_fallback_active", Help: "1 when distributed StateStore (e.g. Redis/Valkey) is serving from local mirror fallback."}),
-		loadScoreOffset:    prometheus.NewGauge(prometheus.GaugeOpts{Name: "aegis_load_score_offset", Help: "Current adaptive score offset added by origin latency backpressure."}),
-		originP95Latency:   prometheus.NewGauge(prometheus.GaugeOpts{Name: "aegis_origin_p95_latency_seconds", Help: "Observed origin p95 response-header latency in seconds over the backpressure window."}),
-		ready:              prometheus.NewGauge(prometheus.GaugeOpts{Name: "aegis_ready", Help: "Readiness state (1 = ready, 0 = draining)."}),
-		buildInfo:          prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "aegis_build_info", Help: "Build metadata for this Aegis binary (constant 1)."}, []string{"version", "commit"}),
-		configReloadTS:     prometheus.NewGauge(prometheus.GaugeOpts{Name: "aegis_config_last_reload_success_timestamp_seconds", Help: "Unix timestamp of the last successful configuration load or reload."}),
-		challenges:         prometheus.NewCounterVec(prometheus.CounterOpts{Name: "aegis_challenges_total", Help: "Total challenge issuance and /verify outcomes."}, []string{"kind", "outcome"}),
-		tokens:             prometheus.NewCounterVec(prometheus.CounterOpts{Name: "aegis_tokens_total", Help: "Total aegis_pass cookie verification outcomes."}, []string{"outcome"}),
-		behaviorTrips:      prometheus.NewCounterVec(prometheus.CounterOpts{Name: "aegis_behavior_trips_total", Help: "Total behavioral bucket threshold trips by configured bucket name."}, []string{"bucket"}),
-		behaviorAutoBans:   prometheus.NewCounterVec(prometheus.CounterOpts{Name: "aegis_behavior_auto_bans_total", Help: "Total automated persistent bans enqueued by configured behavioral bucket."}, []string{"bucket"}),
-		evalDuration:       prometheus.NewHistogram(prometheus.HistogramOpts{Name: "aegis_eval_duration_seconds", Help: "Latency of engine.Evaluate decisions in seconds.", Buckets: evalDurationBuckets}),
+		registry:                reg,
+		requests:                prometheus.NewCounterVec(prometheus.CounterOpts{Name: "aegis_requests_total", Help: "Total HTTP requests handled by Aegis, by action, status class and matched route (empty before routing or when no route matched)."}, []string{"action", "status_class", "route"}),
+		originErrors:            prometheus.NewCounter(prometheus.CounterOpts{Name: "aegis_origin_errors_total", Help: "Total upstream origin transport errors."}),
+		configReloadErrors:      prometheus.NewCounter(prometheus.CounterOpts{Name: "aegis_config_reload_errors_total", Help: "Total rejected configuration reloads."}),
+		proxyProtoRejected:      prometheus.NewCounterVec(prometheus.CounterOpts{Name: "aegis_proxy_protocol_rejected_total", Help: "Total rejected PROXY protocol v2 connections."}, []string{"reason"}),
+		providerErrors:          prometheus.NewCounterVec(prometheus.CounterOpts{Name: "aegis_provider_errors_total", Help: "Total fail-open SignalProvider evaluation errors."}, []string{"provider"}),
+		policyErrors:            prometheus.NewCounter(prometheus.CounterOpts{Name: "aegis_policy_errors_total", Help: "Total fail-open policy rule (CEL runtime) errors."}),
+		decisions:               prometheus.NewCounterVec(prometheus.CounterOpts{Name: "aegis_decisions_total", Help: "Total engine decisions by effective mode, action and route."}, []string{"mode", "action", "route"}),
+		tokenBindingWeak:        prometheus.NewGauge(prometheus.GaugeOpts{Name: "aegis_token_binding_weak", Help: "1 when static config degrades token binding to header-only (ADR-0003)."}),
+		tokenWeakBindings:       prometheus.NewCounter(prometheus.CounterOpts{Name: "aegis_token_weak_bindings_total", Help: "Total pass tokens minted with zero non-empty network/TLS binding signals (ADR-0003)."}),
+		eventsDropped:           prometheus.NewCounter(prometheus.CounterOpts{Name: "aegis_events_dropped_total", Help: "Total async events dropped because the event bus was saturated or stopped."}),
+		nonceCacheFull:          prometheus.NewCounter(prometheus.CounterOpts{Name: "aegis_nonce_cache_full_total", Help: "Total challenge /verify attempts rejected (fail-closed) because the spent-nonce cache was full."}),
+		behaviorEvictions:       prometheus.NewCounter(prometheus.CounterOpts{Name: "aegis_behavior_evictions_total", Help: "Total behavioral bucket entries evicted because a shard reached its behavior.max_entries share."}),
+		storeErrors:             prometheus.NewCounter(prometheus.CounterOpts{Name: "aegis_store_errors_total", Help: "Total fail-open runtime StateStore write errors."}),
+		storeFallbackActive:     prometheus.NewGauge(prometheus.GaugeOpts{Name: "aegis_store_fallback_active", Help: "1 when distributed StateStore (e.g. Redis/Valkey) is serving from local mirror fallback."}),
+		loadScoreOffset:         prometheus.NewGauge(prometheus.GaugeOpts{Name: "aegis_load_score_offset", Help: "Current adaptive score offset added by origin latency backpressure."}),
+		originP95Latency:        prometheus.NewGauge(prometheus.GaugeOpts{Name: "aegis_origin_p95_latency_seconds", Help: "Observed origin p95 response-header latency in seconds over the backpressure window."}),
+		ready:                   prometheus.NewGauge(prometheus.GaugeOpts{Name: "aegis_ready", Help: "Readiness state (1 = ready, 0 = draining)."}),
+		buildInfo:               prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "aegis_build_info", Help: "Build metadata for this Aegis binary (constant 1)."}, []string{"version", "commit"}),
+		configReloadTS:          prometheus.NewGauge(prometheus.GaugeOpts{Name: "aegis_config_last_reload_success_timestamp_seconds", Help: "Unix timestamp of the last successful configuration load or reload."}),
+		challenges:              prometheus.NewCounterVec(prometheus.CounterOpts{Name: "aegis_challenges_total", Help: "Total challenge issuance and /verify outcomes."}, []string{"kind", "outcome"}),
+		automation:              prometheus.NewCounterVec(prometheus.CounterOpts{Name: "aegis_automation_detected_total", Help: "Total proof-of-work answers that looked like an automated browser, by challenge.automation.mode (observe lets them through)."}, []string{"mode"}),
+		wasmFallback:            prometheus.NewCounterVec(prometheus.CounterOpts{Name: "aegis_challenge_wasm_fallback_total", Help: "Total SHA-256 fallback answers to Argon2id challenges, by signed policy and outcome (solved or rejected)."}, []string{"policy", "outcome"}),
+		waf:                     prometheus.NewCounterVec(prometheus.CounterOpts{Name: "aegis_waf_requests_total", Help: "Total requests checked by the web application firewall, by result: pass, observed (would be blocked), blocked or error."}, []string{"result"}),
+		tokens:                  prometheus.NewCounterVec(prometheus.CounterOpts{Name: "aegis_tokens_total", Help: "Total aegis_pass cookie verification outcomes."}, []string{"outcome"}),
+		behaviorTrips:           prometheus.NewCounterVec(prometheus.CounterOpts{Name: "aegis_behavior_trips_total", Help: "Total behavioral bucket threshold trips by configured bucket name."}, []string{"bucket"}),
+		behaviorAutoBans:        prometheus.NewCounterVec(prometheus.CounterOpts{Name: "aegis_behavior_auto_bans_total", Help: "Total automated persistent bans enqueued by configured behavioral bucket."}, []string{"bucket"}),
+		evalDuration:            prometheus.NewHistogram(prometheus.HistogramOpts{Name: "aegis_eval_duration_seconds", Help: "Latency of engine.Evaluate decisions in seconds.", Buckets: evalDurationBuckets}),
 		feedRefreshErrors:       prometheus.NewCounterVec(prometheus.CounterOpts{Name: "aegis_feed_refresh_errors_total", Help: "Total fail-open remote threat feed refresh errors by configured feed name."}, []string{"feed"}),
 		feedEntries:             prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "aegis_feed_entries", Help: "Active parsed CIDR prefix count per configured feed and kind."}, []string{"feed", "kind"}),
 		webBotAuth:              prometheus.NewCounterVec(prometheus.CounterOpts{Name: "aegis_web_bot_auth_total", Help: "Total Web Bot Auth RFC 9421 signature verification attempts by outcome."}, []string{"result"}),
 		webBotAuthRefreshErrors: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "aegis_web_bot_auth_refresh_errors_total", Help: "Total fail-open Web Bot Auth JWK directory refresh errors by configured directory name."}, []string{"directory"}),
-		crowdsecErrors:          prometheus.NewCounter(prometheus.CounterOpts{Name: "aegis_crowdsec_errors_total", Help: "Total fail-open CrowdSec LAPI request or parse errors."}),
-		crowdsecDecisions:       prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "aegis_crowdsec_decisions", Help: "Active cached CrowdSec LAPI decisions by action."}, []string{"action"}),
-		crowdsecAlertsPushed:    prometheus.NewCounterVec(prometheus.CounterOpts{Name: "aegis_crowdsec_alerts_pushed_total", Help: "Total outbound CrowdSec LAPI challenge-abuse alerts pushed by scenario."}, []string{"scenario"}),
-		cloudflareErrors:        prometheus.NewCounter(prometheus.CounterOpts{Name: "aegis_cloudflare_errors_total", Help: "Total fail-open Cloudflare edge exporter API or parse errors."}),
-		cloudflareActions:       prometheus.NewCounterVec(prometheus.CounterOpts{Name: "aegis_cloudflare_actions_total", Help: "Total Cloudflare edge exporter reconciliations by action and mode (live or dry_run)."}, []string{"action", "mode"}),
+		eventSinkDropped:        prometheus.NewCounterVec(prometheus.CounterOpts{Name: "aegis_event_sink_dropped_total", Help: "Total events not stored or sent because an event history or output queue was full (ADR-0011)."}, []string{"sink"}),
+		eventSinkErrors:         prometheus.NewCounterVec(prometheus.CounterOpts{Name: "aegis_event_sink_errors_total", Help: "Total failed writes to an event history or output (ADR-0011)."}, []string{"sink"}),
+		untrustedIPHeaders:      prometheus.NewCounter(prometheus.CounterOpts{Name: "aegis_untrusted_client_ip_header_total", Help: "Total requests from a peer outside identity.trusted_proxies carrying a configured client_ip_headers header (ignored)."}),
 	}
 	reg.MustRegister(
 		collectors.NewGoCollector(),
@@ -114,10 +116,9 @@ func NewMetrics() *Metrics {
 		m.requests, m.originErrors, m.configReloadErrors, m.proxyProtoRejected, m.providerErrors, m.policyErrors,
 		m.decisions, m.tokenBindingWeak, m.tokenWeakBindings, m.eventsDropped, m.nonceCacheFull, m.behaviorEvictions,
 		m.storeErrors, m.storeFallbackActive, m.loadScoreOffset, m.originP95Latency, m.ready,
-		m.buildInfo, m.configReloadTS, m.challenges, m.tokens, m.behaviorTrips, m.behaviorAutoBans, m.evalDuration,
+		m.buildInfo, m.configReloadTS, m.challenges, m.automation, m.wasmFallback, m.waf, m.tokens, m.behaviorTrips, m.behaviorAutoBans, m.evalDuration,
 		m.feedRefreshErrors, m.feedEntries, m.webBotAuth, m.webBotAuthRefreshErrors,
-		m.crowdsecErrors, m.crowdsecDecisions, m.crowdsecAlertsPushed,
-		m.cloudflareErrors, m.cloudflareActions,
+		m.eventSinkDropped, m.eventSinkErrors, m.untrustedIPHeaders,
 	)
 	return m
 }
@@ -127,8 +128,14 @@ func (m *Metrics) Handler() http.Handler {
 	return promhttp.HandlerFor(m.registry, promhttp.HandlerOpts{})
 }
 
-// ObserveRequest increments aegis_requests_total with low-cardinality action and status_class labels.
+// ObserveRequest increments aegis_requests_total for a request answered before routing (route "").
 func (m *Metrics) ObserveRequest(action string, statusCode int) {
+	m.ObserveRouteRequest("", action, statusCode)
+}
+
+// ObserveRouteRequest increments aegis_requests_total with action, status_class and route labels. Route
+// names come from config, so the label stays bounded.
+func (m *Metrics) ObserveRouteRequest(route, action string, statusCode int) {
 	if m == nil {
 		return
 	}
@@ -136,7 +143,7 @@ func (m *Metrics) ObserveRequest(action string, statusCode int) {
 	if statusCode >= 100 && statusCode < 600 {
 		class = statusClasses[statusCode/100]
 	}
-	m.requests.WithLabelValues(action, class).Inc()
+	m.requests.WithLabelValues(action, class, route).Inc()
 }
 
 // IncOriginError increments aegis_origin_errors_total on upstream transport failures.
@@ -150,6 +157,13 @@ func (m *Metrics) IncOriginError() {
 func (m *Metrics) IncConfigReloadError() {
 	if m != nil {
 		m.configReloadErrors.Inc()
+	}
+}
+
+// IncUntrustedClientIPHeader increments aegis_untrusted_client_ip_header_total.
+func (m *Metrics) IncUntrustedClientIPHeader() {
+	if m != nil {
+		m.untrustedIPHeaders.Inc()
 	}
 }
 
@@ -174,10 +188,10 @@ func (m *Metrics) IncPolicyError() {
 	}
 }
 
-// ObserveDecision increments aegis_decisions_total with bounded mode and action labels.
-func (m *Metrics) ObserveDecision(mode, action string) {
+// ObserveDecision increments aegis_decisions_total with bounded mode, action and route labels.
+func (m *Metrics) ObserveDecision(route, mode, action string) {
 	if m != nil {
-		m.decisions.WithLabelValues(mode, action).Inc()
+		m.decisions.WithLabelValues(mode, action, route).Inc()
 	}
 }
 
@@ -284,6 +298,27 @@ func (m *Metrics) ObserveChallenge(kind, outcome string) {
 	}
 }
 
+// ObserveAutomation increments aegis_automation_detected_total; mode is observe or enforce.
+func (m *Metrics) ObserveAutomation(mode string) {
+	if m != nil {
+		m.automation.WithLabelValues(mode).Inc()
+	}
+}
+
+// ObserveWasmFallback increments aegis_challenge_wasm_fallback_total with bounded policy and outcome labels.
+func (m *Metrics) ObserveWasmFallback(policy, outcome string) {
+	if m != nil {
+		m.wasmFallback.WithLabelValues(policy, outcome).Inc()
+	}
+}
+
+// ObserveWAF increments aegis_waf_requests_total; result is pass, observed, blocked or error.
+func (m *Metrics) ObserveWAF(result string) {
+	if m != nil {
+		m.waf.WithLabelValues(result).Inc()
+	}
+}
+
 // ObserveToken increments aegis_tokens_total with a bounded pass-cookie verification outcome label.
 func (m *Metrics) ObserveToken(outcome string) {
 	if m != nil {
@@ -345,38 +380,16 @@ func (m *Metrics) IncWebBotAuthRefreshError(directory string) {
 	}
 }
 
-// IncCrowdSecError increments aegis_crowdsec_errors_total on LAPI transport, auth, or parse errors.
-func (m *Metrics) IncCrowdSecError() {
+// IncEventSinkDropped increments aegis_event_sink_dropped_total for a bounded sink name.
+func (m *Metrics) IncEventSinkDropped(sink string) {
 	if m != nil {
-		m.crowdsecErrors.Inc()
+		m.eventSinkDropped.WithLabelValues(sink).Inc()
 	}
 }
 
-// SetCrowdSecDecisions updates aegis_crowdsec_decisions gauges for active ban and captcha counts.
-func (m *Metrics) SetCrowdSecDecisions(bans, captchas int) {
+// IncEventSinkError increments aegis_event_sink_errors_total for a bounded sink name.
+func (m *Metrics) IncEventSinkError(sink string) {
 	if m != nil {
-		m.crowdsecDecisions.WithLabelValues("ban").Set(float64(bans))
-		m.crowdsecDecisions.WithLabelValues("captcha").Set(float64(captchas))
-	}
-}
-
-// IncCrowdSecAlertPushed increments aegis_crowdsec_alerts_pushed_total for a bounded scenario name.
-func (m *Metrics) IncCrowdSecAlertPushed(scenario string) {
-	if m != nil {
-		m.crowdsecAlertsPushed.WithLabelValues(scenario).Inc()
-	}
-}
-
-// IncCloudflareError increments aegis_cloudflare_errors_total on Cloudflare API transport, HTTP, or parse errors.
-func (m *Metrics) IncCloudflareError() {
-	if m != nil {
-		m.cloudflareErrors.Inc()
-	}
-}
-
-// IncCloudflareAction increments aegis_cloudflare_actions_total for a bounded action and mode ("live" or "dry_run").
-func (m *Metrics) IncCloudflareAction(action, mode string) {
-	if m != nil {
-		m.cloudflareActions.WithLabelValues(action, mode).Inc()
+		m.eventSinkErrors.WithLabelValues(sink).Inc()
 	}
 }

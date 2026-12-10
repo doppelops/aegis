@@ -19,7 +19,7 @@ import (
 
 const (
 	maxTemplateBytes = 256 << 10
-	baseChallengeCSP = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+	baseChallengeCSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 )
 
 type pageSet map[engine.Action]page
@@ -111,8 +111,12 @@ func compilePage(kind engine.Action, name string, raw []byte) (page, error) {
 	if err := validateScriptAST(tmpl.Tree.Root); err != nil {
 		return page{}, err
 	}
-	sampleA := map[string]any{"VerifyURL": "/.well-known/aegis/verify-a", "Token": "tok-sample-a", "Nonce": "nonce-sample-a", "Difficulty": 16931}
-	sampleB := map[string]any{"VerifyURL": "/.well-known/aegis/verify-b", "Token": "tok-sample-b", "Nonce": "nonce-sample-b", "Difficulty": 20947}
+	sampleA := map[string]any{"VerifyURL": "/.well-known/aegis/verify-a", "Token": "tok-sample-a", "Nonce": "nonce-sample-a", "Difficulty": 16931, "Host": "a.example.com",
+		"Name": "Site A", "Logo": template.URL("data:image/png;base64,c2FtcGxlLWE="), "Footer": true,
+		"Alg": "pow-argon2id", "Argon2MemKiB": 4099, "Argon2Time": 3, "Argon2Parallelism": 2, "WasmFallback": "sha256", "FallbackDifficulty": 19, "WasmURL": "/aegis/pow.a.wasm"}
+	sampleB := map[string]any{"VerifyURL": "/.well-known/aegis/verify-b", "Token": "tok-sample-b", "Nonce": "nonce-sample-b", "Difficulty": 20947, "Host": "b.example.com",
+		"Name": "b.example.com", "Logo": template.URL(""), "Footer": false,
+		"Alg": "pow-sha256", "Argon2MemKiB": 0, "Argon2Time": 0, "Argon2Parallelism": 0, "WasmFallback": "", "FallbackDifficulty": 0, "WasmURL": "/aegis/pow.b.wasm"}
 	outA, err := renderAndCheck(tmpl, kind, sampleA)
 	if err != nil {
 		return page{}, err
@@ -240,29 +244,43 @@ func buildScriptCSP(outA, outB []byte) (string, error) {
 	if len(scriptsA) == 0 {
 		return baseChallengeCSP, nil
 	}
-	var pins []string
-	hasWorker := false
 	for i := range scriptsA {
 		if !bytes.Equal(scriptsA[i], scriptsB[i]) {
 			return "", errors.New("inline <script> content must be static (pass VerifyURL/Token/Nonce/Difficulty via HTML data attributes or form inputs)")
 		}
-		sum := sha256.Sum256(scriptsA[i])
-		pin := "'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"
-		if !slices.Contains(pins, pin) {
-			pins = append(pins, pin)
-		}
-		if bytes.Contains(scriptsA[i], []byte("new Worker(")) {
-			hasWorker = true
-		}
 	}
 	csp := baseChallengeCSP + "; script-src"
-	for _, pin := range pins {
+	for _, pin := range scriptPins(scriptsA) {
 		csp += " " + pin
 	}
-	if hasWorker {
+	if scriptsUse(scriptsA, "WebAssembly") {
+		csp += " 'wasm-unsafe-eval'"
+	}
+	if scriptsUse(scriptsA, "new Worker(") {
 		csp += "; worker-src blob:"
 	}
+	if scriptsUse(scriptsA, "fetch(") {
+		// Same-origin only: the page posts its solution to the verify path it was served with.
+		csp += "; connect-src 'self'"
+	}
 	return csp, nil
+}
+
+// scriptPins returns the distinct CSP SHA-256 sources for scripts, in order.
+func scriptPins(scripts [][]byte) []string {
+	var pins []string
+	for _, script := range scripts {
+		sum := sha256.Sum256(script)
+		if pin := "'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"; !slices.Contains(pins, pin) {
+			pins = append(pins, pin)
+		}
+	}
+	return pins
+}
+
+// scriptsUse reports whether any script contains call, which widens the CSP for that capability.
+func scriptsUse(scripts [][]byte, call string) bool {
+	return slices.ContainsFunc(scripts, func(s []byte) bool { return bytes.Contains(s, []byte(call)) })
 }
 
 func renderAndCheck(tmpl *template.Template, kind engine.Action, data map[string]any) ([]byte, error) {

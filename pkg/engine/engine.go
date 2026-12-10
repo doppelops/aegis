@@ -2,6 +2,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net/http"
@@ -75,7 +76,8 @@ func TLSInfoFromContext(ctx context.Context) (TLSInfo, bool) {
 // RequestMeta is a per-request attribute snapshot for evaluation; Path is canonicalized.
 // Headers aliases the inbound request headers (not cloned) to keep the hot path allocation-free.
 type RequestMeta struct {
-	Host              string
+	Host              string // lowercase name without port or trailing dot (see NormalizeHost)
+	Authority         string // the Host header lowercased, port included, for signature checks
 	Method            string
 	Path              string
 	UserAgent         string
@@ -85,6 +87,7 @@ type RequestMeta struct {
 	ClientIP          netip.Addr
 	Prefix            netip.Prefix
 	ASN               uint32
+	ASNOrg            string // organization running the network, when the ASN database names it
 	Country           string
 	Headers           http.Header
 	TrustedProxyChain []netip.Addr
@@ -136,6 +139,8 @@ type PolicyOutcome struct {
 	SkipChallenge bool   // collapses MetaRefresh/PoW to Allow; never overrides Deny
 	ScoreDelta    int
 	Mode          Mode // overrides global enforcement when non-empty
+	ProfileMode   Mode // the profile's own mode, whatever the matched rule says
+	RuleMode      bool // Mode is the matched rule's own mode, not its profile's
 	Reason        string
 	Audit         []AuditEntry
 }
@@ -166,6 +171,9 @@ type Decision struct {
 	Audit       []AuditEntry `json:"audit"`
 	EvaluatedAt time.Time    `json:"evaluated_at"`
 	Difficulty  int          `json:"difficulty"` // PoW leading-zero bits; set only for ActionPoW
+	// ScopeShadow reports that the server, route or profile is watch-only. A single rule on trial
+	// (mode: shadow) does not set it, so traps and the firewall keep working for what it matches.
+	ScopeShadow bool `json:"-"`
 }
 
 // ScoringPolicy sets action score thresholds and PoW difficulty bounds.
@@ -197,6 +205,12 @@ type Route struct {
 	Upstream    string
 	Profile     string
 	RewriteHost bool
+	// StripRequestHeaders lists request header names removed before proxying upstream.
+	StripRequestHeaders []string
+	// Enforcement, when set, is the route's mode. ModeShadow makes every decision on the route
+	// shadow-only (a site being watched never blocks); ModeEnforce overrides global and profile shadow,
+	// while a rule's own mode still applies. Empty inherits.
+	Enforcement Mode
 }
 
 // RuntimeSnapshot carries reloadable routing, scoring, enforcement, and forward-auth state.
@@ -207,6 +221,9 @@ type RuntimeSnapshot struct {
 	AuthPath             string
 	ChallengeBaseURL     string
 	AllowedRedirectHosts []string
+	SelfTest             bool // serve the always-challenge test address (<path_prefix>/test)
+
+	routeModes map[string]Mode // route name -> Enforcement for routes that set one (built by PrepareReload)
 }
 
 // IngressAdapter binds the decision engine to an HTTP deployment topology.
@@ -248,6 +265,19 @@ func (e *Engine) PrepareReload(snap RuntimeSnapshot) (func(), error) {
 	if err := snap.Scoring.Validate(); err != nil {
 		return nil, fmt.Errorf("engine: %w", err)
 	}
+	snap.routeModes = nil
+	for _, rt := range snap.Routes {
+		switch rt.Enforcement {
+		case "":
+		case ModeEnforce, ModeShadow:
+			if snap.routeModes == nil {
+				snap.routeModes = map[string]Mode{}
+			}
+			snap.routeModes[rt.Name] = rt.Enforcement
+		default:
+			return nil, fmt.Errorf("engine: route %q: invalid enforcement mode %q", rt.Name, rt.Enforcement)
+		}
+	}
 	return func() { e.snap.Store(&snap) }, nil
 }
 
@@ -264,15 +294,23 @@ func (e *Engine) Reload(snap RuntimeSnapshot) error {
 // Enforcement returns the active enforcement mode (ModeEnforce or ModeShadow).
 func (e *Engine) Enforcement() Mode { return e.snap.Load().Enforcement }
 
+// Scoring returns the active scoring thresholds and PoW difficulty bounds.
+func (e *Engine) Scoring() ScoringPolicy { return e.snap.Load().Scoring }
+
 // Evaluate runs SignalProviders, then the PolicyEvaluator, and maps the final score to a Decision.
 func (e *Engine) Evaluate(ctx context.Context, meta RequestMeta) Decision {
 	cfg := e.snap.Load()
-	snap := EvalSnapshot{Meta: meta, Enforcement: cfg.Enforcement}
-	dec := Decision{Mode: cfg.Enforcement}
+	routeMode := cfg.routeModes[meta.Route]
+	base := cmp.Or(routeMode, cfg.Enforcement)
+	snap := EvalSnapshot{Meta: meta, Enforcement: base}
+	dec := Decision{Mode: base, ScopeShadow: base == ModeShadow}
 	bypassPass := e.runProviders(ctx, &snap, &dec)
 	var skipChallenge bool
 	if dec.Action == "" && e.policy != nil {
-		skipChallenge = e.runPolicy(ctx, &snap, &dec)
+		skipChallenge = e.runPolicy(ctx, &snap, &dec, routeMode)
+	}
+	if routeMode == ModeShadow {
+		dec.Mode = ModeShadow
 	}
 	dec.Score, dec.EvaluatedAt = snap.Score, e.clock.Now()
 	switch {
@@ -339,8 +377,9 @@ func (e *Engine) runProviders(ctx context.Context, snap *EvalSnapshot, dec *Deci
 	return bypassPass
 }
 
-// runPolicy fails open on evaluator errors and reports whether challenges are skipped.
-func (e *Engine) runPolicy(ctx context.Context, snap *EvalSnapshot, dec *Decision) bool {
+// runPolicy fails open on evaluator errors and reports whether challenges are skipped. A route that sets
+// its own mode outranks its profile's mode, but not a rule's.
+func (e *Engine) runPolicy(ctx context.Context, snap *EvalSnapshot, dec *Decision, routeMode Mode) bool {
 	out, err := e.policy.Evaluate(ctx, snap)
 	if err != nil {
 		dec.Audit = append(dec.Audit, AuditEntry{Provider: e.policy.Name(), Reason: ReasonPolicyError, Err: err.Error()})
@@ -348,7 +387,8 @@ func (e *Engine) runPolicy(ctx context.Context, snap *EvalSnapshot, dec *Decisio
 	}
 	dec.Audit = append(dec.Audit, out.Audit...)
 	snap.Score += out.ScoreDelta
-	if out.Mode != "" {
+	dec.ScopeShadow = dec.ScopeShadow || (routeMode == "" && out.ProfileMode == ModeShadow)
+	if out.Mode != "" && (routeMode == "" || out.RuleMode) {
 		dec.Mode = out.Mode
 	}
 	switch out.Action {

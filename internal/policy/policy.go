@@ -198,7 +198,7 @@ func (e *Evaluator) Evaluate(ctx context.Context, snap *engine.EvalSnapshot) (en
 	if !ok {
 		return engine.PolicyOutcome{}, fmt.Errorf("unknown policy profile %q", name)
 	}
-	out := engine.PolicyOutcome{Mode: prof.mode}
+	out := engine.PolicyOutcome{Mode: prof.mode, ProfileMode: prof.mode}
 	var act map[string]any
 	for i := range prof.rules {
 		r := &prof.rules[i]
@@ -215,6 +215,7 @@ func (e *Evaluator) Evaluate(ctx context.Context, snap *engine.EvalSnapshot) (en
 		out.Audit = append(out.Audit, engine.AuditEntry{Provider: providerName, RuleID: r.id, Reason: r.reason, Delta: r.weight, Action: r.action})
 		if r.action != "" { // only terminal rules may override the profile mode (config validation enforces it)
 			out.Action, out.Difficulty, out.Reason, out.Mode = r.action, r.difficulty, r.reason, cmp.Or(r.mode, prof.mode)
+			out.RuleMode = r.mode != ""
 			break
 		}
 	}
@@ -282,7 +283,7 @@ func activation(snap *engine.EvalSnapshot) map[string]any {
 		prefix = m.Prefix.String()
 	}
 	return map[string]any{
-		"req.ip": ip, "req.prefix": prefix, "req.asn": uint64(m.ASN), "req.country": m.Country,
+		"req.ip": ip, "req.prefix": prefix, "req.asn": uint64(m.ASN), "req.asn_org": m.ASNOrg, "req.country": m.Country,
 		"req.ja4": m.JA4, "req.host": m.Host, "req.method": m.Method, "req.path": m.Path, "req.ua": m.UserAgent,
 		"headers": headers, "tags": snap.Tags,
 	}
@@ -379,6 +380,7 @@ func applyMatch(match func(string) bool, v ref.Val) ref.Val {
 func newEnv() (*cel.Env, error) {
 	opts := []cel.EnvOption{
 		cel.Variable("req.asn", cel.UintType),
+		cel.Variable("req.asn_org", cel.StringType),
 		cel.Variable("headers", cel.MapType(cel.StringType, cel.StringType)),
 		cel.Variable("tags", cel.ListType(cel.StringType)),
 		cel.Variable("score", cel.IntType),

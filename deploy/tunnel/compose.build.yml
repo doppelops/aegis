@@ -1,0 +1,30 @@
+# Build Aegis and the console from this checkout instead of pulling the release images, to run a branch
+# or an unreleased commit:
+#
+#   docker compose -f deploy/tunnel/compose.yml -f deploy/tunnel/compose.build.yml up -d --build
+name: ${COMPOSE_PROJECT_NAME:-aegis}
+
+x-aegis-build: &aegis-build
+  context: ../..
+  args:
+    VERSION: ${AEGIS_VERSION:-dev}
+    COMMIT: ${AEGIS_COMMIT:-none}
+
+services:
+  aegis-init:
+    image: ${COMPOSE_PROJECT_NAME:-aegis}-aegis:local
+    build: *aegis-build
+    pull_policy: build # never pulled: a docker compose pull (Komodo runs one) skips it
+  aegis-admin-token:
+    image: ${COMPOSE_PROJECT_NAME:-aegis}-aegis:local
+    build: *aegis-build
+    pull_policy: build # never pulled: a docker compose pull (Komodo runs one) skips it
+  aegis:
+    image: ${COMPOSE_PROJECT_NAME:-aegis}-aegis:local
+    build: *aegis-build
+    pull_policy: build # never pulled: a docker compose pull (Komodo runs one) skips it
+  aegis-ui:
+    image: ${COMPOSE_PROJECT_NAME:-aegis}-aegis-ui:local
+    build:
+      context: ../../ui
+    pull_policy: build

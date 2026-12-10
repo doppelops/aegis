@@ -368,7 +368,7 @@ func TestSlice5b_MetaRefreshShadowAndTierEscalation(t *testing.T) {
 	if r := s.do(t, http.MethodGet, "/shadow/page", browser, nil); r.status != http.StatusOK || r.body != "origin-ok" {
 		t.Fatalf("shadow challenge = %d %q, want 200 origin-ok", r.status, r.body)
 	}
-	assertMetricsContain(t, s.metrics, `aegis_decisions_total{action="pow",mode="shadow"} 1`)
+	assertMetricsContain(t, s.metrics, `aegis_decisions_total{action="pow",mode="shadow",route="trial"} 1`)
 
 	// Oversized and non-form submissions fail closed without a cookie.
 	big := url.Values{"token": {strings.Repeat("a", 8<<10)}}

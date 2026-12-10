@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/doppelops/aegis/pkg/engine"
 )
@@ -20,7 +22,11 @@ const (
 	subscriberQueue = 64
 )
 
+var sseKeepalive = 25 * time.Second
+
 var errStreamUnavailable = errors.New("event stream unavailable: subscriber limit reached or shutting down")
+
+var _ engine.ManagedHistory = (*EventRing)(nil)
 
 // EventRing is a bounded EventSink retaining the most recent events for GET /api/v1/events.
 // Live subscribers never block dispatch: a slow SSE client simply misses events.
@@ -79,6 +85,79 @@ func (r *EventRing) Recent(limit int) []engine.Event {
 	return out
 }
 
+// Seed appends past events (oldest first) without notifying live subscribers; used at startup to
+// refill the console from events.history.
+func (r *EventRing) Seed(events []engine.Event) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, ev := range events {
+		r.buf[r.next] = ev
+		r.next = (r.next + 1) % len(r.buf)
+		r.full = r.full || r.next == 0
+	}
+}
+
+// QueryEvents implements engine.EventHistory over the events still in memory.
+func (r *EventRing) QueryEvents(_ context.Context, q engine.EventQuery) ([]engine.Event, error) {
+	all := r.Recent(0)
+	var out []engine.Event
+	for i := len(all) - 1; i >= 0 && (q.Limit <= 0 || len(out) < q.Limit); i-- {
+		if q.Matches(all[i]) {
+			out = append(out, all[i])
+		}
+	}
+	slices.Reverse(out)
+	return out, nil
+}
+
+// QueryCounts implements engine.EventHistory over the events still in memory.
+func (r *EventRing) QueryCounts(_ context.Context, since, until time.Time) ([]engine.EventCount, error) {
+	return engine.CountEvents(r.Recent(0), since, until), nil
+}
+
+// Stats implements engine.ManagedHistory for events kept only in memory.
+func (r *EventRing) Stats(context.Context) (engine.HistoryStats, error) {
+	st := engine.HistoryStats{Backend: "memory", WebMaxEvents: len(r.buf), IngestedEnabled: true}
+	for _, ev := range r.Recent(0) {
+		count, oldest := &st.WebEvents, &st.OldestWeb
+		if engine.IsIngestedEventKind(ev.Kind) {
+			count, oldest = &st.IngestedEvents, &st.OldestIngested
+		}
+		*count++
+		if at := ev.Timestamp.UTC(); *oldest == nil || at.Before(**oldest) {
+			*oldest = &at
+		}
+	}
+	return st, nil
+}
+
+// Prune implements engine.ManagedHistory for events kept only in memory.
+func (r *EventRing) Prune(_ context.Context, req engine.PruneRequest) (engine.PruneResult, error) {
+	return engine.PruneResult{Backend: "memory", DeletedEvents: r.Remove(req)}, nil
+}
+
+// Remove drops the events req covers and returns how many.
+func (r *EventRing) Remove(req engine.PruneRequest) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := r.next
+	if r.full {
+		n = len(r.buf)
+	}
+	kept := make([]engine.Event, 0, n)
+	for i := range n {
+		ev := r.buf[(r.next-n+i+len(r.buf))%len(r.buf)]
+		covered := (!req.IngestedOnly || engine.IsIngestedEventKind(ev.Kind)) && (req.Before.IsZero() || ev.Timestamp.Before(req.Before))
+		if !covered {
+			kept = append(kept, ev)
+		}
+	}
+	clear(r.buf)
+	copy(r.buf, kept)
+	r.next, r.full = len(kept)%len(r.buf), len(kept) == len(r.buf)
+	return n - len(kept)
+}
+
 // Subscribe registers a live event channel; the returned cancel func is idempotent and closes it.
 func (r *EventRing) Subscribe() (<-chan engine.Event, func(), error) {
 	r.mu.Lock()
@@ -118,6 +197,10 @@ func (h *Handler) handleEvents(w http.ResponseWriter, r *http.Request, _ apiStat
 		h.streamEvents(w, r)
 		return
 	}
+	if q := r.URL.Query(); q.Has("since") || q.Has("until") || q.Has("kind") || q.Has("host") {
+		h.queryEvents(w, r)
+		return
+	}
 	limit := 0
 	if raw := r.URL.Query().Get("limit"); raw != "" {
 		n, err := strconv.Atoi(raw)
@@ -128,6 +211,19 @@ func (h *Handler) handleEvents(w http.ResponseWriter, r *http.Request, _ apiStat
 		limit = n
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"events": h.events.Recent(limit)})
+}
+
+func writeSSE(w http.ResponseWriter, rc *http.ResponseController, frame string) bool {
+	_, err := fmt.Fprint(w, frame)
+	return err == nil && rc.Flush() == nil
+}
+
+func writeSSEEvent(w http.ResponseWriter, rc *http.ResponseController, ev engine.Event) bool {
+	data, err := json.Marshal(ev)
+	if err != nil {
+		return true
+	}
+	return writeSSE(w, rc, fmt.Sprintf("event: %s\ndata: %s\n\n", ev.Kind, data))
 }
 
 func (h *Handler) streamEvents(w http.ResponseWriter, r *http.Request) {
@@ -141,22 +237,21 @@ func (h *Handler) streamEvents(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
-	if rc.Flush() != nil {
+	if !writeSSE(w, rc, ": connected\n\n") {
 		return
 	}
+	ticker := time.NewTicker(sseKeepalive)
+	defer ticker.Stop()
 	for {
 		select {
 		case <-r.Context().Done():
 			return
-		case ev, ok := <-ch:
-			if !ok {
+		case <-ticker.C:
+			if !writeSSE(w, rc, ": keepalive\n\n") {
 				return
 			}
-			data, err := json.Marshal(ev)
-			if err != nil {
-				continue
-			}
-			if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Kind, data); err != nil || rc.Flush() != nil {
+		case ev, ok := <-ch:
+			if !ok || !writeSSEEvent(w, rc, ev) {
 				return
 			}
 		}

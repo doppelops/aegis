@@ -3,73 +3,62 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
 
-func startMockCloudflareAPI(t *testing.T) (*httptest.Server, <-chan []string, <-chan string) {
+// startReadOnlyCloudflareAPI serves the two reads Aegis makes and records every request, so a test
+// can prove Aegis never sends anything but GET to Cloudflare.
+func startReadOnlyCloudflareAPI(t *testing.T) (*httptest.Server, func() []string) {
 	t.Helper()
-	syncedCh, asnCh := make(chan []string, 8), make(chan string, 4)
-	cfAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	var mu sync.Mutex
+	var seen []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen = append(seen, r.Method+" "+r.URL.Path)
+		mu.Unlock()
 		if r.Header.Get("Authorization") != "Bearer e2e-cf-token" {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		switch {
-		case r.Method == http.MethodPut && r.URL.Path == "/client/v4/accounts/acct-e2e/rules/lists/list-e2e/items":
-			var items []struct {
-				IP string `json:"ip"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&items); err != nil {
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			ips := make([]string, len(items))
-			for i, it := range items {
-				ips[i] = it.IP
-			}
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = io.WriteString(w, `{"success":true,"result":{"operation_id":"op-e2e"}}`)
-			syncedCh <- ips
-		case r.Method == http.MethodPatch && r.URL.Path == "/client/v4/zones/zone-e2e/rulesets/rs-e2e/rules/rule-e2e":
-			var body struct {
-				Expression string `json:"expression"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = io.WriteString(w, `{"success":true}`)
-			asnCh <- body.Expression
+		switch r.URL.Path {
+		case "/client/v4/user/tokens/verify":
+			_, _ = io.WriteString(w, `{"success":true,"result":{"status":"active"}}`)
+		case "/client/v4/zones/zone-e2e":
+			_, _ = io.WriteString(w, `{"success":true,"result":{"id":"zone-e2e","name":"example.com"}}`)
 		default:
 			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"success":false}`)
 		}
 	}))
-	t.Cleanup(cfAPI.Close)
-	return cfAPI, syncedCh, asnCh
+	t.Cleanup(srv.Close)
+	return srv, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), seen...)
+	}
 }
 
-func TestCloudflareExporterEndToEndManualBanSyncAndDryValidate(t *testing.T) {
+func TestCloudflareIntegrationIsReadOnlyEndToEnd(t *testing.T) {
 	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, "origin-ok")
 	}))
 	defer origin.Close()
-	cfAPI, syncedCh, asnCh := startMockCloudflareAPI(t)
+	cfAPI, requests := startReadOnlyCloudflareAPI(t)
 
 	dir := t.TempDir()
 	adminTokPath, cfTokPath, cfgPath := filepath.Join(dir, "admin.tok"), filepath.Join(dir, "cf.tok"), filepath.Join(dir, "aegis.yaml")
 	adminTok := strings.Repeat("a", 40)
 	mustWriteFile(t, adminTokPath, adminTok+"\n")
 	mustWriteFile(t, cfTokPath, "e2e-cf-token\n")
-	mustWriteFile(t, cfgPath, fmt.Sprintf(`version: 1
+	base := fmt.Sprintf(`version: 1
 server:
   listen: "127.0.0.1:0"
   admin_listen: "127.0.0.1:0"
@@ -77,15 +66,14 @@ server:
   proxy: {routes: [{name: app, upstream: %q}]}
 cloudflare:
   enabled: true
-  dry_run: false
   api_base_url: %q
   allow_insecure_http: true
   api_token_file: %q
-  account_id: "acct-e2e"
-  list_id: "list-e2e"
-  asn_rule: {enabled: true, zone_id: "zone-e2e", ruleset_id: "rs-e2e", rule_id: "rule-e2e"}
-`, adminTokPath, origin.URL, cfAPI.URL+"/client/v4", cfTokPath))
+  zones: [{name: example.com, zone_id: zone-e2e}]
+`, adminTokPath, origin.URL, cfAPI.URL+"/client/v4", cfTokPath)
 
+	// An old write setting is ignored (with a warning), so upgrading never stops the proxy.
+	mustWriteFile(t, cfgPath, base+"  list_id: list-e2e\n  dry_run: false\n")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	listenCh, errCh := make(chan [2]string, 1), make(chan error, 1)
@@ -105,34 +93,39 @@ cloudflare:
 	adminURL := "http://" + addrs[1]
 	client := &http.Client{Timeout: 5 * time.Second}
 
-	// 1. Creating a manual IP ban wakes Cloudflare reconciler immediately and syncs the list.
-	doAdminReq(t, client, http.MethodPost, adminURL+"/api/v1/decisions", adminTok, "application/json", `{"scope":"ip","key":"203.0.113.88","action":"deny","reason":"manual"}`, http.StatusCreated)
-	if ips := waitSynced(t, syncedCh); len(ips) != 1 || ips[0] != "203.0.113.88" {
-		t.Fatalf("synced Cloudflare list = %v, want [203.0.113.88]", ips)
+	// A manual ban stays inside Aegis: nothing is sent to Cloudflare.
+	adminDo(t, client, http.MethodPost, adminURL+"/api/v1/decisions", adminTok, `{"scope":"ip","key":"203.0.113.88","action":"deny","reason":"manual"}`, http.StatusCreated)
+	status := adminDo(t, client, http.MethodGet, adminURL+"/api/v1/status", adminTok, "", http.StatusOK)
+	if !strings.Contains(status, `"cloudflare":{"enabled":true,"token_set":true,"zones":[{"name":"example.com","zone_id":"zone-e2e","hosts":["*"]}]}`) {
+		t.Fatalf("status cloudflare block missing or changed:\n%s", status)
 	}
-	waitForMetricsSubstring(t, client, adminURL, `aegis_cloudflare_actions_total{action="ip_list_sync",mode="live"} 1`)
-
-	// 2. Deleting the manual ban wakes Cloudflare reconciler and clears the list to [].
-	doAdminReq(t, client, http.MethodDelete, adminURL+"/api/v1/decisions?scope=ip&key=203.0.113.88", adminTok, "", "", http.StatusNoContent)
-	if ips := waitSynced(t, syncedCh); len(ips) != 0 {
-		t.Fatalf("synced Cloudflare list after delete = %v, want []", ips)
+	// The export prepares that ban for the operator to apply; it still sends nothing to Cloudflare.
+	csv := adminDo(t, client, http.MethodGet, adminURL+"/api/v1/export/cloudflare?format=csv", adminTok, "", http.StatusOK)
+	if csv != "203.0.113.88,aegis manual: manual\n" {
+		t.Fatalf("csv export = %q", csv)
+	}
+	export := adminDo(t, client, http.MethodGet, adminURL+"/api/v1/export/cloudflare?list_name=honeypot", adminTok, "", http.StatusOK)
+	if !strings.Contains(export, `"items":[{"ip":"203.0.113.88","comment":"aegis manual: manual"}]`) || !strings.Contains(export, `"expression":"ip.src in $honeypot"`) {
+		t.Fatalf("json export = %s", export)
+	}
+	adminDo(t, client, http.MethodGet, adminURL+"/api/v1/export/cloudflare?list_name=Bad-Name", adminTok, "", http.StatusBadRequest)
+	if got := requests(); len(got) != 0 {
+		t.Fatalf("Aegis called Cloudflare without being asked: %v", got)
 	}
 
-	// 2b. Creating a manual ASN ban updates the single Aegis-owned Cloudflare ASN WAF rule.
-	doAdminReq(t, client, http.MethodPost, adminURL+"/api/v1/decisions", adminTok, "application/json", `{"scope":"asn","key":"64512","action":"deny","reason":"asn-manual"}`, http.StatusCreated)
-	select {
-	case expr := <-asnCh:
-		if expr != "(ip.src.asnum in {64512})" {
-			t.Fatalf("ASN rule expression = %q, want (ip.src.asnum in {64512})", expr)
+	// The connection test reads the token and the zone, with GETs only.
+	check := adminDo(t, client, http.MethodPost, adminURL+"/api/v1/integrations/test", adminTok, `{"name":"cloudflare"}`, http.StatusOK)
+	if !strings.Contains(check, `"ok":true`) {
+		t.Fatalf("connection test failed: %s", check)
+	}
+	for _, r := range requests() {
+		if !strings.HasPrefix(r, "GET ") {
+			t.Fatalf("Aegis sent %s to Cloudflare; it must only read", r)
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for Cloudflare ASN rule sync")
 	}
-	waitForMetricsSubstring(t, client, adminURL, `aegis_cloudflare_actions_total{action="asn_rule_sync",mode="live"} 1`)
-
-	// 3. Dry-run validate accepts nonexistent api_token_file & unreachable API URL without I/O.
-	dryYAML := fmt.Sprintf("version: 1\nserver:\n  admin: {writable: true, token_file: %q}\n  proxy: {routes: [{name: app, upstream: %q}]}\ncloudflare:\n  enabled: true\n  dry_run: false\n  api_token_file: \"/nonexistent/cf.tok\"\n  account_id: \"acct1\"\n  list_id: \"list1\"\n", adminTokPath, origin.URL)
-	doAdminReq(t, client, http.MethodPost, adminURL+"/api/v1/config/validate", adminTok, "application/yaml", dryYAML, http.StatusOK)
+	if got := requests(); len(got) != 2 {
+		t.Fatalf("requests = %v, want the token verify and the zone read", got)
+	}
 
 	cancel()
 	if err := <-errCh; err != nil {
@@ -140,7 +133,8 @@ cloudflare:
 	}
 }
 
-func doAdminReq(t *testing.T, client *http.Client, method, url, tok, contentType, body string, wantCode int) {
+// adminDo sends one admin API request with the bearer token and returns the body.
+func adminDo(t *testing.T, client *http.Client, method, url, tok, body string, wantCode int) string {
 	t.Helper()
 	var r io.Reader
 	if body != "" {
@@ -151,26 +145,17 @@ func doAdminReq(t *testing.T, client *http.Client, method, url, tok, contentType
 		t.Fatalf("NewRequest %s %s: %v", method, url, err)
 	}
 	req.Header.Set("Authorization", "Bearer "+tok)
-	if contentType != "" {
-		req.Header.Set("Content-Type", contentType)
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
 	}
 	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatalf("%s %s: %v", method, url, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
+	raw, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != wantCode {
-		t.Fatalf("%s %s = %d, want %d", method, url, resp.StatusCode, wantCode)
+		t.Fatalf("%s %s = %d (%s), want %d", method, url, resp.StatusCode, raw, wantCode)
 	}
-}
-
-func waitSynced(t *testing.T, ch <-chan []string) []string {
-	t.Helper()
-	select {
-	case ips := <-ch:
-		return ips
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for Cloudflare IP list sync")
-		return nil
-	}
+	return string(raw)
 }

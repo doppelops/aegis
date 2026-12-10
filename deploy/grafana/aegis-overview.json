@@ -63,10 +63,29 @@
       ]
     },
     {
+      "id": 17,
+      "type": "timeseries",
+      "title": "Requests by Site (route)",
+      "gridPos": { "x": 0, "y": 12, "w": 12, "h": 8 },
+      "targets": [
+        { "expr": "sum by (route) (rate(aegis_requests_total{route!=\"\"}[1m]))", "legendFormat": "{{route}}", "refId": "A" },
+        { "expr": "sum(rate(aegis_requests_total{route=\"\"}[1m]))", "legendFormat": "no route or Aegis's own addresses", "refId": "B" }
+      ]
+    },
+    {
+      "id": 18,
+      "type": "timeseries",
+      "title": "Challenged or Blocked by Site (route)",
+      "gridPos": { "x": 12, "y": 12, "w": 12, "h": 8 },
+      "targets": [
+        { "expr": "sum by (route, mode, action) (rate(aegis_decisions_total{action!=\"allow\"}[5m]))", "legendFormat": "{{route}}: {{action}} ({{mode}})", "refId": "A" }
+      ]
+    },
+    {
       "id": 9,
       "type": "timeseries",
       "title": "Challenge Issuance & /verify Outcomes",
-      "gridPos": { "x": 0, "y": 12, "w": 12, "h": 8 },
+      "gridPos": { "x": 0, "y": 20, "w": 12, "h": 8 },
       "targets": [
         {
           "expr": "sum by (kind, outcome) (rate(aegis_challenges_total[1m]))",
@@ -79,7 +98,7 @@
       "id": 10,
       "type": "timeseries",
       "title": "Pass Token Verification Outcomes",
-      "gridPos": { "x": 12, "y": 12, "w": 12, "h": 8 },
+      "gridPos": { "x": 12, "y": 20, "w": 12, "h": 8 },
       "targets": [
         {
           "expr": "sum by (outcome) (rate(aegis_tokens_total[1m]))",
@@ -92,7 +111,7 @@
       "id": 11,
       "type": "timeseries",
       "title": "Behavioral Bucket Trips & Auto-Bans",
-      "gridPos": { "x": 0, "y": 20, "w": 12, "h": 8 },
+      "gridPos": { "x": 0, "y": 28, "w": 12, "h": 8 },
       "targets": [
         {
           "expr": "sum by (bucket) (rate(aegis_behavior_trips_total[5m]))",
@@ -110,7 +129,7 @@
       "id": 12,
       "type": "timeseries",
       "title": "Engine Evaluation Latency (s)",
-      "gridPos": { "x": 12, "y": 20, "w": 12, "h": 8 },
+      "gridPos": { "x": 12, "y": 28, "w": 12, "h": 8 },
       "fieldConfig": { "defaults": { "unit": "s" } },
       "targets": [
         {
@@ -134,7 +153,7 @@
       "id": 7,
       "type": "timeseries",
       "title": "Adaptive Backpressure: Origin p95 Latency & Score Offset",
-      "gridPos": { "x": 0, "y": 28, "w": 12, "h": 8 },
+      "gridPos": { "x": 0, "y": 36, "w": 12, "h": 8 },
       "targets": [
         { "expr": "aegis_origin_p95_latency_seconds", "legendFormat": "p95 latency (s)", "refId": "A" },
         { "expr": "aegis_load_score_offset", "legendFormat": "score offset", "refId": "B" }
@@ -144,7 +163,7 @@
       "id": 8,
       "type": "timeseries",
       "title": "Resilience & Failure-Mode Counters",
-      "gridPos": { "x": 12, "y": 28, "w": 12, "h": 8 },
+      "gridPos": { "x": 12, "y": 36, "w": 12, "h": 8 },
       "targets": [
         { "expr": "rate(aegis_origin_errors_total[5m])", "legendFormat": "origin errors", "refId": "A" },
         { "expr": "rate(aegis_behavior_evictions_total[5m])", "legendFormat": "behavior evictions", "refId": "B" },
@@ -157,37 +176,32 @@
         { "expr": "sum(rate(aegis_proxy_protocol_rejected_total[5m]))", "legendFormat": "proxy proto rejected", "refId": "I" },
         { "expr": "rate(aegis_token_weak_bindings_total[5m])", "legendFormat": "weak token bindings", "refId": "J" },
         { "expr": "sum(rate(aegis_feed_refresh_errors_total[5m]))", "legendFormat": "feed refresh errors", "refId": "K" },
-        { "expr": "sum(rate(aegis_web_bot_auth_refresh_errors_total[5m]))", "legendFormat": "web bot auth refresh errors", "refId": "L" },
-        { "expr": "rate(aegis_crowdsec_errors_total[5m])", "legendFormat": "crowdsec errors", "refId": "M" },
-        { "expr": "rate(aegis_cloudflare_errors_total[5m])", "legendFormat": "cloudflare errors", "refId": "N" }
+        { "expr": "sum(rate(aegis_web_bot_auth_refresh_errors_total[5m]))", "legendFormat": "web bot auth refresh errors", "refId": "L" }
       ]
     },
     {
       "id": 15,
       "type": "timeseries",
-      "title": "Threat Feeds & CrowdSec Active Entries",
-      "gridPos": { "x": 0, "y": 36, "w": 12, "h": 8 },
+      "title": "Threat Feed Active Entries",
+      "gridPos": { "x": 0, "y": 44, "w": 12, "h": 8 },
       "targets": [
-        { "expr": "aegis_feed_entries", "legendFormat": "feed: {{feed}} ({{kind}})", "refId": "A" },
-        { "expr": "aegis_crowdsec_decisions", "legendFormat": "crowdsec: {{action}}", "refId": "B" }
+        { "expr": "aegis_feed_entries", "legendFormat": "feed: {{feed}} ({{kind}})", "refId": "A" }
       ]
     },
     {
       "id": 16,
       "type": "timeseries",
-      "title": "Web Bot Auth & Edge Exporters (CrowdSec / Cloudflare)",
-      "gridPos": { "x": 12, "y": 36, "w": 12, "h": 8 },
+      "title": "Web Bot Auth",
+      "gridPos": { "x": 12, "y": 44, "w": 12, "h": 8 },
       "targets": [
-        { "expr": "sum by (result) (rate(aegis_web_bot_auth_total[5m]))", "legendFormat": "web_bot_auth: {{result}}", "refId": "A" },
-        { "expr": "sum by (scenario) (rate(aegis_crowdsec_alerts_pushed_total[5m]))", "legendFormat": "crowdsec alert: {{scenario}}", "refId": "B" },
-        { "expr": "sum by (action, mode) (rate(aegis_cloudflare_actions_total[5m]))", "legendFormat": "cloudflare: {{action}} ({{mode}})", "refId": "C" }
+        { "expr": "sum by (result) (rate(aegis_web_bot_auth_total[5m]))", "legendFormat": "web_bot_auth: {{result}}", "refId": "A" }
       ]
     },
     {
       "id": 13,
       "type": "timeseries",
       "title": "Process Memory (RSS & Go Heap)",
-      "gridPos": { "x": 0, "y": 44, "w": 12, "h": 8 },
+      "gridPos": { "x": 0, "y": 52, "w": 12, "h": 8 },
       "fieldConfig": { "defaults": { "unit": "bytes" } },
       "targets": [
         { "expr": "process_resident_memory_bytes", "legendFormat": "RSS", "refId": "A" },
@@ -198,7 +212,7 @@
       "id": 14,
       "type": "timeseries",
       "title": "Runtime Concurrency & Open File Descriptors",
-      "gridPos": { "x": 12, "y": 44, "w": 12, "h": 8 },
+      "gridPos": { "x": 12, "y": 52, "w": 12, "h": 8 },
       "targets": [
         { "expr": "go_goroutines", "legendFormat": "goroutines", "refId": "A" },
         { "expr": "process_open_fds", "legendFormat": "open FDs", "refId": "B" }

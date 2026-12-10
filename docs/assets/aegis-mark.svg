@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="256" height="256" role="img" aria-label="Aegis">
+<g fill="none" stroke="#13917f" stroke-width="7.3">
+<circle cx="50" cy="50" r="34.9" pathLength="300" stroke-dasharray="90 10" transform="rotate(-84 50 50)"/>
+<circle cx="50" cy="50" r="20.2" pathLength="200" stroke-dasharray="88.5 11.5" transform="rotate(10.4 50 50)"/>
+</g>
+<polygon fill="#2fcf8f" points="50,39.8 58.83,44.9 58.83,55.1 50,60.2 41.17,55.1 41.17,44.9"/>
+</svg>

@@ -1,6 +1,6 @@
 # ADR-0009: Cloudflare edge exporter (`internal/exporters/cloudflare`)
 
-- **Status:** Accepted
+- **Status:** Superseded by [ADR-0012](0012-cloudflare-read-only.md) (2026-12-09): Aegis no longer writes to Cloudflare. The code is kept on the `archive/cloudflare-writes` branch.
 - **Related:** [THREAT_MODEL.md](../THREAT_MODEL.md), [ADR-0001](0001-event-bus-backpressure-and-inline-counters.md), [ADR-0002](0002-pow-abandon-flood-cgnat-mitigation.md)
 
 ## Context
@@ -50,3 +50,27 @@ Implement an optional, off-by-default Cloudflare exporter in `internal/exporters
 
 - **Easier / safer:** Zero third-party SDK dependencies, `CGO_ENABLED=0`, `dry_run: true` default, bounded memory, narrow blast radius, and full `httptest` testability without live credentials.
 - **Harder / trade-offs:** Operators must pre-create the target Custom IP List (and optional ASN Custom Rule) in Cloudflare and pass their IDs in `aegis.yaml` so Aegis does not need account or zone creation permissions.
+
+## Amendment (2026-12-09): several zones, export sources and guided setup
+
+- **Several zones.** `cloudflare.zones[]` lists the zones Aegis manages. Each has an optional ASN rule
+  (`ruleset_id`, `rule_id`) and an optional `under_attack: true`. Under Attack keeps one counter per
+  zone and counts only abuse on that zone's `hosts` (default: the domain and its subdomains), so an
+  attack on one site no longer puts every zone into Under Attack. The thresholds stay in
+  `cloudflare.under_attack`. The single-zone `asn_rule.zone_id` and `under_attack.zone_id` settings
+  still work and count abuse on every host; a zone may be set in only one place.
+- **Export sources.** The Custom IP List still holds manual bans and cookie replays first.
+  `cloudflare.export.automated_bans` adds behavior auto-bans, and
+  `cloudflare.export.crowdsec_origins` adds CrowdSec IP and range bans from the named origins (for
+  example `crowdsec`, `cscli`), in that priority order within `max_items`. Both are off by default:
+  community lists can hold tens of thousands of entries, and Free and Pro plans allow 1,000 list items.
+- **Guided setup.** `aegis cloudflare setup --zone <domain>` creates the account IP list and, in each
+  zone, two custom WAF rules: one that applies the list (`block` or `managed_challenge`) and a
+  disabled ASN rule that the exporter then owns. It marks them with the refs `aegis-blocklist` and
+  `aegis-asn`, so reruns find them and change nothing; `--dry-run` only reads. It prints the
+  `cloudflare:` block with `dry_run: true`. This replaces the trade-off above for operators who
+  run it: the setup token needs list, zone-read and WAF-edit permissions once, and the runtime token
+  keeps the narrow scope in section 7.
+- **Status.** `GET /api/v1/status` reports each list and zone sync (last success, last error, entry
+  counts by source), and `POST /api/v1/integrations/test` checks the token, list, rules and zone
+  settings without writing.

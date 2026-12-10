@@ -18,13 +18,11 @@ aegis/
 │   ├── behavior/               # Sharded GCRA leaky buckets, jti replay tracker, and origin latency backpressure
 │   ├── challenge/              # metarefresh and WebWorker pow-sha256 challengers, HS256 TokenCodec, nonce cache
 │   ├── config/                 # Strict YAML loader (KnownFields), defaults, validation, secret resolver, schema gen
-│   ├── exporters/
-│   │   ├── crowdsec/           # Outbound CrowdSec LAPI challenge-abuse alert reporter
-│   │   └── cloudflare/         # Optional Cloudflare Custom IP List, ASN WAF rule, and Under Attack exporter (ADR-0009)
 │   ├── feeds/                  # Lock-free CIDR interval table, inline/file/HTTP feeds, and verified-crawler presets
-│   │   ├── crowdsec/           # Inbound CrowdSec LAPI decision stream poller
 │   │   └── webbotauth/         # RFC 9421 Ed25519 Web Bot Auth verifier and background JWK directory syncer
 │   ├── identity/               # Trusted-proxy IP extraction, path canonicalization, and GeoIP MMDB enrichment
+│   ├── integrations/
+│   │   └── cloudflare/         # Read-only Cloudflare API client: token and zone checks (ADR-0012)
 │   ├── ingress/
 │   │   ├── listener/           # PROXY protocol v2 wrapper and direct TLS GetConfigForClient JA4 hook
 │   │   ├── proxy/              # Inline reverse proxy handler

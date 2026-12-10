@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActionIcon,
   Alert,
   AppShell,
   Badge,
+  Box,
   Burger,
   Button,
   Center,
@@ -15,10 +16,9 @@ import {
   ScrollArea,
   Stack,
   Text,
+  TextInput,
   Title,
   Tooltip,
-  useComputedColorScheme,
-  useMantineColorScheme,
 } from '@mantine/core';
 import { useDisclosure } from '@mantine/hooks';
 import { notifications } from '@mantine/notifications';
@@ -28,61 +28,88 @@ import {
   IconBug,
   IconCode,
   IconDashboard,
-  IconFlame,
   IconGavel,
   IconKey,
   IconLock,
   IconLogout,
-  IconMoon,
+  IconNetwork,
   IconPlugConnected,
-  IconRadar2,
   IconRoute,
   IconShieldCheck,
   IconShieldCog,
-  IconSun,
+  IconWorld,
 } from '@tabler/icons-react';
-import { api, APIError, AegisEvent, AuthState, CANONICAL_EVENT_KINDS, Capabilities, NodeStatus, StoredDecision } from './api/client';
+import {
+  api,
+  APIError,
+  AegisEvent,
+  AuthState,
+  CANONICAL_EVENT_KINDS,
+  Capabilities,
+  ExplainRequest,
+  NodeStatus,
+  StoredDecision,
+} from './api/client';
 import { AegisConfig, configToYAML } from './api/configTypes';
 import { OverviewPage } from './pages/OverviewPage';
 import { EventsPage } from './pages/EventsPage';
 import { DecisionsPage } from './pages/DecisionsPage';
 import { ExplainPage } from './pages/ExplainPage';
-import { ChallengesPage } from './pages/ChallengesPage';
+import { SitesPage, SiteIntent } from './pages/SitesPage';
+import { DomainsPage } from './pages/DomainsPage';
 import { PoliciesPage } from './pages/PoliciesPage';
-import { FeedsPage } from './pages/FeedsPage';
-import { BehaviorPage } from './pages/BehaviorPage';
-import { IntegrationsPage } from './pages/IntegrationsPage';
-import { RoutesPage } from './pages/RoutesPage';
-import { WebBotAuthPage } from './pages/WebBotAuthPage';
+import { ProtectionPage, ProtectionTab } from './pages/ProtectionPage';
+import { ProxyIdentityPage } from './pages/ProxyIdentityPage';
+import { IntegrationsPage, IntegrationsTab } from './pages/IntegrationsPage';
 import { ConfigPage } from './pages/ConfigPage';
+import { ThemePicker } from './components/ThemePicker';
+import { PasskeysModal } from './components/PasskeysModal';
+import { ThemeId } from './themes';
+import { isCatchAllHosts } from './utils/catchAll';
+import { getPasskeyAssertion, passkeySupported } from './utils/webauthn';
+
+interface AppProps {
+  themeId: ThemeId;
+  onThemeChange: (id: ThemeId) => void;
+}
 
 type TabKey =
   | 'overview'
   | 'events'
   | 'decisions'
-  | 'challenges'
-  | 'policies'
-  | 'feeds'
-  | 'behavior'
-  | 'routes'
-  | 'webbotauth'
-  | 'integrations'
   | 'explain'
+  | 'sites'
+  | 'domains'
+  | 'profiles'
+  | 'protection'
+  | 'proxy'
+  | 'integrations'
   | 'yaml';
 
 const MAX_EVENTS = 500;
 
-export function App() {
+const OIDC_ERROR_MESSAGES: Record<string, string> = {
+  oidc_denied: 'Single sign-on was cancelled or denied by the identity provider.',
+  oidc_state: 'Sign-in session expired or did not match. Please try again.',
+  oidc_failed: 'Single sign-on verification failed. Check Console logs for details.',
+  access_denied: 'Signed in, but your account is not authorized for Aegis Console.',
+};
+
+export function App({ themeId, onThemeChange }: AppProps) {
   const [opened, { toggle, close }] = useDisclosure();
   const [tab, setTab] = useState<TabKey>('overview');
   const [auth, setAuth] = useState<AuthState | null>(null);
+  const [loginUsername, setLoginUsername] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
   const [loginErr, setLoginErr] = useState<string | null>(null);
   const [loginBusy, setLoginBusy] = useState(false);
+  const [passkeysOpen, { open: openPasskeys, close: closePasskeys }] = useDisclosure(false);
+  const [passkeyBusy, setPasskeyBusy] = useState(false);
 
   const [status, setStatus] = useState<NodeStatus | null>(null);
   const [caps, setCaps] = useState<Capabilities | null>(null);
   const [liveCfg, setLiveCfg] = useState<AegisConfig | null>(null);
+  const [draftCfg, setDraftCfg] = useState<AegisConfig | null>(null);
   const [savingCfg, setSavingCfg] = useState(false);
   const [decisions, setDecisions] = useState<StoredDecision[]>([]);
   const [events, setEvents] = useState<AegisEvent[]>([]);
@@ -91,19 +118,47 @@ export function App() {
   const [connError, setConnError] = useState<string | null>(null);
   const seqRef = useRef(1);
 
-  const { setColorScheme } = useMantineColorScheme();
-  const computedScheme = useComputedColorScheme('dark', { getInitialValueInEffect: true });
+  // Cross-page drill-down state
+  const [eventsRouteFilter, setEventsRouteFilter] = useState<string>('all');
+  const [eventsInitialQuery, setEventsInitialQuery] = useState<string | null>(null);
+  const [selectedProfile, setSelectedProfile] = useState<string>('default');
+  const [protectionTab, setProtectionTab] = useState<ProtectionTab>('scoring');
+  const [integrationsTab, setIntegrationsTab] = useState<IntegrationsTab>('cloudflare');
+  const [siteIntent, setSiteIntent] = useState<SiteIntent>(null);
+  const [explainPrefill, setExplainPrefill] = useState<Partial<ExplainRequest> | null>(null);
+
+  const liveYAML = useMemo(() => (liveCfg ? configToYAML(liveCfg) : ''), [liveCfg]);
+  const draftYAML = useMemo(() => (draftCfg ? configToYAML(draftCfg) : ''), [draftCfg]);
+  const isDirty = Boolean(liveCfg && draftCfg && liveYAML !== draftYAML);
+
+  const updateDraft = useCallback((fn: (c: AegisConfig) => void) => {
+    setDraftCfg((prev) => {
+      if (!prev) return prev;
+      const next = structuredClone(prev);
+      fn(next);
+      return next;
+    });
+  }, []);
+
+  const discardDraft = useCallback(() => {
+    if (liveCfg) {
+      setDraftCfg(structuredClone(liveCfg));
+      notifications.show({ color: 'gray', title: 'Draft discarded', message: 'Restored settings from live config.' });
+    }
+  }, [liveCfg]);
 
   const reloadConfig = useCallback(async () => {
     try {
       const [st, cfg] = await Promise.all([api.getStatus(), api.getConfig()]);
+      const typed = cfg as unknown as AegisConfig;
       setStatus(st);
-      setLiveCfg(cfg as unknown as AegisConfig);
+      setLiveCfg(typed);
+      setDraftCfg(structuredClone(typed));
     } catch (err) {
       notifications.show({
         color: 'yellow',
-        title: 'Refresh Warning',
-        message: err instanceof Error ? err.message : 'Unable to refresh live configuration.',
+        title: 'Refresh warning',
+        message: err instanceof Error ? err.message : 'Unable to refresh live config.',
       });
     }
   }, []);
@@ -117,15 +172,17 @@ export function App() {
         api.getEvents(200),
         api.getConfig(),
       ]);
+      const typed = cfg as unknown as AegisConfig;
       setStatus(st);
       setCaps(cp);
       setDecisions(decs.decisions ?? []);
       setEvents((evs.events ?? []).slice().reverse().map((e) => ({ ...e, _seq: seqRef.current++ })));
-      setLiveCfg(cfg as unknown as AegisConfig);
+      setLiveCfg(typed);
+      setDraftCfg(structuredClone(typed));
       setConnError(null);
     } catch (err) {
       if (err instanceof APIError && err.status === 401) {
-        setAuth({ auth_required: true, authenticated: false });
+        api.getAuth().then(setAuth).catch(() => setAuth({ auth_required: true, authenticated: false }));
         return;
       }
       setConnError(err instanceof Error ? err.message : 'Failed to connect to Aegis Control API');
@@ -141,40 +198,54 @@ export function App() {
     }
   }, []);
 
-  const handleValidateCfg = async (next: AegisConfig) => {
+  const handleValidateDraft = async () => {
+    if (!draftCfg) return;
     setSavingCfg(true);
     try {
-      const res = await api.validateConfig(configToYAML(next));
+      const res = await api.validateConfig(configToYAML(draftCfg));
+      const warned = res.valid && Boolean(res.warnings?.length);
       notifications.show({
-        color: res.valid ? 'teal' : 'red',
-        title: res.valid ? 'Configuration Valid' : 'Validation Failed',
-        message: res.error || (res.warnings?.length ? res.warnings.join(' · ') : 'Ready to apply cleanly.'),
+        color: !res.valid ? 'red' : warned ? 'yellow' : 'teal',
+        title: !res.valid ? 'Validation failed' : warned ? 'Valid, with warnings' : 'Config valid',
+        message: res.error || (warned ? res.warnings?.join(' · ') : 'Ready to apply cleanly.'),
+        autoClose: warned ? false : undefined,
       });
     } catch (err) {
-      notifications.show({ color: 'red', title: 'Validation Failed', message: err instanceof Error ? err.message : String(err) });
+      notifications.show({ color: 'red', title: 'Validation failed', message: err instanceof Error ? err.message : String(err) });
     } finally {
       setSavingCfg(false);
     }
   };
 
-  const handleSaveCfg = async (next: AegisConfig) => {
+  const handleSaveDraft = async () => {
+    if (!draftCfg) return;
     setSavingCfg(true);
     try {
-      const res = await api.applyConfig(configToYAML(next));
+      const res = await api.applyConfig(configToYAML(draftCfg));
+      const warned = Boolean(res.warnings?.length);
       notifications.show({
-        color: 'teal',
-        title: 'Settings Applied Live',
-        message: res.warnings?.length ? `Applied with warnings: ${res.warnings.join(' · ')}` : 'Aegis reloaded atomically.',
+        color: warned ? 'yellow' : 'teal',
+        title: 'Settings applied',
+        message: warned ? `Applied with warnings: ${res.warnings?.join(' · ')}` : 'Aegis reloaded cleanly.',
+        autoClose: warned ? false : undefined,
       });
       await reloadConfig();
     } catch (err) {
-      notifications.show({ color: 'red', title: 'Apply Failed', message: err instanceof Error ? err.message : String(err) });
+      notifications.show({ color: 'red', title: 'Apply failed', message: err instanceof Error ? err.message : String(err) });
     } finally {
       setSavingCfg(false);
     }
   };
 
   useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const errCode = params.get('auth_error');
+    if (errCode) {
+      setLoginErr(OIDC_ERROR_MESSAGES[errCode] ?? 'Single sign-on could not be completed.');
+      params.delete('auth_error');
+      const nextQS = params.toString();
+      window.history.replaceState(null, '', window.location.pathname + (nextQS ? `?${nextQS}` : '') + window.location.hash);
+    }
     api
       .getAuth()
       .then((a) => setAuth(a))
@@ -195,7 +266,7 @@ export function App() {
         })
         .catch((err) => {
           if (err instanceof APIError && err.status === 401) {
-            setAuth({ auth_required: true, authenticated: false });
+            api.getAuth().then(setAuth).catch(() => setAuth({ auth_required: true, authenticated: false }));
           } else {
             setConnError(err instanceof Error ? err.message : 'Status poll failed');
           }
@@ -245,34 +316,131 @@ export function App() {
     setLoginBusy(true);
     setLoginErr(null);
     try {
-      const res = await api.login(loginPassword);
+      const res = await api.login(loginPassword, auth?.methods?.username_required ? loginUsername.trim() : undefined);
       setAuth(res);
       setLoginPassword('');
+      setLoginUsername('');
     } catch (err) {
-      setLoginErr(err instanceof Error ? err.message : 'Invalid password');
+      setLoginErr(err instanceof Error ? err.message : 'Invalid credentials');
     } finally {
       setLoginBusy(false);
     }
   };
 
-  const handleLogout = async () => {
-    await api.logout().catch(() => {});
-    setAuth({ auth_required: true, authenticated: false });
+  const handlePasskeyLogin = async () => {
+    setPasskeyBusy(true);
+    setLoginErr(null);
+    try {
+      const opts = await api.beginPasskeyLogin();
+      const assertion = await getPasskeyAssertion(opts);
+      const res = await api.finishPasskeyLogin(assertion);
+      setAuth(res);
+      setLoginPassword('');
+      setLoginUsername('');
+    } catch (err) {
+      setLoginErr(err instanceof Error ? err.message : 'Passkey authentication failed');
+    } finally {
+      setPasskeyBusy(false);
+    }
   };
 
+  const handleLogout = async () => {
+    closePasskeys();
+    await api.logout().catch(() => {});
+    const nextAuth = await api.getAuth().catch(() => ({ auth_required: true, authenticated: false }));
+    setAuth(nextAuth);
+  };
+
+  const isAdmin = !auth?.auth_required || auth.role !== 'read-only';
+  const canWrite = Boolean(caps?.writable) && isAdmin;
+  const canApply = Boolean(caps?.config_writable) && isAdmin;
+
   const handleQuickBan = async (ip: string) => {
-    if (!caps?.writable) {
-      notifications.show({ color: 'yellow', title: 'Read-only mode', message: 'Enable server.admin.writable to manage bans.' });
+    if (!canWrite) {
+      notifications.show({
+        color: 'yellow',
+        title: 'Read-only mode',
+        message: isAdmin ? 'Enable server.admin.writable to manage bans.' : 'Your signed-in role is read-only.',
+      });
       return;
     }
     try {
       await api.addDecision({ scope: 'ip', key: ip, action: 'deny', ttl: '1h', reason: 'console quick-ban' });
-      notifications.show({ color: 'red', title: 'IP Banned', message: `Blocked ${ip} for 1h` });
+      notifications.show({ color: 'red', title: 'IP banned', message: `Blocked ${ip} for 1h` });
       void refreshDecisions();
     } catch (err) {
       notifications.show({ color: 'red', title: 'Ban failed', message: err instanceof Error ? err.message : String(err) });
     }
   };
+
+  const openSite = useCallback((routeName: string) => {
+    setSiteIntent({ action: 'open', name: routeName });
+    setTab('sites');
+  }, []);
+
+  const addSiteForHost = useCallback((host: string, domain?: string) => {
+    setSiteIntent({ action: 'add', host, domain });
+    setTab('sites');
+  }, []);
+
+  const openSiteEvents = useCallback((routeName: string) => {
+    setEventsRouteFilter(routeName);
+    setTab('events');
+  }, []);
+
+  const openProfile = useCallback((profileName: string) => {
+    setSelectedProfile(profileName);
+    setTab('profiles');
+  }, []);
+
+  const openExplainWith = useCallback((prefill: Partial<ExplainRequest>) => {
+    setExplainPrefill(prefill);
+    setTab('explain');
+  }, []);
+
+  const openCloudflareExport = useCallback(() => {
+    setIntegrationsTab('cloudflare');
+    setTab('integrations');
+  }, []);
+
+  const openHistorySettings = useCallback(() => {
+    setIntegrationsTab('history');
+    setTab('integrations');
+  }, []);
+
+  const routeNames = useMemo(
+    () => (draftCfg?.server?.proxy?.routes ?? []).map((r) => r.name).filter(Boolean),
+    [draftCfg],
+  );
+  const knownHosts = useMemo(() => {
+    const hosts = new Set<string>();
+    const add = (h?: string) => {
+      const trimmed = (h ?? '').trim();
+      if (trimmed && trimmed !== '*') hosts.add(trimmed);
+    };
+    for (const r of draftCfg?.server?.proxy?.routes ?? []) {
+      for (const h of r.hosts ?? []) add(h);
+    }
+    for (const a of status?.route_activity ?? []) {
+      for (const h of a.hosts ?? []) add(h);
+    }
+    for (const u of status?.unmatched?.hosts ?? []) add(u.host);
+    return Array.from(hosts).sort((a, b) => a.localeCompare(b));
+  }, [draftCfg, status]);
+  const catchAllRoutes = useMemo(() => {
+    const names = new Set<string>();
+    for (const r of draftCfg?.server?.proxy?.routes ?? []) {
+      if (r.name && isCatchAllHosts(r.hosts)) names.add(r.name);
+    }
+    for (const a of status?.route_activity ?? []) {
+      if (a.name && isCatchAllHosts(a.hosts)) names.add(a.name);
+    }
+    return Array.from(names);
+  }, [draftCfg, status]);
+  const profileNames = useMemo(
+    () => Array.from(new Set(['default', ...Object.keys(draftCfg?.policies?.profiles ?? {})])),
+    [draftCfg],
+  );
 
   if (auth && auth.auth_required && !auth.authenticated) {
     return (
@@ -281,23 +449,71 @@ export function App() {
           <form onSubmit={handleLogin}>
             <Stack gap="md">
               <Group gap="xs">
-                <IconShieldCheck size={28} color="var(--mantine-color-indigo-5)" />
+                <IconShieldCheck size={28} color="var(--mantine-primary-color-filled)" />
                 <Title order={3}>Aegis Console</Title>
               </Group>
               <Text size="sm" c="dimmed">
-                Sign in to manage edge policies, challenges, live events, and active bans.
+                Sign in to manage sites, rules, live events, and bans.
               </Text>
-              {loginErr && <Alert color="red" variant="light">{loginErr}</Alert>}
-              <PasswordInput
-                label="Operator Password"
-                placeholder="Enter password"
-                leftSection={<IconLock size={16} />}
-                value={loginPassword}
-                onChange={(e) => setLoginPassword(e.currentTarget.value)}
-                required
-                autoFocus
-              />
-              <Button type="submit" loading={loginBusy} fullWidth>Sign In</Button>
+              {loginErr && (
+                <Alert color="red" variant="light">
+                  {loginErr}
+                </Alert>
+              )}
+              {auth.methods?.password !== false && (
+                <>
+                  {auth.methods?.username_required && (
+                    <TextInput
+                      label="Username"
+                      placeholder="Enter username"
+                      value={loginUsername}
+                      onChange={(e) => setLoginUsername(e.currentTarget.value)}
+                      required
+                      autoFocus
+                    />
+                  )}
+                  <PasswordInput
+                    label="Password"
+                    placeholder="Enter password"
+                    leftSection={<IconLock size={16} />}
+                    value={loginPassword}
+                    onChange={(e) => setLoginPassword(e.currentTarget.value)}
+                    required
+                    autoFocus={!auth.methods?.username_required}
+                  />
+                  <Button type="submit" loading={loginBusy} fullWidth>
+                    Sign in
+                  </Button>
+                </>
+              )}
+              {auth.methods?.password !== false && (auth.methods?.passkey || auth.methods?.oidc) && (
+                <Divider label="or" labelPosition="center" />
+              )}
+              {auth.methods?.passkey && (
+                <>
+                  <Button
+                    type="button"
+                    variant="light"
+                    leftSection={<IconKey size={16} />}
+                    loading={passkeyBusy}
+                    disabled={!passkeySupported() || loginBusy}
+                    onClick={() => void handlePasskeyLogin()}
+                    fullWidth
+                  >
+                    Sign in with passkey
+                  </Button>
+                  {!passkeySupported() && (
+                    <Text size="xs" c="dimmed" ta="center">
+                      Passkeys require HTTPS (or localhost) in a supported browser.
+                    </Text>
+                  )}
+                </>
+              )}
+              {auth.methods?.oidc && (
+                <Button component="a" href="/auth/oidc/login" variant="light" fullWidth>
+                  Sign in with {auth.methods.oidc_label || 'SSO'}
+                </Button>
+              )}
             </Stack>
           </form>
         </Paper>
@@ -305,25 +521,27 @@ export function App() {
     );
   }
 
-  const monitorNav: { key: TabKey; label: string; icon: React.ReactNode; badge?: number }[] = [
+  const monitorNav: { key: TabKey; label: string; icon: React.ReactNode; badge?: number; badgeColor?: string }[] = [
     { key: 'overview', label: 'Overview', icon: <IconDashboard size={18} /> },
-    { key: 'events', label: 'Live Events', icon: <IconActivity size={18} />, badge: events.length },
-    { key: 'decisions', label: 'Bans & Blocks', icon: <IconBan size={18} />, badge: decisions.length },
-    { key: 'explain', label: 'Explain Debugger', icon: <IconBug size={18} /> },
+    { key: 'events', label: 'Events', icon: <IconActivity size={18} />, badge: events.length },
+    { key: 'decisions', label: 'Bans & blocks', icon: <IconBan size={18} />, badge: decisions.length, badgeColor: 'red' },
+    { key: 'explain', label: 'Test request', icon: <IconBug size={18} /> },
   ];
 
-  const settingsNav: { key: TabKey; label: string; icon: React.ReactNode }[] = [
-    { key: 'challenges', label: 'Challenges & Scoring', icon: <IconShieldCog size={18} /> },
-    { key: 'policies', label: 'Rules, Endpoints & UAs', icon: <IconGavel size={18} /> },
-    { key: 'feeds', label: 'Feeds & Crawlers', icon: <IconRadar2 size={18} /> },
-    { key: 'behavior', label: 'Behavioral Defenses', icon: <IconFlame size={18} /> },
-    { key: 'routes', label: 'Routes & Identity', icon: <IconRoute size={18} /> },
-    { key: 'webbotauth', label: 'Web Bot Auth', icon: <IconKey size={18} /> },
-    { key: 'integrations', label: 'CrowdSec & Cloudflare', icon: <IconPlugConnected size={18} /> },
+  const sitesNav: { key: TabKey; label: string; icon: React.ReactNode; badge?: number }[] = [
+    { key: 'sites', label: 'Sites', icon: <IconRoute size={18} />, badge: routeNames.length },
+    { key: 'domains', label: 'Domains', icon: <IconWorld size={18} /> },
+    { key: 'profiles', label: 'Profiles & rules', icon: <IconGavel size={18} /> },
+  ];
+
+  const nodeNav: { key: TabKey; label: string; icon: React.ReactNode }[] = [
+    { key: 'protection', label: 'Protection', icon: <IconShieldCog size={18} /> },
+    { key: 'proxy', label: 'Proxy & identity', icon: <IconNetwork size={18} /> },
+    { key: 'integrations', label: 'Integrations', icon: <IconPlugConnected size={18} /> },
     { key: 'yaml', label: 'Raw YAML', icon: <IconCode size={18} /> },
   ];
 
-  const renderNav = (items: { key: TabKey; label: string; icon: React.ReactNode; badge?: number }[]) =>
+  const renderNav = (items: { key: TabKey; label: string; icon: React.ReactNode; badge?: number; badgeColor?: string }[]) =>
     items.map((item) => (
       <NavLink
         key={item.key}
@@ -332,7 +550,7 @@ export function App() {
         leftSection={item.icon}
         rightSection={
           item.badge !== undefined && item.badge > 0 ? (
-            <Badge size="xs" variant="light" color={item.key === 'decisions' ? 'red' : 'indigo'}>
+            <Badge size="xs" variant="light" color={item.badgeColor ?? 'indigo'}>
               {item.badge}
             </Badge>
           ) : undefined
@@ -348,14 +566,14 @@ export function App() {
   return (
     <AppShell
       header={{ height: 58 }}
-      navbar={{ width: 250, breakpoint: 'sm', collapsed: { mobile: !opened } }}
+      navbar={{ width: 244, breakpoint: 'sm', collapsed: { mobile: !opened } }}
       padding="md"
     >
-      <AppShell.Header>
+      <AppShell.Header style={{ backgroundColor: 'var(--aegis-shell)' }}>
         <Group h="100%" px="md" justify="space-between">
           <Group gap="sm">
             <Burger opened={opened} onClick={toggle} hiddenFrom="sm" size="sm" />
-            <IconShieldCheck size={24} color="var(--mantine-color-indigo-5)" />
+            <IconShieldCheck size={24} color="var(--mantine-primary-color-filled)" />
             <Title order={4}>Aegis Console</Title>
             {status && (
               <>
@@ -363,7 +581,7 @@ export function App() {
                   {status.ready ? 'Ready' : 'Draining'}
                 </Badge>
                 <Badge color={status.enforcement === 'enforce' ? 'indigo' : 'yellow'} variant="light" size="sm">
-                  {status.enforcement}
+                  {status.enforcement === 'shadow' ? 'watch only' : 'enforce'}
                 </Badge>
                 <Badge color="gray" variant="outline" size="sm" visibleFrom="sm">
                   {status.mode}
@@ -372,151 +590,245 @@ export function App() {
             )}
           </Group>
           <Group gap="xs">
-            <Badge color={sseState === 'live' ? 'teal' : sseState === 'disconnected' ? 'red' : 'gray'} variant="light" size="xs" visibleFrom="xs">
-              {sseState === 'paused' ? 'Stream Paused' : sseState === 'live' ? 'SSE Live' : sseState === 'disconnected' ? 'Disconnected' : 'Reconnecting'}
-            </Badge>
-            <Tooltip label={`Switch to ${computedScheme === 'dark' ? 'light' : 'dark'} mode`}>
-              <ActionIcon
-                variant="default"
-                size="lg"
-                onClick={() => setColorScheme(computedScheme === 'dark' ? 'light' : 'dark')}
-                aria-label="Toggle color scheme"
-              >
-                {computedScheme === 'dark' ? <IconSun size={18} /> : <IconMoon size={18} />}
-              </ActionIcon>
-            </Tooltip>
-            {auth?.auth_required && (
-              <Tooltip label="Sign out">
-                <ActionIcon variant="default" size="lg" onClick={handleLogout} aria-label="Sign out">
-                  <IconLogout size={18} />
-                </ActionIcon>
+            {isDirty && (
+              <Tooltip label="You have unapplied config changes. Open any settings page to save or discard." withArrow>
+                <Badge color="yellow" variant="light" size="sm" visibleFrom="sm">
+                  Unsaved draft
+                </Badge>
               </Tooltip>
+            )}
+            <Badge color={sseState === 'live' ? 'teal' : sseState === 'disconnected' ? 'red' : 'gray'} variant="light" size="xs" visibleFrom="xs">
+              {sseState === 'paused' ? 'Paused' : sseState === 'live' ? 'Live' : sseState === 'disconnected' ? 'Disconnected' : 'Reconnecting'}
+            </Badge>
+            <ThemePicker themeId={themeId} onThemeChange={onThemeChange} />
+            {auth?.auth_required && auth.authenticated && (
+              <>
+                {auth.role === 'read-only' && (
+                  <Tooltip label="Signed in with read-only permissions; changes are disabled." withArrow>
+                    <Badge color="yellow" variant="light" size="sm">
+                      Read-only
+                    </Badge>
+                  </Tooltip>
+                )}
+                {auth.methods?.passkey && (auth.via === 'password' || auth.via === 'passkey') && (
+                  <Tooltip label="Manage passkeys" withArrow>
+                    <ActionIcon variant="default" size="lg" onClick={openPasskeys} aria-label="Manage passkeys">
+                      <IconKey size={18} />
+                    </ActionIcon>
+                  </Tooltip>
+                )}
+                <Tooltip label={`Sign out (${auth.user || 'operator'})`} withArrow>
+                  <ActionIcon variant="default" size="lg" onClick={handleLogout} aria-label="Sign out">
+                    <IconLogout size={18} />
+                  </ActionIcon>
+                </Tooltip>
+              </>
             )}
           </Group>
         </Group>
       </AppShell.Header>
 
-      <AppShell.Navbar p="xs">
+      <AppShell.Navbar p="xs" style={{ backgroundColor: 'var(--aegis-shell)' }}>
         <AppShell.Section grow component={ScrollArea}>
           <Stack gap={4}>
             <Text size="xs" fw={700} tt="uppercase" c="dimmed" px="xs" py={4}>
-              Monitor &amp; Respond
+              Monitor
             </Text>
             {renderNav(monitorNav)}
+
             <Divider my="xs" />
+
             <Text size="xs" fw={700} tt="uppercase" c="dimmed" px="xs" py={4}>
-              Protection Settings
+              Sites
             </Text>
-            {renderNav(settingsNav)}
+            {renderNav(sitesNav)}
+
+            <Divider my="xs" />
+
+            <Text size="xs" fw={700} tt="uppercase" c="dimmed" px="xs" py={4}>
+              Node
+            </Text>
+            {renderNav(nodeNav)}
           </Stack>
         </AppShell.Section>
       </AppShell.Navbar>
 
       <AppShell.Main>
-        {connError && (
-          <Alert color="red" mb="md" title="Control API connection issue">
-            {connError}
-          </Alert>
-        )}
-        {tab === 'overview' && (
-          <OverviewPage
-            status={status}
-            caps={caps}
-            decisions={decisions}
-            events={events}
-            onNavigate={(t) => setTab(t === 'config' ? 'challenges' : t)}
-          />
-        )}
-        {tab === 'events' && (
-          <EventsPage
-            events={events}
-            paused={paused}
-            onTogglePause={() => setPaused((p) => !p)}
-            onClear={() => setEvents([])}
-            canWrite={Boolean(caps?.writable)}
-            onQuickBan={handleQuickBan}
-          />
-        )}
-        {tab === 'decisions' && (
-          <DecisionsPage
-            decisions={decisions}
-            writable={Boolean(caps?.writable)}
-            scopes={caps?.scopes ?? ['ip', 'prefix', 'asn', 'ja4']}
-            onRefresh={refreshDecisions}
-          />
-        )}
-        {tab === 'challenges' && (
-          <ChallengesPage
-            cfg={liveCfg}
-            canApply={Boolean(caps?.config_writable)}
-            saving={savingCfg}
-            onSave={handleSaveCfg}
-            onValidate={handleValidateCfg}
-          />
-        )}
-        {tab === 'policies' && (
-          <PoliciesPage
-            cfg={liveCfg}
-            canApply={Boolean(caps?.config_writable)}
-            saving={savingCfg}
-            onSave={handleSaveCfg}
-            onValidate={handleValidateCfg}
-          />
-        )}
-        {tab === 'feeds' && (
-          <FeedsPage
-            cfg={liveCfg}
-            canApply={Boolean(caps?.config_writable)}
-            saving={savingCfg}
-            onSave={handleSaveCfg}
-            onValidate={handleValidateCfg}
-          />
-        )}
-        {tab === 'behavior' && (
-          <BehaviorPage
-            cfg={liveCfg}
-            canApply={Boolean(caps?.config_writable)}
-            saving={savingCfg}
-            onSave={handleSaveCfg}
-            onValidate={handleValidateCfg}
-          />
-        )}
-        {tab === 'routes' && (
-          <RoutesPage
-            cfg={liveCfg}
-            canApply={Boolean(caps?.config_writable)}
-            saving={savingCfg}
-            onSave={handleSaveCfg}
-            onValidate={handleValidateCfg}
-          />
-        )}
-        {tab === 'webbotauth' && (
-          <WebBotAuthPage
-            cfg={liveCfg}
-            canApply={Boolean(caps?.config_writable)}
-            saving={savingCfg}
-            onSave={handleSaveCfg}
-            onValidate={handleValidateCfg}
-          />
-        )}
-        {tab === 'integrations' && (
-          <IntegrationsPage
-            cfg={liveCfg}
-            canApply={Boolean(caps?.config_writable)}
-            saving={savingCfg}
-            onSave={handleSaveCfg}
-            onValidate={handleValidateCfg}
-          />
-        )}
-        {tab === 'explain' && <ExplainPage />}
-        {tab === 'yaml' && (
-          <ConfigPage
-            cfg={liveCfg}
-            configWritable={Boolean(caps?.config_writable)}
-            onReload={reloadConfig}
-          />
-        )}
+        <Box maw={1320} mx="auto">
+          {connError && (
+            <Alert color="red" mb="md" title="Control API connection issue">
+              {connError}
+            </Alert>
+          )}
+          {tab === 'overview' && (
+            <OverviewPage
+              status={status}
+              caps={caps}
+              config={liveCfg}
+              decisions={decisions}
+              events={events}
+              routes={draftCfg?.server?.proxy?.routes}
+              onNavigate={(t) => setTab(t)}
+              onOpenProtectionTab={(sub) => {
+                setProtectionTab(sub);
+                setTab('protection');
+              }}
+              onFilterEvents={(q) => {
+                setEventsRouteFilter('all');
+                setEventsInitialQuery(q);
+                setTab('events');
+              }}
+              onOpenSite={openSite}
+              onAddSiteForHost={addSiteForHost}
+            />
+          )}
+          {tab === 'events' && (
+            <EventsPage
+              events={events}
+              routeNames={routeNames}
+              knownHosts={knownHosts}
+              catchAllRoutes={catchAllRoutes}
+              historyConfig={liveCfg?.events?.history}
+              routeFilter={eventsRouteFilter}
+              onRouteFilterChange={setEventsRouteFilter}
+              initialQuery={eventsInitialQuery}
+              onConsumeInitialQuery={() => setEventsInitialQuery(null)}
+              paused={paused}
+              onTogglePause={() => setPaused((p) => !p)}
+              onClear={() => setEvents([])}
+              canWrite={canWrite}
+              onQuickBan={handleQuickBan}
+              onTestRequest={openExplainWith}
+              onOpenSite={openSite}
+              onAddSiteForHost={addSiteForHost}
+              onOpenHistorySettings={openHistorySettings}
+            />
+          )}
+          {tab === 'decisions' && (
+            <DecisionsPage
+              decisions={decisions}
+              writable={canWrite}
+              scopes={caps?.scopes ?? ['ip', 'prefix', 'asn', 'ja4']}
+              onRefresh={refreshDecisions}
+              onExportCloudflare={openCloudflareExport}
+            />
+          )}
+          {tab === 'explain' && (
+            <ExplainPage
+              routeNames={routeNames}
+              profileNames={profileNames}
+              prefill={explainPrefill}
+              onConsumePrefill={() => setExplainPrefill(null)}
+            />
+          )}
+          {tab === 'sites' && (
+            <SitesPage
+              draft={draftCfg}
+              status={status}
+              events={events}
+              dirty={isDirty}
+              canApply={canApply}
+              isAdmin={isAdmin}
+              saving={savingCfg}
+              intent={siteIntent}
+              onConsumeIntent={() => setSiteIntent(null)}
+              onChange={updateDraft}
+              onSave={() => void handleSaveDraft()}
+              onValidate={() => void handleValidateDraft()}
+              onDiscard={discardDraft}
+              onOpenEvents={openSiteEvents}
+              onOpenProfile={openProfile}
+            />
+          )}
+          {tab === 'domains' && (
+            <DomainsPage
+              isAdmin={isAdmin}
+              onOpenSite={openSite}
+              onAddSiteForHost={addSiteForHost}
+              onOpenSiteEvents={openSiteEvents}
+            />
+          )}
+          {tab === 'profiles' && (
+            <PoliciesPage
+              draft={draftCfg}
+              dirty={isDirty}
+              canApply={canApply}
+              isAdmin={isAdmin}
+              saving={savingCfg}
+              selectedProfile={selectedProfile}
+              onSelectProfile={setSelectedProfile}
+              onChange={updateDraft}
+              onSave={() => void handleSaveDraft()}
+              onValidate={() => void handleValidateDraft()}
+              onDiscard={discardDraft}
+              onOpenSite={openSite}
+            />
+          )}
+          {tab === 'protection' && (
+            <ProtectionPage
+              draft={draftCfg}
+              dirty={isDirty}
+              canApply={canApply}
+              isAdmin={isAdmin}
+              saving={savingCfg}
+              activeTab={protectionTab}
+              onTabChange={setProtectionTab}
+              onChange={updateDraft}
+              onSave={() => void handleSaveDraft()}
+              onValidate={() => void handleValidateDraft()}
+              onDiscard={discardDraft}
+            />
+          )}
+          {tab === 'proxy' && (
+            <ProxyIdentityPage
+              draft={draftCfg}
+              dirty={isDirty}
+              canApply={canApply}
+              isAdmin={isAdmin}
+              saving={savingCfg}
+              onChange={updateDraft}
+              onSave={() => void handleSaveDraft()}
+              onValidate={() => void handleValidateDraft()}
+              onDiscard={discardDraft}
+            />
+          )}
+          {tab === 'integrations' && (
+            <IntegrationsPage
+              draft={draftCfg}
+              live={liveCfg}
+              status={status}
+              dirty={isDirty}
+              canApply={canApply}
+              canManageSecrets={Boolean(caps?.managed_secrets)}
+              isAdmin={isAdmin}
+              saving={savingCfg}
+              activeTab={integrationsTab}
+              onTabChange={setIntegrationsTab}
+              onChange={updateDraft}
+              onSave={() => void handleSaveDraft()}
+              onValidate={() => void handleValidateDraft()}
+              onDiscard={discardDraft}
+              onReloadConfig={reloadConfig}
+              onEventsPruned={() => {
+                void api
+                  .getEvents(200)
+                  .then((evs) => setEvents((evs.events ?? []).slice().reverse().map((e) => ({ ...e, _seq: seqRef.current++ }))))
+                  .catch(() => {});
+              }}
+            />
+          )}
+          {tab === 'yaml' && (
+            <ConfigPage
+              cfg={liveCfg}
+              hasFormDraftChanges={isDirty}
+              configWritable={canApply}
+              canValidate={isAdmin}
+              onReload={reloadConfig}
+            />
+          )}
+        </Box>
       </AppShell.Main>
+      <PasskeysModal opened={passkeysOpen} onClose={closePasskeys} />
     </AppShell>
   );
 }

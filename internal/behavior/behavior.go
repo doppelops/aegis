@@ -71,6 +71,7 @@ func (b *bucket) eventStep(kind engine.EventKind) int64 {
 	}
 	if (b.event == string(engine.EventChallengeFailed) && kind == engine.EventChallengeFailed) ||
 		(b.event == string(engine.EventTokenReplayed) && kind == engine.EventTokenReplayed) ||
+		(b.event == string(engine.EventVerifyProbe) && kind == engine.EventVerifyProbe) ||
 		(b.event == abandoned && kind == engine.EventChallengeIssued) {
 		return b.interval
 	}
