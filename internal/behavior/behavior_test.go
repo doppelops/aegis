@@ -453,9 +453,9 @@ func (s *errBanStore) PutDecision(context.Context, engine.StoredDecision) error 
 	s.count.Add(1)
 	return s.err
 }
-func (*errBanStore) DeleteDecision(context.Context, engine.Scope, string) error       { return nil }
-func (*errBanStore) ListDecisions(context.Context) ([]engine.StoredDecision, error)   { return nil, nil }
-func (*errBanStore) Close() error                                                     { return nil }
+func (*errBanStore) DeleteDecision(context.Context, engine.Scope, string) error     { return nil }
+func (*errBanStore) ListDecisions(context.Context) ([]engine.StoredDecision, error) { return nil, nil }
+func (*errBanStore) Close() error                                                   { return nil }
 
 func TestBanTTLShadowDryRunAndErrorCallback(t *testing.T) {
 	clk := newClock()
@@ -510,7 +510,11 @@ func TestAutoBanCallbackSuppressedOnQueueFull(t *testing.T) {
 	e, err := New(clk, cfg, Options{
 		Store:     &errBanStore{},
 		OnAutoBan: func(string) { autoBanCount.Add(1) },
-		OnBanErr:  func(err error) { if errors.Is(err, ErrBanQueueFull) { errCount.Add(1) } },
+		OnBanErr: func(err error) {
+			if errors.Is(err, ErrBanQueueFull) {
+				errCount.Add(1)
+			}
+		},
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -549,4 +553,43 @@ func BenchmarkBehaviorEvaluate(b *testing.B) {
 			i++
 		}
 	})
+}
+
+func TestAgentBucketsCountOnlyMatchingCalls(t *testing.T) {
+	clk := newClock()
+	perTool := bk("deals_tool", "ip", time.Minute, 2, 40)
+	perTool.MatchMCPMethods, perTool.MatchMCPTools = config.StringList{"tools/call"}, config.StringList{"search_deals"}
+	e := newEngine(t, clk, 1000, perTool)
+	call := func(method, tool string) engine.SignalResult {
+		m := meta("192.0.2.1")
+		m.MCPMethod, m.MCPTool = method, tool
+		return eval(t, e, m)
+	}
+	for range 10 { // other methods, other tools and plain web requests never count
+		call("tools/list", "")
+		call("tools/call", "other_tool")
+		call("", "")
+	}
+	assertScore(t, call("tools/call", "search_deals"), 0)
+	assertScore(t, call("tools/call", "search_deals"), 0)
+	assertScore(t, call("tools/call", "search_deals"), 40, "behavior:deals_tool")
+}
+
+func TestMCPSessionScopeCountsPerSessionAndFallsBackToTheAddress(t *testing.T) {
+	clk := newClock()
+	e := newEngine(t, clk, 1000, bk("per_session", "mcp_session", time.Minute, 2, 30))
+	hit := func(ip, session string) engine.SignalResult {
+		m := meta(ip)
+		m.MCPSessionHash = session
+		return eval(t, e, m)
+	}
+	hit("192.0.2.1", "aaaa")
+	hit("192.0.2.1", "aaaa")
+	assertScore(t, hit("192.0.2.1", "aaaa"), 30, "behavior:per_session")
+	assertScore(t, hit("192.0.2.1", "bbbb"), 0)                          // another session from the same address starts fresh
+	assertScore(t, hit("192.0.2.9", "aaaa"), 30, "behavior:per_session") // the session, not the address, is the key
+	hit("192.0.2.5", "")
+	hit("192.0.2.5", "")
+	assertScore(t, hit("192.0.2.5", ""), 30, "behavior:per_session") // no session id: counted by address
+	assertScore(t, hit("192.0.2.6", ""), 0)
 }

@@ -11,6 +11,8 @@ export interface RouteConfig {
   enforcement?: 'enforce' | 'shadow';
   waf?: 'off' | 'observe' | 'enforce';
   display_name?: string;
+  /** Endpoint type: web (default), or an agent protocol that answers refusals with JSON and tracks methods. */
+  protocol?: '' | 'web' | 'mcp' | 'a2a' | 'agent';
 }
 
 export interface ForwardAuthConfig {
@@ -201,6 +203,7 @@ export interface EventOutputConfig {
 
 export interface EventsConfig {
   history?: EventHistoryConfig;
+  record_requests?: boolean;
   outputs?: EventOutputConfig[];
 }
 
@@ -224,6 +227,8 @@ export interface BucketConfig {
   name: string;
   scope: string;
   event?: string;
+  match_mcp_methods?: string[];
+  match_mcp_tools?: string[];
   match_status?: number[];
   window: string;
   limit: number;
@@ -337,11 +342,11 @@ function cleanForYAML(val: unknown): unknown {
     for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
       if (v === null || v === undefined) continue;
       // Preset feeds must not carry empty type/url/path/cidrs/0s fields that conflict with preset expansion.
-      if (k === 'cidrs' || k === 'paths' || k === 'methods' || k === 'tags' || k === 'asn' || k === 'match_status' || k === 'presets' || k === 'never_ban' || k === 'exclude_rules') {
+      if (k === 'cidrs' || k === 'paths' || k === 'methods' || k === 'tags' || k === 'asn' || k === 'match_status' || k === 'match_mcp_methods' || k === 'match_mcp_tools' || k === 'presets' || k === 'never_ban' || k === 'exclude_rules') {
         if (Array.isArray(v) && v.length === 0) continue;
       }
       if ((k === 'refresh_interval' || k === 'ban_ttl' || k === 'window' || k === 'cooldown') && (v === '' || v === '0s')) continue;
-      if ((k === 'url' || k === 'url_env' || k === 'url_file' || k === 'rules_file' || k === 'waf') && v === '') continue;
+      if ((k === 'url' || k === 'url_env' || k === 'url_file' || k === 'rules_file' || k === 'waf' || k === 'protocol') && v === '') continue;
       const cleaned = cleanForYAML(v);
       if (cleaned !== undefined) {
         out[k] = cleaned;

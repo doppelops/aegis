@@ -43,6 +43,8 @@ export function RateLimitsPanel({ draft, onChange }: Props) {
   const [bDelta, setBDelta] = useState<number>(55);
   const [bBypass, setBBypass] = useState(false);
   const [bBanTTL, setBBanTTL] = useState('');
+  const [bMethods, setBMethods] = useState('');
+  const [bTools, setBTools] = useState('');
 
   const bh = draft.behavior;
   const buckets = bh.buckets ?? [];
@@ -60,6 +62,8 @@ export function RateLimitsPanel({ draft, onChange }: Props) {
     setBDelta(55);
     setBBypass(true);
     setBBanTTL('');
+    setBMethods('');
+    setBTools('');
     open();
   };
 
@@ -83,6 +87,8 @@ export function RateLimitsPanel({ draft, onChange }: Props) {
     setBDelta(b.score_delta);
     setBBypass(Boolean(b.bypass_pass));
     setBBanTTL(b.ban_ttl && b.ban_ttl !== '0s' ? b.ban_ttl : '');
+    setBMethods((b.match_mcp_methods ?? []).join(', '));
+    setBTools((b.match_mcp_tools ?? []).join(', '));
     open();
   };
 
@@ -112,6 +118,10 @@ export function RateLimitsPanel({ draft, onChange }: Props) {
       }
       setBStatusError(null);
       b.match_status = codes;
+    } else {
+      const list = (v: string) => v.split(',').map((x) => x.trim()).filter(Boolean);
+      if (list(bMethods).length) b.match_mcp_methods = list(bMethods);
+      if (list(bTools).length) b.match_mcp_tools = list(bTools);
     }
     onChange((c) => {
       if (!c.behavior.buckets) c.behavior.buckets = [];
@@ -244,6 +254,11 @@ export function RateLimitsPanel({ draft, onChange }: Props) {
                           request rate
                         </Badge>
                       )}
+                      {!b.event && !(b.match_status && b.match_status.length > 0) && ((b.match_mcp_methods?.length ?? 0) + (b.match_mcp_tools?.length ?? 0) > 0) && (
+                        <Text size="xs" c="dimmed">
+                          {[...(b.match_mcp_methods ?? []), ...(b.match_mcp_tools ?? [])].join(', ')}
+                        </Text>
+                      )}
                     </Table.Td>
                     <Table.Td>
                       <Code>
@@ -313,10 +328,21 @@ export function RateLimitsPanel({ draft, onChange }: Props) {
               />
               <Select
                 label={<FieldLabel label="Scope" tip="Key used to group requests into the same counter." />}
-                data={['ip', 'prefix', 'asn', 'ja4', 'ip+ja4']}
+                data={[
+                  'ip',
+                  'prefix',
+                  'asn',
+                  'ja4',
+                  'ip+ja4',
+                  { value: 'mcp_session', label: 'mcp_session (MCP session id)' },
+                ]}
                 value={bScope}
                 allowDeselect={false}
-                onChange={(v) => v && setBScope(v)}
+                onChange={(v) => {
+                  if (!v) return;
+                  setBScope(v);
+                  if (v === 'mcp_session') setBTrigger('rate'); // an MCP session can only count requests
+                }}
               />
             </SimpleGrid>
             <Select
@@ -328,8 +354,25 @@ export function RateLimitsPanel({ draft, onChange }: Props) {
               ]}
               value={bTrigger}
               allowDeselect={false}
+              disabled={bScope === 'mcp_session'}
               onChange={(v) => v && setBTrigger(v)}
             />
+            {bTrigger === 'rate' && (
+              <SimpleGrid cols={2}>
+                <TextInput
+                  label={<FieldLabel label="Only these MCP methods" tip="Optional, comma-separated, for MCP, A2A, or agent sites. For example tools/call. Blank counts every request." />}
+                  placeholder="tools/call"
+                  value={bMethods}
+                  onChange={(e) => setBMethods(e.currentTarget.value)}
+                />
+                <TextInput
+                  label={<FieldLabel label="Only these tools" tip="Optional, comma-separated tool or prompt names of tools/call and prompts/get requests." />}
+                  placeholder="search_deals"
+                  value={bTools}
+                  onChange={(e) => setBTools(e.currentTarget.value)}
+                />
+              </SimpleGrid>
+            )}
             {bTrigger === 'status' && (
               <TextInput
                 label={<FieldLabel label="Status codes" tip="Comma-separated HTTP status codes from the origin." />}

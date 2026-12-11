@@ -95,7 +95,10 @@ policies:
 
 # Event history: keep the console's events across restarts and deploys (default: memory only).
 # Keeps every challenge/block/ban plus 1% of allowed visits, and per-minute counts of everything.
+# record_requests shows each request's method and path in events (off by default: a path can name what
+# a visitor looked at; query strings are never kept).
 # events:
+#   record_requests: true
 #   history:
 #     backend: file
 #     path: "/var/lib/aegis/events.db"

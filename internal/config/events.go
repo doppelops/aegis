@@ -45,8 +45,9 @@ const (
 
 // EventsConfig chooses where events (allowed, challenged, blocked, banned...) are kept and sent.
 type EventsConfig struct {
-	History EventHistoryConfig  `yaml:"history" json:"history" doc:"Where the console's event history is kept."`
-	Outputs []EventOutputConfig `yaml:"outputs,omitempty" json:"outputs,omitempty" doc:"Optional extra copies of every event as JSON lines, for a log shipper (Vector, Fluent Bit, Grafana Alloy, a cloud agent) to send anywhere."`
+	History        EventHistoryConfig  `yaml:"history" json:"history" doc:"Where the console's event history is kept."`
+	RecordRequests bool                `yaml:"record_requests" json:"record_requests" doc:"Keep each request's HTTP method and path (never the query string) on events, to see which pages a rule or the firewall fired on. Off by default because paths can hold identifiers. Applies on reload."`
+	Outputs        []EventOutputConfig `yaml:"outputs,omitempty" json:"outputs,omitempty" doc:"Optional extra copies of every event as JSON lines, for a log shipper (Vector, Fluent Bit, Grafana Alloy, a cloud agent) to send anywhere."`
 }
 
 // EventHistoryConfig selects the event history backend.

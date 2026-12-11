@@ -4,14 +4,33 @@ All notable changes to Aegis are documented in this file. Format follows [Keep a
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-11
+
+### Added
+- **Every request is labeled by kind of client.** Browser, search crawler, AI assistant (ChatGPT-User, Claude-User, Perplexity-User), AI training crawler, signed bot, agent (a site marked mcp, a2a or agent), link preview, script, automation or other bot. The label shows on Events (and is searchable), in `GET /api/v1/agents/summary` (`traffic`, with how many were backed by a signature or a crawler's published addresses), and in the new `aegis_traffic_requests_total{class,verified}` metric. It is only a label: nothing blocks or allows by it. The Console page is now **Traffic & agents**.
+- **Guide for adding Aegis to an existing Docker Compose stack** (`deploy/tunnel/README.md`): seeding a writable config with `aegis init-config`, checking it with `aegis validate`, keeping `trusted_proxies` exact with a fixed-subnet network and alias, and not letting a missing console password stop your app. The tunnel compose file now passes `AEGIS_UI_INSTANCE_NAME` and `AEGIS_UI_INSTANCE_ENV` through to the console.
+- **Agent-aware protection (MCP, A2A, agent sites):** policy rules can read `req.protocol`, `req.mcp_method` and `req.mcp_tool`; behavior buckets can count one kind of call with `match_mcp_methods` and `match_mcp_tools`, or count per MCP session with `scope: mcp_session` (the `Mcp-Session-Id` header is hashed, never stored, and a session scope cannot ban an address). Aegis reads a call's method before the policy runs, never for a client that is already banned and for at most two seconds otherwise.
+- **Policy presets `agent-endpoints` and `ai-training`:** the first lets MCP, A2A, `/.well-known`, `llms.txt`, `openapi.json` and agent-skills addresses skip the challenge while bans and rate limits still apply; the second asks bulk AI training crawlers (GPTBot, ClaudeBot, CCBot, Bytespider, Amazonbot, Meta-ExternalAgent) for a proof of work and leaves search crawlers and assistants that fetch a page for a person alone. `ai-scrapers` is unchanged. New verified-crawler feed presets `perplexitybot` and `perplexity-user`. The Console shows them and the new bucket fields.
+- **Console: Traffic & agents page and Endpoint type.** A new page under Monitor shows MCP, A2A, agent and discovery traffic (methods and tools, callers, refusals) and the `Signature-Agent` addresses bots have sent, with a one-click **Trust directory** that adds that bot's key directory to your draft (nothing changes until you Save & Apply). On Sites, each site now has an **Endpoint type** (standard website, MCP server, A2A agent, generic agent / API) and agent sites show a badge.
+- **Routes for AI agents (`protocol: mcp | a2a | agent`):** set it on a route that serves MCP, A2A or another machine-to-machine API. Aegis then answers a challenge with `429` and `Retry-After`, and a block with `403`, as JSON (a JSON-RPC error for MCP and A2A), never an HTML page; the web firewall is off on that route unless you set `waf` there; and Aegis reads the JSON-RPC method and tool name (never the arguments, and the request body still reaches your server whole) so you can see them. Without `protocol`, nothing changes.
+- **`GET /api/v1/agents/summary` and `aegis_agent_requests_total`:** MCP, A2A and agent traffic since start (methods and tools, who calls, errors and blocks), requests for agent discovery files (`/.well-known/agent-card.json`, `/llms.txt`, and so on) on any route, and the `Signature-Agent` addresses seen, with whether you already trust each one. Everything is kept in memory with fixed limits, and nothing is fetched from those addresses.
+- **Which Aegis is this?** The Console header, login page and browser tab now say which server you are on: an optional name (`AEGIS_UI_INSTANCE_NAME`) and a coloured environment badge (`AEGIS_UI_INSTANCE_ENV`: prod, staging, dev or test). Without them it shows the domains this Aegis protects, hover for the full list. The login page shows only the name, never the domains.
+- **Bot signatures:** a plain-words explanation of where a bot's key directory lives, a link to Cloudflare Radar's verified bots directory, and a one-click starter for OpenAI ChatGPT Agent.
+- **`aegis validate --config <file>`:** checks a config file (typos, bad routes, rule expressions, and the usual warnings) without starting Aegis or opening any port. Add `--strict` to fail on warnings too, or `--json` for scripts. It does not need the key or token files to exist yet.
+- **`aegis init-config --from <starter> --out <file> [--if-missing]`:** copies a starter config into a writable folder (such as a Docker volume) as Aegis's own user, so you no longer need a separate `busybox` container to seed it. With `--if-missing`, edits you made in the Console survive a redeploy.
+- **Case-insensitive rule matching:** rule expressions can now use CEL's standard string functions, for example `req.ua.lowerAscii().contains("bot")`.
+- **Request method and path on events (off by default):** set `events.record_requests: true` (applies on reload, or switch it on in the Console's event history settings) and each event records the HTTP method and the path (never the query string, so tokens passed as query parameters are not stored; cut at 256 bytes). The Events page shows it under the domain, in the details panel, and in search. It is off by default because paths can hold identifiers.
+
+### Changed
+- The console's name badge no longer says "No domains set up yet." on the login page, where the domains are not known.
+- The Console uses the Aegis rotating-rings mark (header, login, browser tab icon) instead of a generic shield.
+- **Events page:** a firewall (WAF) rule list is no longer cut off at the right edge, and a "watch only" request that was let through is labelled as such, so it no longer looks like it was both denied and allowed.
+
 ## [0.5.2] - 2026-12-10
 
 ### Added
 - **Domains in the menu:** shows how many domains you have, with a warning sign when a web address needs attention, so you do not have to open the page to find out.
 - **A clearer Add site form:** it asks where your website is hosted, explains each box in plain words, refuses a website address that is mistyped or is your own domain (checked with validator.js), and lists what to do after saving.
-
-### Fixed
-- **Honeypot bans show as Auto:** the example honeypot now marks its bans as automatic, like the router-log reader, so they rank below safelists and never replace a ban you made.
 
 ### Changed (check these when upgrading)
 - **Grafana is optional:** the compose files no longer start it. To keep it, set `COMPOSE_PROFILES=grafana` in `.env`, or add `--profile grafana` to the `docker compose` command.

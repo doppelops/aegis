@@ -345,6 +345,29 @@ export function EventHistoryPanel({ draft, canPrune = false, onChange, onEventsP
         </Stack>
       </Card>
 
+      <Card withBorder padding="md">
+        <Group justify="space-between" align="flex-start" wrap="wrap" gap="sm">
+          <div>
+            <Text fw={600}>Request method &amp; path</Text>
+            <Text size="xs" c="dimmed">
+              Show which page each event was for, for example <Code>GET /checkout</Code>. The query string (everything after <Code>?</Code>) is
+              never kept. Off by default because a path can contain names or other identifiers. Applies immediately on Save &amp; Apply.
+            </Text>
+          </div>
+          <Switch
+            label="Record request method & path"
+            checked={Boolean(draft.events?.record_requests)}
+            onChange={(e) => {
+              const v = e.currentTarget.checked;
+              onChange((c) => {
+                if (!c.events) c.events = {};
+                c.events.record_requests = v;
+              });
+            }}
+          />
+        </Group>
+      </Card>
+
       {isPersistent && (
         <Card withBorder padding="md">
           <Stack gap="md">

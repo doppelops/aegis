@@ -56,6 +56,71 @@ See [Putting a site behind Aegis](../../docs/ADDING_A_SITE.md). In short:
 3. Detach any Pages custom domain or Worker route that still serves the hostname.
 4. Run `aegisctl check <host>` (or use the console's check button) to confirm the traffic reaches Aegis.
 
+## Adding Aegis to an existing Docker Compose stack
+
+You do not have to use this folder's `compose.yml`. To put Aegis in front of an app that already has
+its own compose file, add these services to it. The points below are the ones that tend to go wrong.
+
+```yaml
+networks:
+  edge:                          # Aegis and the tunnel or reverse proxy; the app joins it too
+    enable_ipv6: false
+    ipam:
+      config:
+        - subnet: 10.213.78.0/24 # fixed, so trusted_proxies below can name it
+
+services:
+  aegis-config:                  # seeds the config once, then exits
+    image: ghcr.io/doppelops/aegis:${AEGIS_VERSION:-latest}
+    command: ["init-config", "--from", "/seed/aegis.yaml", "--out", "/var/lib/aegis/aegis.yaml", "--if-missing"]
+    restart: "no"
+    volumes:
+      - ./aegis.seed.yaml:/seed/aegis.yaml:ro
+      - aegis-data:/var/lib/aegis
+
+  aegis:
+    image: ghcr.io/doppelops/aegis:${AEGIS_VERSION:-latest}
+    command: ["--config", "/var/lib/aegis/aegis.yaml"]
+    restart: unless-stopped
+    depends_on:
+      aegis-config: {condition: service_completed_successfully}
+    volumes:
+      - aegis-data:/var/lib/aegis
+    networks:
+      edge:
+        aliases: [aegis-edge]    # the name the tunnel or reverse proxy sends traffic to
+      default: {}                # the network the app is already on
+
+volumes:
+  aegis-data:
+```
+
+(Add `aegis-init`, `aegis-admin-token` and `aegis-ui` from this folder's `compose.yml` for signing keys
+and the console; they work unchanged.)
+
+- **Seed the config without a helper container.** `aegis init-config --from <seed> --out <file> --if-missing`
+  copies the seed to a writable place the first time and does nothing afterwards, so settings saved from
+  the console survive a redeploy. The file is created with mode `0600`. The data volume (`/var/lib/aegis`)
+  is already owned by the container user; a new named volume mounted at `/etc/aegis` would belong to
+  root, and the copy would fail.
+- **Check the config before you deploy.** `docker run --rm -v "$PWD/aegis.seed.yaml:/c.yaml:ro" ghcr.io/doppelops/aegis:<version> validate --config /c.yaml`
+  reads the file and reports problems without starting anything or touching any key. Add `--strict` to
+  treat warnings as errors and `--json` for a machine-readable report.
+- **Keep `identity.trusted_proxies` exact.** If the reverse proxy or tunnel shares the app's `default`
+  network, a rollback (pointing the proxy back at the app) is instant, but the proxy then reaches Aegis
+  from a subnet you did not choose. Give Aegis and the proxy their own network with a fixed IPv4 subnet
+  and `enable_ipv6: false` (as `edge` above), point the proxy at the alias (`http://aegis-edge:8080`)
+  rather than the service name, and list exactly that subnet in `identity.trusted_proxies`. Anything
+  wider lets another container claim to be the proxy and set the client address.
+- **A missing console password must not stop your app.** Write the password as
+  `AEGIS_UI_PASSWORD: "${AEGIS_UI_PASSWORD:-}"`, not `${AEGIS_UI_PASSWORD:?...}`. With `:?`, a missing
+  value makes `docker compose up` fail for the whole stack. With `:-`, only `aegis-ui` refuses to start
+  (it will not run without a password unless you set `AEGIS_UI_ALLOW_ANONYMOUS=true` on a trusted LAN),
+  and your app and Aegis keep running.
+- **Name the console.** Set `AEGIS_UI_INSTANCE_NAME` (for example `shop prod`) and `AEGIS_UI_INSTANCE_ENV`
+  (`prod`, `staging`, `dev` or `test`) so the login page, the header and the browser tab say which
+  server you are on.
+
 ## Upgrading
 
 Set the new `AEGIS_VERSION` in `.env` and check out the same release (for the compose file and the

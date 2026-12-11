@@ -166,7 +166,8 @@ type RouteConfig struct {
 	StripRequestHeaders StringList `yaml:"strip_request_headers,omitempty" json:"strip_request_headers,omitempty" doc:"Request header names removed before proxying to this route's upstream (Host is not allowed)."`
 	DisplayName         string     `yaml:"display_name,omitempty" json:"display_name,omitempty" doc:"Name shown on this route's challenge page in place of the hostname. At most 64 characters."`
 	Enforcement         string     `yaml:"enforcement,omitempty" json:"enforcement,omitempty" doc:"Optional route mode: shadow makes the site watch-only (nothing on it is challenged or blocked, whatever the profile or rules say); enforce overrides global and profile shadow. Empty inherits."`
-	WAF                 string     `yaml:"waf,omitempty" json:"waf,omitempty" doc:"Web application firewall on this route when waf.enabled is true: off, observe or enforce. Empty uses waf.mode."`
+	WAF                 string     `yaml:"waf,omitempty" json:"waf,omitempty" doc:"Web application firewall on this route when waf.enabled is true: off, observe or enforce. Empty uses waf.mode, except on a route whose protocol is mcp, a2a or agent, where it means off (set observe or enforce to turn it on)."`
+	Protocol            string     `yaml:"protocol,omitempty" json:"protocol,omitempty" doc:"What this route serves: web (default, browsers), mcp (Model Context Protocol), a2a (Agent2Agent) or agent (another machine-to-machine API). On mcp, a2a and agent routes a challenge or block is answered with JSON (HTTP 429 with Retry-After, or 403), never an HTML page; the firewall is off unless waf is set; and Aegis reads the JSON-RPC method and tool name (never the arguments) to show in the Agents summary."`
 }
 
 // IdentityConfig defines trusted proxy boundaries and client metadata extraction.
@@ -288,7 +289,7 @@ type RedisStoreConfig struct {
 // FeedConfig defines an inline, local file, or remote HTTP CIDR/JSON feed entry.
 type FeedConfig struct {
 	Name               string     `yaml:"name" json:"name" doc:"Feed name (defaults to preset name when preset is set)."`
-	Preset             string     `yaml:"preset" json:"preset" doc:"Built-in feed preset. Verified crawlers: googlebot, bingbot, applebot, openai-searchbot (default kind: safelist, 12h refresh) and openai-gptbot, openai-chatgpt-user (require explicit kind). Public threat blocklists: spamhaus-drop, spamhaus-dropv6, emergingthreats-compromised, cins-army (default kind: blocklist, 6h refresh). Hosting and cloud networks: datacenters-ipv4, server-ips (IPv4, default kind: datacenter, 12h refresh)."`
+	Preset             string     `yaml:"preset" json:"preset" doc:"Built-in feed preset. Verified crawlers: googlebot, bingbot, applebot, openai-searchbot, perplexitybot (default kind: safelist, 12h refresh) and openai-gptbot, openai-chatgpt-user, perplexity-user (require explicit kind). Public threat blocklists: spamhaus-drop, spamhaus-dropv6, emergingthreats-compromised, cins-army (default kind: blocklist, 6h refresh). Hosting and cloud networks: datacenters-ipv4, server-ips (IPv4, default kind: datacenter, 12h refresh)."`
 	Type               string     `yaml:"type" json:"type" doc:"Feed source type: inline, file, or http."`
 	Kind               string     `yaml:"kind" json:"kind" doc:"Feed kind: safelist (short-circuits ahead of policies/behavior), blocklist, challengelist, or datacenter."`
 	Path               string     `yaml:"path" json:"path" doc:"File path for file-backed feeds."`
@@ -359,7 +360,7 @@ type PoliciesConfig struct {
 // ProfileConfig groups enforcement mode, optional built-in presets, and ordered rules for a route profile.
 type ProfileConfig struct {
 	Enforcement string       `yaml:"enforcement" json:"enforcement" doc:"Profile enforcement override: enforce or shadow."`
-	Presets     StringList   `yaml:"presets" json:"presets" doc:"Optional built-in starter policy presets expanded after explicit rules (public-discovery, link-previews, common-probes, ai-scrapers)."`
+	Presets     StringList   `yaml:"presets" json:"presets" doc:"Optional built-in starter policy presets expanded after explicit rules (public-discovery, link-previews, common-probes, ai-scrapers, ai-training, agent-endpoints, datacenter-challenge)."`
 	Rules       []RuleConfig `yaml:"rules" json:"rules" doc:"Ordered structured/CEL policy rules."`
 }
 
@@ -387,15 +388,17 @@ type BehaviorConfig struct {
 
 // BucketConfig defines one leaky bucket counting requests, origin statuses, or challenge events per scope key.
 type BucketConfig struct {
-	Name        string   `yaml:"name" json:"name" doc:"Unique tag-safe bucket name (tag behavior:<name>)."`
-	Scope       string   `yaml:"scope" json:"scope" doc:"Aggregation key: ip, prefix, asn, ja4, or ip+ja4."`
-	Event       string   `yaml:"event" json:"event" doc:"Optional event counted: challenge.failed, challenge.abandoned, token.replayed, or verify.probe (a tokenless GET of the verify address: a weak link-scanner signal, so no ban_ttl)."`
-	MatchStatus []int    `yaml:"match_status" json:"match_status" doc:"Optional origin HTTP statuses counted (exclusive with event; proxy mode only)."`
-	Window      Duration `yaml:"window" json:"window" doc:"Leak window: limit events drain per window."`
-	Limit       int      `yaml:"limit" json:"limit" doc:"Events per window tolerated before the bucket trips (0 allowed for token.replayed to trip on first replay)."`
-	ScoreDelta  int      `yaml:"score_delta" json:"score_delta" doc:"Score added while the bucket is tripped."`
-	BypassPass  bool     `yaml:"bypass_pass" json:"bypass_pass" doc:"When true, a tripped bucket overrides valid aegis_pass cookies (closes solve-once, scrape-fast)."`
-	BanTTL      Duration `yaml:"ban_ttl" json:"ban_ttl" doc:"Optional automated ban TTL persisted asynchronously to StateStore (scope ip on token.replayed or challenge.failed only; ADR-0002)."`
+	Name            string     `yaml:"name" json:"name" doc:"Unique tag-safe bucket name (tag behavior:<name>)."`
+	Scope           string     `yaml:"scope" json:"scope" doc:"Aggregation key: ip, prefix, asn, ja4, ip+ja4, or mcp_session (the Mcp-Session-Id header, hashed; a client without one counts by IP). mcp_session works only on request-counting buckets and cannot set ban_ttl."`
+	Event           string     `yaml:"event" json:"event" doc:"Optional event counted: challenge.failed, challenge.abandoned, token.replayed, or verify.probe (a tokenless GET of the verify address: a weak link-scanner signal, so no ban_ttl)."`
+	MatchMCPMethods StringList `yaml:"match_mcp_methods,omitempty" json:"match_mcp_methods,omitempty" doc:"Optional: count only requests to an mcp, a2a or agent site whose JSON-RPC method is one of these (for example tools/call). Request-counting buckets only."`
+	MatchMCPTools   StringList `yaml:"match_mcp_tools,omitempty" json:"match_mcp_tools,omitempty" doc:"Optional: count only tools/call and prompts/get requests for one of these tool or prompt names. Request-counting buckets only."`
+	MatchStatus     []int      `yaml:"match_status" json:"match_status" doc:"Optional origin HTTP statuses counted (exclusive with event; proxy mode only)."`
+	Window          Duration   `yaml:"window" json:"window" doc:"Leak window: limit events drain per window."`
+	Limit           int        `yaml:"limit" json:"limit" doc:"Events per window tolerated before the bucket trips (0 allowed for token.replayed to trip on first replay)."`
+	ScoreDelta      int        `yaml:"score_delta" json:"score_delta" doc:"Score added while the bucket is tripped."`
+	BypassPass      bool       `yaml:"bypass_pass" json:"bypass_pass" doc:"When true, a tripped bucket overrides valid aegis_pass cookies (closes solve-once, scrape-fast)."`
+	BanTTL          Duration   `yaml:"ban_ttl" json:"ban_ttl" doc:"Optional automated ban TTL persisted asynchronously to StateStore (scope ip on token.replayed or challenge.failed only; ADR-0002)."`
 }
 
 // MarshalYAML serializes cfg to canonical YAML accepted by Decode.
@@ -621,7 +624,7 @@ func (c Config) scoringPolicy() engine.ScoringPolicy {
 func (c Config) ToRuntimeSnapshot() engine.RuntimeSnapshot {
 	routes := make([]engine.Route, 0, len(c.Server.Proxy.Routes))
 	for _, rt := range c.Server.Proxy.Routes {
-		routes = append(routes, engine.Route{Name: rt.Name, Hosts: rt.Hosts, Paths: rt.Paths, Upstream: rt.Upstream, Profile: rt.Profile, RewriteHost: rt.RewriteHost, StripRequestHeaders: rt.StripRequestHeaders, Enforcement: engine.Mode(rt.Enforcement)})
+		routes = append(routes, engine.Route{Name: rt.Name, Hosts: rt.Hosts, Paths: rt.Paths, Upstream: rt.Upstream, Profile: rt.Profile, RewriteHost: rt.RewriteHost, StripRequestHeaders: rt.StripRequestHeaders, Enforcement: engine.Mode(rt.Enforcement), Protocol: rt.Protocol})
 	}
 	baseURL, _ := ValidateChallengeBaseURL(c.Server.ForwardAuth.ChallengeBaseURL)
 	return engine.RuntimeSnapshot{

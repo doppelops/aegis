@@ -39,8 +39,11 @@ func (h *Handler) SetFirewall(fw Firewall, mode string, routes []config.RouteCon
 	}
 	s := &wafState{fw: fw, mode: mode, routes: make(map[string]string)}
 	for _, rt := range routes {
-		if rt.WAF != "" {
+		switch {
+		case rt.WAF != "":
 			s.routes[rt.Name] = rt.WAF
+		case engine.ProtocolIsAgent(rt.Protocol):
+			s.routes[rt.Name] = "off" // JSON-RPC and streamed bodies trip rules written for web forms
 		}
 	}
 	h.firewall.Store(s)

@@ -94,6 +94,10 @@ type RequestMeta struct {
 	Route, Profile    string // matched route name and its policy profile ("" selects "default")
 	PassTier          Action // challenge tier cleared by a valid, binding-matched pass token ("" if none)
 	PassDifficulty    int    // proof-of-work bits that pass was earned with; 0 if it does not say
+	Protocol          string // route protocol: web (or empty), mcp, a2a or agent
+	MCPMethod         string // JSON-RPC method of an agent route request, when known before the policy runs
+	MCPTool           string // tool or prompt name of a tools/call or prompts/get request
+	MCPSessionHash    string // salted hash of Mcp-Session-Id; never the raw value
 }
 
 // IdentityExtractor derives normalized, trust-boundary-aware client attributes from a request.
@@ -218,7 +222,13 @@ type Route struct {
 	// shadow-only (a site being watched never blocks); ModeEnforce overrides global and profile shadow,
 	// while a rule's own mode still applies. Empty inherits.
 	Enforcement Mode
+	// Protocol is what the route serves: "" or "web", "mcp", "a2a" or "agent" (see ProtocolIsAgent).
+	Protocol string
 }
+
+// ProtocolIsAgent reports whether a route protocol is machine-to-machine (mcp, a2a or agent), where
+// answers must be JSON and never an HTML challenge page.
+func ProtocolIsAgent(p string) bool { return p == "mcp" || p == "a2a" || p == "agent" }
 
 // RuntimeSnapshot carries reloadable routing, scoring, enforcement, and forward-auth state.
 type RuntimeSnapshot struct {

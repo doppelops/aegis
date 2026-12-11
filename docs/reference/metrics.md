@@ -6,6 +6,7 @@ Generated directly from `internal/telemetry.NewMetrics()`. All labels are bounde
 
 | Metric | Type | Labels | Description |
 | :--- | :--- | :--- | :--- |
+| `aegis_agent_requests_total` | `counter` | `method`, `protocol`, `status_class` | Requests on mcp, a2a and agent routes and agent discovery paths, by protocol, method (a fixed list of standard MCP and A2A method names, else other) and status class. |
 | `aegis_automation_detected_total` | `counter` | `mode` | Total proof-of-work answers that looked like an automated browser, by challenge.automation.mode (observe lets them through). |
 | `aegis_behavior_auto_bans_total` | `counter` | `bucket` | Total automated persistent bans enqueued by configured behavioral bucket. |
 | `aegis_behavior_evictions_total` | `counter` | — | Total behavioral bucket entries evicted because a shard reached its behavior.max_entries share. |
@@ -36,6 +37,7 @@ Generated directly from `internal/telemetry.NewMetrics()`. All labels are bounde
 | `aegis_token_binding_weak` | `gauge` | — | 1 when static config degrades token binding to header-only (ADR-0003). |
 | `aegis_token_weak_bindings_total` | `counter` | — | Total pass tokens minted with zero non-empty network/TLS binding signals (ADR-0003). |
 | `aegis_tokens_total` | `counter` | `outcome` | Total aegis_pass cookie verification outcomes. |
+| `aegis_traffic_requests_total` | `counter` | `class`, `verified` | Requests that reached a site, by the kind of client they looked like (browser, search-crawler, ai-assistant, ai-training, signed-bot, agent, link-preview, script, automation, bot or unknown) and whether a signature or a published address list backed the label. |
 | `aegis_untrusted_client_ip_header_total` | `counter` | — | Total requests from a peer outside identity.trusted_proxies carrying a configured client_ip_headers header (ignored). |
 | `aegis_waf_requests_total` | `counter` | `result` | Total requests checked by the web application firewall, by result: pass, observed (would be blocked), blocked or error. |
 | `aegis_web_bot_auth_refresh_errors_total` | `counter` | `directory` | Total fail-open Web Bot Auth JWK directory refresh errors by configured directory name. |

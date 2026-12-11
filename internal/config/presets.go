@@ -6,7 +6,7 @@ import (
 )
 
 // PresetNames lists the supported built-in starter policy presets in documentation order.
-var PresetNames = []string{"public-discovery", "link-previews", "common-probes", "ai-scrapers", "datacenter-challenge"}
+var PresetNames = []string{"public-discovery", "link-previews", "common-probes", "ai-scrapers", "ai-training", "agent-endpoints", "datacenter-challenge"}
 
 var builtinPresets = map[string][]RuleConfig{
 	// Visitors from hosting and cloud networks solve a proof of work: this +25 plus the datacenter
@@ -58,6 +58,24 @@ var builtinPresets = map[string][]RuleConfig{
 				"/phpmyadmin/*", "/phpMyAdmin/*", "/pma/*", "/actuator/*", "/cgi-bin/*",
 			},
 			Action: "deny",
+		},
+	},
+	// Agent and discovery addresses skip the challenge, but hard denies, blocklists and behavior limits still apply
+	// (unlike "allow"). Meant for a profile on an MCP, A2A or agent site.
+	"agent-endpoints": {
+		{
+			ID:     "preset:agent-endpoints:paths",
+			Paths:  StringList{"/mcp", "/mcp/*", "/a2a", "/a2a/*", "/.well-known/*", "/llms.txt", "/openapi.json", "/agent-skills/*"},
+			Action: "skip_challenge",
+		},
+	},
+	// Bulk AI training crawlers solve a proof of work. Search crawlers and assistants that fetch a page for a
+	// person (ChatGPT-User, Claude-User, Perplexity-User) are not matched. "ai-scrapers" stays as it was.
+	"ai-training": {
+		{
+			ID:     "preset:ai-training:crawlers",
+			Weight: 55,
+			CEL:    `regex(req.ua, "(?i)(GPTBot|ClaudeBot|CCBot|Bytespider|Amazonbot|Meta-ExternalAgent)")`,
 		},
 	},
 	"ai-scrapers": {

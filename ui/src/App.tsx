@@ -26,6 +26,7 @@ import {
   IconActivity,
   IconBan,
   IconBug,
+  IconRobot,
   IconCode,
   IconDashboard,
   IconGavel,
@@ -35,7 +36,6 @@ import {
   IconNetwork,
   IconPlugConnected,
   IconRoute,
-  IconShieldCheck,
   IconShieldCog,
   IconWorld,
   IconAlertTriangle,
@@ -57,17 +57,20 @@ import { EventsPage } from './pages/EventsPage';
 import { DecisionsPage } from './pages/DecisionsPage';
 import { ExplainPage } from './pages/ExplainPage';
 import { SitesPage, SiteIntent } from './pages/SitesPage';
+import { AgentsPage } from './pages/AgentsPage';
 import { DomainsPage } from './pages/DomainsPage';
 import { PoliciesPage } from './pages/PoliciesPage';
 import { ProtectionPage, ProtectionTab } from './pages/ProtectionPage';
 import { ProxyIdentityPage } from './pages/ProxyIdentityPage';
 import { IntegrationsPage, IntegrationsTab } from './pages/IntegrationsPage';
 import { ConfigPage } from './pages/ConfigPage';
+import { AegisMark } from './components/AegisMark';
+import { InstanceLabel, instanceLabel } from './components/InstanceLabel';
 import { ThemePicker } from './components/ThemePicker';
 import { PasskeysModal } from './components/PasskeysModal';
 import { ThemeId } from './themes';
 import { isCatchAllHosts } from './utils/catchAll';
-import { attentionCount, domainCount } from './utils/domains';
+import { attentionCount, domainCount, protectedDomains } from './utils/domains';
 import { getPasskeyAssertion, passkeySupported } from './utils/webauthn';
 
 interface AppProps {
@@ -80,6 +83,7 @@ type TabKey =
   | 'events'
   | 'decisions'
   | 'explain'
+  | 'agents'
   | 'sites'
   | 'domains'
   | 'profiles'
@@ -431,7 +435,7 @@ export function App({ themeId, onThemeChange }: AppProps) {
   }, [draftCfg, status]);
   // The menu shows how many domains there are, like the other menu numbers, and a warning sign when
   // some need attention. Same report and 7-day window as the Domains page, so the two agree.
-  const [domainMenu, setDomainMenu] = useState({ total: 0, attention: 0 });
+  const [domainMenu, setDomainMenu] = useState<{ total: number; attention: number; names: string[] }>({ total: 0, attention: 0, names: [] });
   useEffect(() => {
     if (!liveCfg) return;
     const controller = new AbortController();
@@ -439,7 +443,7 @@ export function App({ themeId, onThemeChange }: AppProps) {
       const now = Date.now();
       api
         .getDomains({ since: new Date(now - 7 * 24 * 60 * 60 * 1000).toISOString(), until: new Date(now).toISOString() }, controller.signal)
-        .then((report) => setDomainMenu({ total: domainCount(report), attention: attentionCount(report) }))
+        .then((report) => setDomainMenu({ total: domainCount(report), attention: attentionCount(report), names: protectedDomains(report) }))
         .catch(() => {
           // The badge is a hint: the Domains page reports load errors itself.
         });
@@ -451,6 +455,10 @@ export function App({ themeId, onThemeChange }: AppProps) {
       window.clearInterval(timer);
     };
   }, [liveCfg]);
+  // The browser tab says which Aegis this is, so several open consoles can be told apart.
+  useEffect(() => {
+    document.title = `${instanceLabel(auth?.instance_name, domainMenu.names, window.location.host)} — Aegis`;
+  }, [auth?.instance_name, domainMenu.names]);
   const catchAllRoutes = useMemo(() => {
     const names = new Set<string>();
     for (const r of draftCfg?.server?.proxy?.routes ?? []) {
@@ -473,9 +481,13 @@ export function App({ themeId, onThemeChange }: AppProps) {
           <form onSubmit={handleLogin}>
             <Stack gap="md">
               <Group gap="xs">
-                <IconShieldCheck size={28} color="var(--mantine-primary-color-filled)" />
+                <AegisMark size={32} />
                 <Title order={3}>Aegis Console</Title>
               </Group>
+              <Stack gap={4}>
+                <Text size="xs" c="dimmed">You are signing in to:</Text>
+                <InstanceLabel name={auth.instance_name} env={auth.instance_env} host={window.location.host} />
+              </Stack>
               <Text size="sm" c="dimmed">
                 Sign in to manage sites, rules, live events, and bans.
               </Text>
@@ -549,6 +561,7 @@ export function App({ themeId, onThemeChange }: AppProps) {
     { key: 'overview', label: 'Overview', icon: <IconDashboard size={18} /> },
     { key: 'events', label: 'Events', icon: <IconActivity size={18} />, badge: events.length },
     { key: 'decisions', label: 'Bans & blocks', icon: <IconBan size={18} />, badge: decisions.length, badgeColor: 'red' },
+    { key: 'agents', label: 'Traffic & agents', icon: <IconRobot size={18} /> },
     { key: 'explain', label: 'Test request', icon: <IconBug size={18} /> },
   ];
 
@@ -619,8 +632,9 @@ export function App({ themeId, onThemeChange }: AppProps) {
         <Group h="100%" px="md" justify="space-between">
           <Group gap="sm">
             <Burger opened={opened} onClick={toggle} hiddenFrom="sm" size="sm" />
-            <IconShieldCheck size={24} color="var(--mantine-primary-color-filled)" />
-            <Title order={4}>Aegis Console</Title>
+            <AegisMark size={28} />
+            <Title order={4} visibleFrom="md">Aegis Console</Title>
+            <InstanceLabel name={auth?.instance_name} env={auth?.instance_env} domains={domainMenu.names} host={window.location.host} />
             {status && (
               <>
                 <Badge color={status.ready ? 'teal' : 'red'} variant="dot" size="sm">
@@ -784,6 +798,18 @@ export function App({ themeId, onThemeChange }: AppProps) {
               onDiscard={discardDraft}
               onOpenEvents={openSiteEvents}
               onOpenProfile={openProfile}
+            />
+          )}
+          {tab === 'agents' && (
+            <AgentsPage
+              isAdmin={isAdmin}
+              draft={draftCfg}
+              onChange={updateDraft}
+              onOpenSites={() => setTab('sites')}
+              onOpenBotSignatures={() => {
+                setProtectionTab('bots');
+                setTab('protection');
+              }}
             />
           )}
           {tab === 'domains' && (

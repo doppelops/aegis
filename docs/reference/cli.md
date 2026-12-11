@@ -2,7 +2,7 @@
 
 # Aegis CLI Reference
 
-Generated directly from `aegis --help`, `aegis keygen --help`, and `aegisctl --help`.
+Generated directly from `aegis --help`, `aegis keygen --help`, `aegis validate --help`, `aegis init-config --help`, and `aegisctl --help`.
 
 ## `aegis`
 
@@ -48,6 +48,30 @@ Usage of aegis keygen:
     	generate a 256-bit hex secret instead of keys.json (for passwords and API keys)
   -valid-for duration
     	leaf certificate validity duration for --mtls (default 8760h / 365d) (default 8760h0m0s)
+```
+
+## `aegis validate`
+
+```text
+Usage of aegis validate:
+  -config string
+    	path to aegis.yaml (or AEGIS_CONFIG)
+  -json
+    	print {"valid":...,"error":...,"warnings":[...]} instead of text
+  -strict
+    	exit non-zero when there are warnings, not only errors
+```
+
+## `aegis init-config`
+
+```text
+Usage of aegis init-config:
+  -from string
+    	starter config to copy (a regular file, at most 1 MiB)
+  -if-missing
+    	do nothing when --out already exists, so edits survive a redeploy
+  -out string
+    	where to write the config (written with 0600 permissions)
 ```
 
 ## `aegisctl`

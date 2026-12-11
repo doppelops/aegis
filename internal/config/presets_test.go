@@ -37,6 +37,13 @@ server:
 	if _, err := config.Decode(strings.NewReader(base + "policies:\n  profiles:\n    web:\n      presets: [public-discovery, link-previews, common-probes, ai-scrapers]\nchallenge:\n  token:\n    signing_keys_file: /etc/aegis/keys.json\n")); err != nil {
 		t.Fatalf("all presets with signing_keys_file failed: %v", err)
 	}
+	// agent-endpoints only skips challenges; ai-training can issue them, so it needs the keys too.
+	if _, err := config.Decode(strings.NewReader(base + "policies:\n  profiles:\n    web:\n      presets: [agent-endpoints]\n")); err != nil {
+		t.Fatalf("agent-endpoints failed validation: %v", err)
+	}
+	if _, err := config.Decode(strings.NewReader(base + "policies:\n  profiles:\n    web:\n      presets: [ai-training]\n")); err == nil || !strings.Contains(err.Error(), "signing_keys_file") {
+		t.Fatalf("ai-training without signing_keys_file err = %v, want signing_keys_file error", err)
+	}
 	// Rule ID colliding with an expanded preset rule ID fails closed.
 	if _, err := config.Decode(strings.NewReader(base + "policies:\n  profiles:\n    web:\n      presets: [common-probes]\n      rules:\n        - id: \"preset:common-probes:paths\"\n          paths: [\"/x\"]\n          action: deny\n")); err == nil || !strings.Contains(err.Error(), "duplicate rule id") {
 		t.Fatalf("duplicate preset rule id err = %v, want duplicate rule id", err)

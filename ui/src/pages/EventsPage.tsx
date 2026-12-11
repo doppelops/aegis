@@ -51,6 +51,7 @@ import {
 } from '../api/configTypes';
 import { EventCountsChart } from '../components/EventCountsChart';
 import { PageHeader } from '../components/PageHeader';
+import { trafficMeta } from '../utils/traffic';
 
 interface Props {
   events: AegisEvent[];
@@ -102,7 +103,7 @@ function toDatetimeLocal(date: Date): string {
 }
 
 function eventDedupKey(ev: AegisEvent): string {
-  return `${ev.timestamp}|${ev.kind}|${ev.client_ip ?? ''}|${ev.route ?? ''}|${ev.host ?? ''}|${ev.score}`;
+  return `${ev.timestamp}|${ev.kind}|${ev.client_ip ?? ''}|${ev.route ?? ''}|${ev.host ?? ''}|${ev.method ?? ''}|${ev.path ?? ''}|${ev.score}`;
 }
 
 function formatEventTime(iso: string, showDate: boolean): string {
@@ -154,11 +155,11 @@ function renderEventReason(reason?: string, mode?: string) {
   const tag = reasonBadge(reason, mode);
   if (tag) {
     const content = (
-      <Group gap={6} wrap="nowrap" maw={240}>
+      <Group gap={6} wrap="wrap" maw={300}>
         <Badge size="xs" variant="light" color={tag.color} style={{ flexShrink: 0 }}>
           {tag.label}
         </Badge>
-        <Text size="xs" c="dimmed" truncate="end">
+        <Text size="xs" c="dimmed" style={{ overflowWrap: 'anywhere' }}>
           {tag.detail || '-'}
         </Text>
       </Group>
@@ -501,6 +502,8 @@ export function EventsPage({
         (ev.client_ip ?? '').toLowerCase().includes(q) ||
         (ev.route ?? '').toLowerCase().includes(q) ||
         (ev.reason ?? '').toLowerCase().includes(q) ||
+        (ev.path ?? '').toLowerCase().includes(q) ||
+        (q.length >= 3 && trafficMeta(ev.traffic ?? '').label.toLowerCase().includes(q)) ||
         (ev.ja4 ?? '').toLowerCase().includes(q) ||
         (ev.country ?? '').toLowerCase() === q ||
         (ev.asn ? `as${ev.asn}` : '').includes(q) ||
@@ -624,7 +627,7 @@ export function EventsPage({
         <Group gap="sm" wrap="wrap" align="center">
           <TextInput
             style={{ flex: 1, minWidth: 200 }}
-            placeholder="Search IP, ASN, org, datacenter, JA4, country, or reason..."
+            placeholder="Search IP, ASN, org, client type, datacenter, JA4, country, or reason..."
             leftSection={<IconSearch size={16} />}
             value={query}
             onChange={(e) => setQuery(e.currentTarget.value)}
@@ -731,6 +734,14 @@ export function EventsPage({
                         </Table.Td>
                         <Table.Td>
                           {ev.host ? <Code>{ev.host}</Code> : <Text size="xs" c="dimmed">-</Text>}
+                          {ev.path && (
+                            <Tooltip label={`${ev.method ?? ''} ${ev.path}`.trim()} withArrow>
+                              <Text size="xs" c="dimmed" ff="monospace" truncate="end" maw={220}>
+                                {ev.method ? `${ev.method} ` : ''}
+                                {ev.path}
+                              </Text>
+                            </Tooltip>
+                          )}
                         </Table.Td>
                         <Table.Td style={{ whiteSpace: 'nowrap' }}>
                           <Code>{ev.client_ip || '-'}</Code>
@@ -751,6 +762,13 @@ export function EventsPage({
                               <Badge size="xs" variant="light" color="violet" style={{ flexShrink: 0 }}>
                                 DC
                               </Badge>
+                            )}
+                            {ev.traffic && ev.traffic !== 'unknown' && (
+                              <Tooltip label={trafficMeta(ev.traffic).tip} withArrow multiline w={240}>
+                                <Badge size="xs" variant="light" color={trafficMeta(ev.traffic).color} style={{ flexShrink: 0 }}>
+                                  {trafficMeta(ev.traffic).label}
+                                </Badge>
+                              </Tooltip>
                             )}
                             {ev.country && (
                               <Text size="xs" c="dimmed">
@@ -776,6 +794,13 @@ export function EventsPage({
                             </Badge>
                           ) : (
                             <Text size="xs" c="dimmed">-</Text>
+                          )}
+                          {ev.mode === 'shadow' && ev.kind === 'request.denied' && (
+                            <Tooltip label="Watch only: this request was let through. It is also listed as allowed." withArrow>
+                              <Badge size="xs" color="yellow" variant="light" ml={4} style={{ minWidth: 'max-content' }}>
+                                watch only
+                              </Badge>
+                            </Tooltip>
                           )}
                         </Table.Td>
                         <Table.Td>
@@ -879,6 +904,15 @@ export function EventsPage({
                   <Text size="xs" c="dimmed">Domain</Text>
                   <Code>{selectedEvent.host || '-'}</Code>
                 </div>
+                {selectedEvent.path && (
+                  <div style={{ gridColumn: '1 / -1' }}>
+                    <Text size="xs" c="dimmed">Request</Text>
+                    <Code style={{ overflowWrap: 'anywhere' }}>
+                      {selectedEvent.method ? `${selectedEvent.method} ` : ''}
+                      {selectedEvent.path}
+                    </Code>
+                  </div>
+                )}
                 <div>
                   <Text size="xs" c="dimmed">Site</Text>
                   <Group gap={4}>
@@ -919,6 +953,14 @@ export function EventsPage({
                     <Group justify="space-between" wrap="nowrap" gap="sm">
                       <Text size="xs" c="dimmed">Network org</Text>
                       <Text size="xs" fw={500} ta="right">{selectedEvent.asn_org}</Text>
+                    </Group>
+                  )}
+                  {selectedEvent.traffic && (
+                    <Group justify="space-between">
+                      <Text size="xs" c="dimmed">Client type</Text>
+                      <Badge size="xs" variant="light" color={trafficMeta(selectedEvent.traffic).color}>
+                        {trafficMeta(selectedEvent.traffic).label}
+                      </Badge>
                     </Group>
                   )}
                   <Group justify="space-between">

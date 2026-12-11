@@ -16,6 +16,7 @@ import (
 	"github.com/google/cel-go/cel"
 	"github.com/google/cel-go/common/types"
 	"github.com/google/cel-go/common/types/ref"
+	"github.com/google/cel-go/ext"
 	"github.com/google/cel-go/interpreter"
 
 	"github.com/doppelops/aegis/internal/config"
@@ -74,7 +75,9 @@ func NewChecked(cfg config.PoliciesConfig, check func(anubisWeight int, hasDirec
 }
 
 // PrepareReload compiles every profile without touching active state and returns an infallible commit.
-func (e *Evaluator) PrepareReload(cfg config.PoliciesConfig) (func(), error) { return e.PrepareReloadChecked(cfg, nil) }
+func (e *Evaluator) PrepareReload(cfg config.PoliciesConfig) (func(), error) {
+	return e.PrepareReloadChecked(cfg, nil)
+}
 
 // PrepareReloadChecked compiles every profile and Anubis imports without mutating active state.
 func (e *Evaluator) PrepareReloadChecked(cfg config.PoliciesConfig, check func(anubisWeight int, hasDirectChallenge bool) error) (func(), error) {
@@ -297,6 +300,7 @@ func activation(snap *engine.EvalSnapshot) map[string]any {
 	return map[string]any{
 		"req.ip": ip, "req.prefix": prefix, "req.asn": uint64(m.ASN), "req.asn_org": m.ASNOrg, "req.country": m.Country,
 		"req.ja4": m.JA4, "req.host": m.Host, "req.method": m.Method, "req.path": m.Path, "req.ua": m.UserAgent,
+		"req.protocol": cmp.Or(m.Protocol, "web"), "req.mcp_method": m.MCPMethod, "req.mcp_tool": m.MCPTool,
 		"headers": headers, "tags": snap.Tags,
 	}
 }
@@ -397,11 +401,13 @@ func newEnv() (*cel.Env, error) {
 		cel.Variable("tags", cel.ListType(cel.StringType)),
 		cel.Variable("score", cel.IntType),
 	}
-	for _, v := range []string{"ip", "prefix", "country", "ja4", "host", "method", "path", "ua"} {
+	for _, v := range []string{"ip", "prefix", "country", "ja4", "host", "method", "path", "ua", "protocol", "mcp_method", "mcp_tool"} {
 		opts = append(opts, cel.Variable("req."+v, cel.StringType))
 	}
 	for _, h := range helpers {
 		opts = append(opts, h.decl())
 	}
+	// Standard CEL string helpers (lowerAscii, upperAscii, trim, split, ...) from cel-go itself.
+	opts = append(opts, ext.Strings())
 	return cel.NewEnv(opts...)
 }

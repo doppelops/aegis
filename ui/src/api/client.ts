@@ -98,6 +98,54 @@ export interface DomainsReport {
   truncated: number;
 }
 
+export type AgentProtocol = 'mcp' | 'a2a' | 'agent' | 'discovery';
+
+export interface AgentMethodRow {
+  protocol: AgentProtocol;
+  method: string;
+  tool?: string;
+  requests: number;
+  errors: number;
+  denied: number;
+  avg_ms: number;
+  last_seen: string;
+}
+
+export interface AgentCallerRow {
+  name: string;
+  signature_agent?: string;
+  verified: boolean;
+  asn: number;
+  asn_org?: string;
+  requests: number;
+  denied: number;
+  last_seen: string;
+}
+
+export interface SignatureAgentRow {
+  agent: string;
+  trusted: boolean;
+  verified: number;
+  unverified: number;
+  first_seen: string;
+  last_seen: string;
+}
+
+export interface TrafficRow {
+  class: string;
+  requests: number;
+  verified: number;
+}
+
+export interface AgentSummary {
+  since: string;
+  traffic?: TrafficRow[];
+  protocols: Partial<Record<AgentProtocol, number>>;
+  methods: AgentMethodRow[];
+  callers: AgentCallerRow[];
+  signature_agents: SignatureAgentRow[];
+}
+
 export interface RouteActivity {
   name: string;
   hosts: string[];
@@ -176,6 +224,8 @@ export interface AegisEvent {
   _seq?: number;
   kind: string;
   timestamp: string;
+  /** What kind of client the request looked like; see utils/traffic.ts. */
+  traffic?: string;
   client_ip?: string;
   prefix?: string;
   asn?: number;
@@ -185,6 +235,8 @@ export interface AegisEvent {
   ja4?: string;
   route?: string;
   host?: string;
+  method?: string;
+  path?: string;
   action?: string;
   mode?: string;
   score: number;
@@ -392,6 +444,9 @@ export interface AuthState {
   role?: 'admin' | 'read-only';
   via?: string;
   methods?: AuthMethods;
+  /** Optional name and environment (prod, staging, dev, test) the operator gave this Aegis. */
+  instance_name?: string;
+  instance_env?: string;
 }
 
 export class APIError extends Error {
@@ -532,6 +587,7 @@ export const api = {
     if (params?.listName) qs.set('list_name', params.listName);
     return reqJSON<CloudflareExport>(`/api/v1/export/cloudflare?${qs.toString()}`, { signal });
   },
+  getAgentsSummary: (signal?: AbortSignal) => reqJSON<AgentSummary>('/api/v1/agents/summary', { signal }),
   getDomains: (params?: { since?: string; until?: string }, signal?: AbortSignal) => {
     const qs = new URLSearchParams();
     if (params?.since) qs.set('since', params.since);

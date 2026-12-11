@@ -73,6 +73,10 @@ interface Props {
   onOpenProfile: (profileName: string) => void;
 }
 
+const PROTOCOL_LABELS = { mcp: 'MCP server', a2a: 'A2A agent', agent: 'Generic agent / API' } as const;
+
+const isAgentProtocol = (p: string | undefined): p is keyof typeof PROTOCOL_LABELS => p === 'mcp' || p === 'a2a' || p === 'agent';
+
 const splitLinesOrCommas = (s: string) =>
   s
     .split(/[\r\n,]+/)
@@ -114,6 +118,7 @@ export function SitesPage({
   const [rMode, setRMode] = useState<'' | 'enforce' | 'shadow'>('');
   const [rWaf, setRWaf] = useState<'' | 'off' | 'observe' | 'enforce'>('');
   const [rDisplay, setRDisplay] = useState('');
+  const [rProtocol, setRProtocol] = useState<NonNullable<RouteConfig['protocol']>>('');
   const [formErr, setFormErr] = useState<string | null>(null);
 
   const routes = draft?.server?.proxy?.routes ?? [];
@@ -199,6 +204,7 @@ export function SitesPage({
     setRMode('shadow');
     setRWaf('');
     setRDisplay('');
+    setRProtocol('');
     setFormErr(null);
     setConfirmDelete(false);
     setDrawerTab('routing');
@@ -219,6 +225,7 @@ export function SitesPage({
     setRMode(r.enforcement ?? '');
     setRWaf(r.waf ?? '');
     setRDisplay(r.display_name ?? '');
+    setRProtocol(r.protocol ?? '');
     setFormErr(null);
     setConfirmDelete(false);
     setDrawerTab('routing');
@@ -277,6 +284,7 @@ export function SitesPage({
     delete r.enforcement;
     delete r.waf;
     delete r.display_name;
+    delete r.protocol;
     delete r.strip_request_headers;
     delete r.hosts;
     delete r.paths;
@@ -284,6 +292,7 @@ export function SitesPage({
     if (rMode) r.enforcement = rMode;
     if (rWaf) r.waf = rWaf;
     if (rDisplay.trim()) r.display_name = rDisplay.trim();
+    if (rProtocol && rProtocol !== 'web') r.protocol = rProtocol;
     const strip = splitLinesOrCommas(rStrip);
     if (strip.length) r.strip_request_headers = strip;
     const hosts = splitLinesOrCommas(rHosts);
@@ -435,9 +444,18 @@ export function SitesPage({
                       </Table.Td>
                       <Table.Td>
                         <Stack gap={2}>
-                          <Text size="sm" fw={600}>
-                            {r.name}
-                          </Text>
+                          <Group gap={6} wrap="nowrap">
+                            <Text size="sm" fw={600}>
+                              {r.name}
+                            </Text>
+                            {isAgentProtocol(r.protocol) && (
+                              <Tooltip label={PROTOCOL_LABELS[r.protocol]} withArrow>
+                                <Badge size="xs" variant="light" color="grape">
+                                  {r.protocol.toUpperCase()}
+                                </Badge>
+                              </Tooltip>
+                            )}
+                          </Group>
                           {r.display_name && (
                             <Text size="xs" c="dimmed">
                               {r.display_name}
@@ -815,6 +833,31 @@ export function SitesPage({
                       onChange={(e) => setRPaths(e.currentTarget.value)}
                     />
                   </SimpleGrid>
+                  <Select
+                    label={
+                      <FieldLabel
+                        label="Endpoint type"
+                        tip="Tells Aegis what is behind this site. The config file calls it protocol."
+                      />
+                    }
+                    data={[
+                      { value: 'web', label: 'Standard website' },
+                      { value: 'mcp', label: 'MCP server' },
+                      { value: 'a2a', label: 'A2A agent' },
+                      { value: 'agent', label: 'Generic agent / API' },
+                    ]}
+                    value={rProtocol || 'web'}
+                    allowDeselect={false}
+                    onChange={(v) => setRProtocol(v === 'mcp' || v === 'a2a' || v === 'agent' ? v : '')}
+                  />
+                  {isAgentProtocol(rProtocol) && (
+                    <Alert color="grape" variant="light" py="xs">
+                      <Text size="xs">
+                        Never shows browser puzzles (returns JSON 429/403 instead), skips web-form firewall rules by default, and tracks
+                        methods and tools on the Traffic &amp; agents page.
+                      </Text>
+                    </Alert>
+                  )}
                   {editIdx === null && (
                     <Paper withBorder p="sm" radius="md">
                       <Text size="sm" fw={600} mb={4}>

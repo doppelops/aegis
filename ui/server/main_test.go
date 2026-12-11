@@ -442,3 +442,53 @@ func makeTestMTLS(t *testing.T) ([]byte, tls.Certificate, []byte, []byte) {
 	cliCertPEM, cliKeyPEM := issue(3, x509.ExtKeyUsageClientAuth, nil)
 	return caPEM, srvTLS, cliCertPEM, cliKeyPEM
 }
+
+func TestInstanceLabelIsShownBeforeLogin(t *testing.T) {
+	newSrv := func(name, env string) (*server, error) {
+		return newServer(config{
+			listen: "127.0.0.1:9095", aegisAddr: "http://127.0.0.1:9090", staticDir: t.TempDir(),
+			password: "op-pass-123", instanceName: name, instanceEnv: env,
+		}, nil)
+	}
+	srv, err := newSrv("  SparkFlights prod ", "PROD")
+	if err != nil {
+		t.Fatalf("newServer: %v", err)
+	}
+	defer func() { _ = srv.Close() }()
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:9095/auth/me", nil))
+	var me authMeResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &me); err != nil {
+		t.Fatal(err)
+	}
+	if me.Authenticated || me.InstanceName != "SparkFlights prod" || me.InstanceEnv != "prod" {
+		t.Fatalf("/auth/me = %+v, want the trimmed name and lower-case env before login", me)
+	}
+
+	unset, err := newSrv("", "")
+	if err != nil {
+		t.Fatalf("newServer: %v", err)
+	}
+	defer func() { _ = unset.Close() }()
+	rec = httptest.NewRecorder()
+	unset.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:9095/auth/me", nil))
+	if strings.Contains(rec.Body.String(), "instance_") {
+		t.Fatalf("unset label leaked into /auth/me: %s", rec.Body.String())
+	}
+
+	for _, bad := range [][2]string{{strings.Repeat("a", maxInstanceNameLen+1), ""}, {"bad\x1bname", ""}, {"ok", "production"}} {
+		if s, err := newSrv(bad[0], bad[1]); err == nil {
+			_ = s.Close()
+			t.Errorf("newServer(%q, %q) accepted a bad label", bad[0], bad[1])
+		}
+	}
+}
+
+func TestReadOnlyConsoleCanReadAgentsSummary(t *testing.T) {
+	if !roleAllowsAPI(roleReadOnly, http.MethodGet, "/api/v1/agents/summary") {
+		t.Fatal("a read-only console session must be able to read /api/v1/agents/summary")
+	}
+	if roleAllowsAPI(roleReadOnly, http.MethodPost, "/api/v1/agents/summary") {
+		t.Fatal("a read-only console session must not write")
+	}
+}

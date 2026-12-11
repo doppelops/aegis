@@ -87,6 +87,10 @@ func runCLI(args []string, getenv func(string) string, stdout, stderr io.Writer)
 			return errCloudflareSetupRemoved
 		case "version":
 			return runVersion(args[1:], stdout, stderr)
+		case "validate":
+			return runValidate(args[1:], getenv, stdout, stderr)
+		case "init-config":
+			return runInitConfig(args[1:], stdout, stderr)
 		}
 	}
 	cfg, err := parseFlags(args, getenv, stderr)
@@ -178,6 +182,7 @@ type runtimeState struct {
 	challenger    *challenge.Challenger
 	idExt         *identity.Extractor
 	stateStore    engine.StateStore
+	bus           *engine.EventBus // for settings a reload changes
 	proxyHandler  *proxy.Handler
 	faHandler     *forwardauth.Handler
 	publicHandler http.Handler
@@ -926,7 +931,7 @@ func newBusSinks(cfg config.Config, metrics *telemetry.Metrics, logger *slog.Log
 	evStores.alerts = alertDisp
 	ring.Seed(evStores.seed)
 	sinks := append([]engine.EventSink{ring, alertDisp}, evStores.busSinks()...)
-	return ring, engine.NewEventBus(0, metrics.IncEventsDropped, sinks...), nil
+	return ring, engine.NewEventBus(0, metrics.IncEventsDropped, sinks...).RecordRequests(cfg.Events.RecordRequests), nil
 }
 
 func (rt *runtimeState) attachRuntime(configPath string, watcher *fileWatcher, stores *eventStores, cfClient *cloudflare.Client) {
@@ -934,8 +939,9 @@ func (rt *runtimeState) attachRuntime(configPath string, watcher *fileWatcher, s
 	rt.setIngested, rt.setSiteHosts = stores.setIngested, stores.setSiteHosts
 }
 
-// applyHistory hands the reloaded settings the running history uses to it.
+// applyHistory hands the reloaded event settings (history, request recording) to what is running.
 func (rt *runtimeState) applyHistory(cfg config.Config) {
+	rt.bus.RecordRequests(cfg.Events.RecordRequests)
 	if rt.setIngested != nil {
 		rt.setIngested(cfg.Events.History.IngestedPolicy())
 	}
@@ -1084,7 +1090,7 @@ func buildProxy(ctx context.Context, cfg config.Config, metrics *telemetry.Metri
 	metrics.SetConfigReloadSuccess(time.Now())
 	return &runtimeState{
 		bootCfg: cfg, liveCfg: cfg, eng: eng, feedStore: feedStore, webBotAuth: wba, behavior: beh, loadTracker: loadTracker, policy: pol, tokenCodec: tokenCodec, challenger: chal, stateStore: st, idExt: idExt,
-		proxyHandler: px, faHandler: fa, publicHandler: pub, metrics: metrics, logger: logger, siteMonitor: mon,
+		proxyHandler: px, faHandler: fa, publicHandler: pub, metrics: metrics, logger: logger, siteMonitor: mon, bus: bus,
 	}, nil
 }
 

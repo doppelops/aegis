@@ -50,7 +50,8 @@ Generated from `internal/config.Config` and `config.Default()`. Unknown keys are
 | `server.proxy.routes[].strip_request_headers` | `[]string` | — | Request header names removed before proxying to this route's upstream (Host is not allowed). |
 | `server.proxy.routes[].display_name` | `string` | — | Name shown on this route's challenge page in place of the hostname. At most 64 characters. |
 | `server.proxy.routes[].enforcement` | `string` | — | Optional route mode: shadow makes the site watch-only (nothing on it is challenged or blocked, whatever the profile or rules say); enforce overrides global and profile shadow. Empty inherits. |
-| `server.proxy.routes[].waf` | `string` | — | Web application firewall on this route when waf.enabled is true: off, observe or enforce. Empty uses waf.mode. |
+| `server.proxy.routes[].waf` | `string` | — | Web application firewall on this route when waf.enabled is true: off, observe or enforce. Empty uses waf.mode, except on a route whose protocol is mcp, a2a or agent, where it means off (set observe or enforce to turn it on). |
+| `server.proxy.routes[].protocol` | `string` | — | What this route serves: web (default, browsers), mcp (Model Context Protocol), a2a (Agent2Agent) or agent (another machine-to-machine API). On mcp, a2a and agent routes a challenge or block is answered with JSON (HTTP 429 with Retry-After, or 403), never an HTML page; the firewall is off unless waf is set; and Aegis reads the JSON-RPC method and tool name (never the arguments) to show in the Agents summary. |
 | `server.forward_auth` | `object` | — | Forward-auth endpoint path and redirect challenge settings. |
 | `server.forward_auth.auth_path` | `string` | `"/_aegis/auth"` | Forward-auth verification path. |
 | `server.forward_auth.challenge_base_url` | `string` | `""` | Public base URL (https:// or loopback http://) for forward-auth challenge redirects. |
@@ -143,7 +144,7 @@ Generated from `internal/config.Config` and `config.Default()`. Unknown keys are
 | `store.redis.sync_interval` | `duration` | `"30s"` | Background HSCAN reconciliation interval across replicas [1s,10m] (default 30s). |
 | `feeds` | `[]object` | `[]` | Inline, file, or remote HTTP CIDR/JSON reputation lists. |
 | `feeds[].name` | `string` | — | Feed name (defaults to preset name when preset is set). |
-| `feeds[].preset` | `string` | — | Built-in feed preset. Verified crawlers: googlebot, bingbot, applebot, openai-searchbot (default kind: safelist, 12h refresh) and openai-gptbot, openai-chatgpt-user (require explicit kind). Public threat blocklists: spamhaus-drop, spamhaus-dropv6, emergingthreats-compromised, cins-army (default kind: blocklist, 6h refresh). Hosting and cloud networks: datacenters-ipv4, server-ips (IPv4, default kind: datacenter, 12h refresh). |
+| `feeds[].preset` | `string` | — | Built-in feed preset. Verified crawlers: googlebot, bingbot, applebot, openai-searchbot, perplexitybot (default kind: safelist, 12h refresh) and openai-gptbot, openai-chatgpt-user, perplexity-user (require explicit kind). Public threat blocklists: spamhaus-drop, spamhaus-dropv6, emergingthreats-compromised, cins-army (default kind: blocklist, 6h refresh). Hosting and cloud networks: datacenters-ipv4, server-ips (IPv4, default kind: datacenter, 12h refresh). |
 | `feeds[].type` | `string` | — | Feed source type: inline, file, or http. |
 | `feeds[].kind` | `string` | — | Feed kind: safelist (short-circuits ahead of policies/behavior), blocklist, challengelist, or datacenter. |
 | `feeds[].path` | `string` | — | File path for file-backed feeds. |
@@ -182,7 +183,7 @@ Generated from `internal/config.Config` and `config.Default()`. Unknown keys are
 | `policies.anubis_imports` | `[]string` | `[]` | Optional paths to Anubis botPolicies.yaml files imported into the default policy profile. |
 | `policies.profiles` | `map[string]object` | — | Named policy profiles referenced by routes. |
 | `policies.profiles.<name>.enforcement` | `string` | — | Profile enforcement override: enforce or shadow. |
-| `policies.profiles.<name>.presets` | `[]string` | — | Optional built-in starter policy presets expanded after explicit rules (public-discovery, link-previews, common-probes, ai-scrapers). |
+| `policies.profiles.<name>.presets` | `[]string` | — | Optional built-in starter policy presets expanded after explicit rules (public-discovery, link-previews, common-probes, ai-scrapers, ai-training, agent-endpoints, datacenter-challenge). |
 | `policies.profiles.<name>.rules` | `[]object` | — | Ordered structured/CEL policy rules. |
 | `policies.profiles.<name>.rules[].id` | `string` | — | Unique rule identifier within a profile. |
 | `policies.profiles.<name>.rules[].paths` | `[]string` | — | Path match globs (OR-ed). |
@@ -200,8 +201,10 @@ Generated from `internal/config.Config` and `config.Default()`. Unknown keys are
 | `behavior.replay_window` | `duration` | `"5m0s"` | Sliding window for tracking distinct bindings per pass-token jti. |
 | `behavior.buckets` | `[]object` | `[]` | Leaky buckets emitting behavior:<name> tags and score deltas when exceeded. |
 | `behavior.buckets[].name` | `string` | — | Unique tag-safe bucket name (tag behavior:<name>). |
-| `behavior.buckets[].scope` | `string` | — | Aggregation key: ip, prefix, asn, ja4, or ip+ja4. |
+| `behavior.buckets[].scope` | `string` | — | Aggregation key: ip, prefix, asn, ja4, ip+ja4, or mcp_session (the Mcp-Session-Id header, hashed; a client without one counts by IP). mcp_session works only on request-counting buckets and cannot set ban_ttl. |
 | `behavior.buckets[].event` | `string` | — | Optional event counted: challenge.failed, challenge.abandoned, token.replayed, or verify.probe (a tokenless GET of the verify address: a weak link-scanner signal, so no ban_ttl). |
+| `behavior.buckets[].match_mcp_methods` | `[]string` | — | Optional: count only requests to an mcp, a2a or agent site whose JSON-RPC method is one of these (for example tools/call). Request-counting buckets only. |
+| `behavior.buckets[].match_mcp_tools` | `[]string` | — | Optional: count only tools/call and prompts/get requests for one of these tool or prompt names. Request-counting buckets only. |
 | `behavior.buckets[].match_status` | `[]int` | — | Optional origin HTTP statuses counted (exclusive with event; proxy mode only). |
 | `behavior.buckets[].window` | `duration` | — | Leak window: limit events drain per window. |
 | `behavior.buckets[].limit` | `int` | — | Events per window tolerated before the bucket trips (0 allowed for token.replayed to trip on first replay). |
@@ -239,6 +242,7 @@ Generated from `internal/config.Config` and `config.Default()`. Unknown keys are
 | `events.history.ingested.enabled` | `bool` | — | Save them in history. Not set: saved when record.kinds lists firewall.drop. Off, they still show live, count in charts, raise alerts and ban. |
 | `events.history.ingested.keep` | `duration` | `"0s"` | How long to keep them [1h,8760h]. Not set: the same as history.keep. Not for backend clickhouse. |
 | `events.history.ingested.max_events` | `int` | `0` | Most of them backend file or sqlite keeps, apart from other events [100,1000000]. Not set: they share history.max_events. |
+| `events.record_requests` | `bool` | `false` | Keep each request's HTTP method and path (never the query string) on events, to see which pages a rule or the firewall fired on. Off by default because paths can hold identifiers. Applies on reload. |
 | `events.outputs` | `[]object` | `[]` | Optional extra copies of every event as JSON lines, for a log shipper (Vector, Fluent Bit, Grafana Alloy, a cloud agent) to send anywhere. |
 | `events.outputs[].type` | `string` | — | stdout or file. |
 | `events.outputs[].path` | `string` | — | File to append to (type file). |

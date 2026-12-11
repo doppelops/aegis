@@ -82,7 +82,8 @@ type pendingCheck struct {
 // SiteMonitor tracks per-route traffic, hosts that matched no route, and answers to the check address.
 // A nil *SiteMonitor is valid and records nothing.
 type SiteMonitor struct {
-	clock engine.Clock
+	clock  engine.Clock
+	agents *AgentMonitor
 
 	routesMu sync.Mutex
 	routes   map[string]*RouteCounter
@@ -100,7 +101,15 @@ func NewSiteMonitor(clock engine.Clock) *SiteMonitor {
 	if clock == nil {
 		clock = engine.SystemClock{}
 	}
-	return &SiteMonitor{clock: clock, routes: map[string]*RouteCounter{}, unmatched: map[string]*UnmatchedHost{}, checks: map[string]*pendingCheck{}}
+	return &SiteMonitor{clock: clock, agents: NewAgentMonitor(clock), routes: map[string]*RouteCounter{}, unmatched: map[string]*UnmatchedHost{}, checks: map[string]*pendingCheck{}}
+}
+
+// Agents returns the MCP, A2A and agent traffic monitor that goes with this site monitor (nil for a nil monitor).
+func (m *SiteMonitor) Agents() *AgentMonitor {
+	if m == nil {
+		return nil
+	}
+	return m.agents
 }
 
 // Now returns the monitor clock's time.

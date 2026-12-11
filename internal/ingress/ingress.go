@@ -50,9 +50,10 @@ func PublishEvent(bus *engine.EventBus, kind engine.EventKind, meta engine.Reque
 
 // NewEvent builds a privacy-minimized lifecycle event from request metadata and its decision.
 func NewEvent(kind engine.EventKind, meta engine.RequestMeta, dec engine.Decision, tokenID string) engine.Event {
-	return engine.Event{
+	class, _ := Classify(meta, dec)
+	return engine.Event{Traffic: class.String(),
 		Kind: kind, Timestamp: dec.EvaluatedAt, ClientIP: meta.ClientIP, Prefix: meta.Prefix, ASN: meta.ASN, ASNOrg: meta.ASNOrg, Country: meta.Country,
-		JA4: meta.JA4, Route: meta.Route, Host: eventHost(meta.Host), Action: dec.Action, Mode: dec.Mode, Score: dec.Score, Reason: dec.Reason, TokenID: tokenID,
+		JA4: meta.JA4, Route: meta.Route, Host: eventHost(meta.Host), Method: eventText(meta.Method, engine.MaxEventMethodLen), Path: eventPath(meta.Path), Action: dec.Action, Mode: dec.Mode, Score: dec.Score, Reason: dec.Reason, TokenID: tokenID,
 		Datacenter: slices.ContainsFunc(dec.Audit, func(a engine.AuditEntry) bool { return slices.Contains(a.Tags, datacenterTag) }),
 	}
 }
@@ -61,6 +62,22 @@ func NewEvent(kind engine.EventKind, meta engine.RequestMeta, dec engine.Decisio
 // memory for as long as the event is.
 func eventHost(host string) string {
 	return strings.Clone(host[:min(len(host), engine.MaxHostLen)])
+}
+
+// eventText bounds a request detail an event keeps, cut on a character boundary, and copies it.
+func eventText(s string, limit int) string {
+	if len(s) > limit {
+		s = strings.ToValidUTF8(s[:limit], "")
+	}
+	return strings.Clone(s)
+}
+
+// eventPath keeps the path of a request without any query string or fragment.
+func eventPath(path string) string {
+	if i := strings.IndexAny(path, "?#"); i >= 0 {
+		path = path[:i]
+	}
+	return eventText(path, engine.MaxEventPathLen)
 }
 
 // datacenterTag is the tag the feed provider sets for an IP on a "datacenter" feed.

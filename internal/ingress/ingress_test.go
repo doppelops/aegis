@@ -93,3 +93,24 @@ func TestEvaluateDurationAndChallengeOutcomeMetrics(t *testing.T) {
 		}
 	}
 }
+
+func TestNewEventKeepsMethodAndPathWithoutQuery(t *testing.T) {
+	tests := []struct {
+		name       string
+		meta       engine.RequestMeta
+		wantMethod string
+		wantPath   string
+	}{
+		{"plain", engine.RequestMeta{Method: "POST", Path: "/mcp/search"}, "POST", "/mcp/search"},
+		{"query and fragment never stored", engine.RequestMeta{Method: "GET", Path: "/reset?token=secret#x"}, "GET", "/reset"},
+		{"long path is cut", engine.RequestMeta{Method: "GET", Path: "/" + strings.Repeat("a", 1000)}, "GET", "/" + strings.Repeat("a", engine.MaxEventPathLen-1)},
+		{"cut never splits a character", engine.RequestMeta{Method: "GET", Path: strings.Repeat("é", 200)}, "GET", strings.Repeat("é", engine.MaxEventPathLen/2)},
+		{"long method is cut", engine.RequestMeta{Method: strings.Repeat("X", 100), Path: "/"}, strings.Repeat("X", engine.MaxEventMethodLen), "/"},
+	}
+	for _, tt := range tests {
+		ev := ingress.NewEvent(engine.EventRequestAllowed, tt.meta, engine.Decision{}, "")
+		if ev.Method != tt.wantMethod || ev.Path != tt.wantPath {
+			t.Errorf("%s: method=%q path=%q, want %q and %q", tt.name, ev.Method, ev.Path, tt.wantMethod, tt.wantPath)
+		}
+	}
+}

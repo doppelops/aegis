@@ -76,11 +76,45 @@ CEL expressions are type-checked and compiled at startup and reload. Runtime err
 | `req.method` | `string` | HTTP method |
 | `req.path` | `string` | Canonicalized URL path |
 | `req.ua` | `string` | `User-Agent` header |
+| `req.protocol` | `string` | The site's endpoint type: `web` (also when unset), `mcp`, `a2a` or `agent` |
+| `req.mcp_method` | `string` | JSON-RPC method (for example `tools/call`) on an `mcp`, `a2a` or `agent` site, read from `Mcp-Method` or the start of a JSON body; empty otherwise |
+| `req.mcp_tool` | `string` | Tool or prompt name of a `tools/call` or `prompts/get` request; empty otherwise |
 | `headers` | `map<string, string>` | Canonicalized request headers (guard lookups with `"X-Name" in headers`). A header sent more than once reads as all its values joined with `, `, so a blocking rule should use `.contains()` or `.matches()` rather than `==` |
 | `tags` | `list<string>` | Signal tags from feeds, Web Bot Auth (`web_bot_auth:*`), and behavior (`behavior:*`) |
 | `score` | `int` | Running score accumulated before this rule |
 
-Built-in CEL helpers (`(string, string) -> bool`): `in_cidr(ip, cidr)`, `path_match(path, glob)`, and `regex(str, pattern)` (linear-time Go RE2).
+Built-in CEL helpers (`(string, string) -> bool`): `in_cidr(ip, cidr)`, `path_match(path, glob)`, and `regex(str, pattern)` (linear-time Go RE2). CEL's standard string functions also work, for example `req.ua.lowerAscii().contains("bot")` for a case-insensitive match (`lowerAscii`, `upperAscii`, `trim`, `split`, `replace`).
+
+### Traffic labels
+
+Every request that reaches a site gets a label for the kind of client it looks like: `browser`, `search-crawler`, `ai-assistant`, `ai-training`, `signed-bot`, `agent`, `link-preview`, `script`, `automation`, `bot` or `unknown`. The label is on each event (`traffic`), in the Console's Events and **Traffic & agents** pages, in `GET /api/v1/agents/summary`, and in `aegis_traffic_requests_total{class,verified}`. It is only a label: nothing allows or blocks by it. It comes from the `User-Agent`, which anyone can claim, unless the request is *verified*: a valid Web Bot Auth signature (`signed-bot`), or an address on a built-in crawler feed (`googlebot`, `bingbot`, `applebot`, `openai-searchbot`, `perplexitybot`, `openai-chatgpt-user`, `perplexity-user`, `openai-gptbot`), which sets the class from that feed. Requests to a site with `protocol: mcp`, `a2a` or `agent` are `agent`.
+
+### AI agents and MCP servers
+
+For a site marked `protocol: mcp`, `a2a` or `agent`, a policy rule can read `req.protocol`, `req.mcp_method` and `req.mcp_tool`, and a behavior bucket can count one kind of call:
+
+```yaml
+behavior:
+  enabled: true
+  buckets:
+    - name: deals_search_burst
+      scope: mcp_session              # the Mcp-Session-Id header, hashed; a client without one counts by IP
+      match_mcp_methods: [tools/call]
+      match_mcp_tools: [search_deals]
+      window: 1m
+      limit: 30
+      score_delta: 40
+policies:
+  profiles:
+    agents:
+      presets: [agent-endpoints, ai-training]
+```
+
+- `scope: mcp_session` never sets a ban (`ban_ttl` is refused with it), so a forged session id cannot get an address banned. A tripped bucket scores and, on an agent site, answers `429` as JSON.
+- Aegis never stores `Mcp-Session-Id`: it is hashed with a random per-process salt, and the hash stays in memory.
+- The method and tool come from the `Mcp-Method` and `Mcp-Name` headers; without them Aegis reads up to 16 KiB of a JSON POST body (for at most two seconds, and not at all for a client that is already banned) and passes every byte on.
+- `agent-endpoints` lets `/mcp`, `/a2a`, `/.well-known/*`, `/llms.txt`, `/openapi.json` and `/agent-skills/*` skip the challenge while hard bans and behavior limits still apply (unlike `action: allow`). `ai-training` asks bulk AI training crawlers (GPTBot, ClaudeBot, CCBot, Bytespider, Amazonbot, Meta-ExternalAgent) for a proof of work, and leaves search crawlers and assistants that fetch a page for a person (ChatGPT-User, Claude-User, Perplexity-User) alone. `ai-scrapers` is unchanged.
+- Feed presets `perplexitybot` (default `safelist`) and `perplexity-user` (set `kind` yourself) load Perplexity's published address lists.
 
 ### Visitors from datacenters
 

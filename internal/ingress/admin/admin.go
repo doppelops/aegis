@@ -4,6 +4,7 @@ package admin
 //go:generate go run openapi_gen.go
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net"
@@ -36,6 +37,7 @@ type Options struct {
 	MTLS              *MTLSListener                                             // optional active mTLS listener for per-request ClientCA re-verification on keep-alive conns
 	OnDecisionDeleted func(scope engine.Scope, key string)                      // optional hook invoked before DELETE /api/v1/decisions (drains behavior buckets)
 	Monitor           *ingress.SiteMonitor                                      // per-route activity and site-check records shared with the proxy
+	Agents            *ingress.AgentMonitor                                     // MCP, A2A and agent traffic shared with the proxy (GET /api/v1/agents/summary)
 	CheckClient       *http.Client                                              // optional client for POST /api/v1/check (default: 8s timeout, no redirects)
 	CheckURL          func(host, path string) string                            // optional check URL builder (default https://host/path); tests point it at a local server
 	Integrations      func() engine.IntegrationsStatus                          // optional Cloudflare runtime state for GET /api/v1/status
@@ -63,6 +65,7 @@ type Handler struct {
 	mtls              *MTLSListener
 	onDecisionDeleted func(scope engine.Scope, key string)
 	monitor           *ingress.SiteMonitor
+	agents            *ingress.AgentMonitor
 	checkClient       *http.Client
 	checkURL          func(host, path string) string
 	checkSem          chan struct{}
@@ -98,7 +101,7 @@ func New(metrics *telemetry.Metrics, opts ...Options) *Handler {
 		mux: http.NewServeMux(), metrics: metrics, store: o.Store, engine: o.Engine, events: o.Events, history: o.History, publishEvent: o.PublishEvent, lookupIP: o.LookupIP, isDatacenter: o.IsDatacenter,
 		validateConfig: o.ValidateConfig, applyConfig: o.ApplyConfig, validateSem: make(chan struct{}, maxConcurrentValidations), summarySem: make(chan struct{}, maxConcurrentSummaries),
 		manageConfig: o.ManageConfig, mtls: o.MTLS, onDecisionDeleted: o.OnDecisionDeleted,
-		monitor: o.Monitor, checkClient: o.CheckClient, checkURL: o.CheckURL, checkSem: make(chan struct{}, maxConcurrentChecks),
+		monitor: o.Monitor, agents: cmp.Or(o.Agents, o.Monitor.Agents()), checkClient: o.CheckClient, checkURL: o.CheckURL, checkSem: make(chan struct{}, maxConcurrentChecks),
 		integrations: o.Integrations, testIntegration: o.TestIntegration, integrationSem: make(chan struct{}, 1), bootCfg: o.Config, clock: o.Clock, startedAt: o.Clock.Now(),
 	}
 	h.UpdateState(o.Config, o.BearerDigests)

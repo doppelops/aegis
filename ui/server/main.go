@@ -32,6 +32,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode"
 )
 
 const (
@@ -81,12 +82,16 @@ type config struct {
 	trustedProxies string
 	cookieSecure   string
 	allowAnonymous bool
+	instanceName   string
+	instanceEnv    string
 	oidcHTTP       *http.Client
 }
 
 type server struct {
 	auth           *authState
 	hmacKey        [32]byte
+	instanceName   string // shown before login, so it must not be secret
+	instanceEnv    string
 	sessionEpoch   atomic.Uint64
 	cookieSecure   bool
 	allowedHosts   map[string]struct{}
@@ -164,6 +169,8 @@ func parseFlags() config {
 	flag.StringVar(&c.trustedProxies, "trusted-proxies", os.Getenv("AEGIS_UI_TRUSTED_PROXIES"), "Comma-separated trusted proxy IPs or CIDRs whose X-Forwarded-For is honored for login rate limits")
 	flag.StringVar(&c.cookieSecure, "cookie-secure", os.Getenv("AEGIS_UI_COOKIE_SECURE"), "Set Secure session cookie (auto: true for non-loopback, false for loopback)")
 	flag.BoolVar(&c.allowAnonymous, "allow-anonymous", os.Getenv("AEGIS_UI_ALLOW_ANONYMOUS") == "true", "Allow non-loopback bind without built-in password")
+	flag.StringVar(&c.instanceName, "instance-name", os.Getenv("AEGIS_UI_INSTANCE_NAME"), "Optional name shown in the console header, login page and browser tab (for example the site this Aegis protects)")
+	flag.StringVar(&c.instanceEnv, "instance-env", os.Getenv("AEGIS_UI_INSTANCE_ENV"), "Optional environment badge: prod, staging, dev or test")
 	flag.Parse()
 	return c
 }
@@ -191,6 +198,10 @@ func newServer(cfg config, logger *slog.Logger) (*server, error) {
 	if err != nil {
 		return nil, err
 	}
+	instName, instEnv, err := parseInstance(cfg.instanceName, cfg.instanceEnv)
+	if err != nil {
+		return nil, err
+	}
 	rp, err := buildReverseProxy(cfg, aegisToken)
 	if err != nil {
 		return nil, err
@@ -211,6 +222,8 @@ func newServer(cfg config, logger *slog.Logger) (*server, error) {
 		cookieSecure:        cookieSecure,
 		allowedHosts:        parseAllowedHosts(cfg.allowedHosts),
 		trustedProxies:      trustedProxies,
+		instanceName:        instName,
+		instanceEnv:         instEnv,
 		proxy:               rp,
 		staticRoot:          root,
 		logger:              logger,
@@ -1035,4 +1048,20 @@ func writeNoStoreJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+const maxInstanceNameLen = 64
+
+// parseInstance checks the optional label that tells operators which Aegis they are looking at.
+// It is shown on the login page, so it is limited to a short plain-text name and a known environment.
+func parseInstance(name, env string) (string, string, error) {
+	name, env = strings.TrimSpace(name), strings.ToLower(strings.TrimSpace(env))
+	if len(name) > maxInstanceNameLen || strings.ContainsFunc(name, unicode.IsControl) {
+		return "", "", fmt.Errorf("AEGIS_UI_INSTANCE_NAME must be plain text of at most %d characters", maxInstanceNameLen)
+	}
+	switch env {
+	case "", "prod", "staging", "dev", "test":
+		return name, env, nil
+	}
+	return "", "", errors.New("AEGIS_UI_INSTANCE_ENV must be one of: prod, staging, dev, test")
 }

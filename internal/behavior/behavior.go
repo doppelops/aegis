@@ -24,6 +24,7 @@ var ErrBanQueueFull = errors.New("behavior: async auto-ban queue full")
 type bucket struct {
 	name, scope, event         string
 	statuses                   []int
+	mcpMethods, mcpTools       []string // empty matches every request
 	interval, capacity, tripAt int64
 	delta                      int
 	bypassPass                 bool
@@ -33,11 +34,25 @@ type bucket struct {
 
 func (b *bucket) countsRequests() bool { return b.event == "" && len(b.statuses) == 0 }
 
-func (b *bucket) key(ip netip.Addr, pfx netip.Prefix, asn uint32, ja4 string) (key, bool) {
+// matchesCall reports whether a request passes the bucket's optional MCP method and tool filters.
+func (b *bucket) matchesCall(m *engine.RequestMeta) bool {
+	return (len(b.mcpMethods) == 0 || slices.Contains(b.mcpMethods, m.MCPMethod)) &&
+		(len(b.mcpTools) == 0 || slices.Contains(b.mcpTools, m.MCPTool))
+}
+
+// key names the counter for a client. session is the hashed Mcp-Session-Id and matters only to the
+// mcp_session scope, which counts a client that sent none by its address.
+func (b *bucket) key(ip netip.Addr, pfx netip.Prefix, asn uint32, ja4, session string) (key, bool) {
 	k := key{bucket: b.name, window: b.capacity}
 	switch b.scope {
 	case "ip":
 		return ipScopeKey(k, ip, pfx)
+	case "mcp_session":
+		if session == "" {
+			return ipScopeKey(k, ip, pfx)
+		}
+		k.session = session
+		return k, true
 	case "ip+ja4":
 		k.ja4 = ja4 // "" groups JA4-less clients per IP so missing JA4 never disables counting or /verify gating
 		return ipScopeKey(k, ip, pfx)
@@ -79,10 +94,10 @@ func (b *bucket) eventStep(kind engine.EventKind) int64 {
 }
 
 type key struct {
-	bucket, ja4 string
-	window      int64 // part of key so changing a bucket's window releases stale tat immediately on reload
-	pfx         netip.Prefix
-	asn         uint32
+	bucket, ja4, session string
+	window               int64 // part of key so changing a bucket's window releases stale tat immediately on reload
+	pfx                  netip.Prefix
+	asn                  uint32
 }
 
 type slot struct {
@@ -107,7 +122,7 @@ type table struct {
 
 func (t *table) shard(k key) *shard {
 	a := k.pfx.Addr().As16() // shard spread only; the map key (incl. prefix bits and bucket) disambiguates
-	h := maphash.Bytes(t.seed, a[:]) ^ maphash.String(t.seed, k.ja4) ^ maphash.Comparable(t.seed, k.asn)
+	h := maphash.Bytes(t.seed, a[:]) ^ maphash.String(t.seed, k.ja4+k.session) ^ maphash.Comparable(t.seed, k.asn)
 	return &t.shards[h&(shardCount-1)]
 }
 
@@ -343,6 +358,7 @@ func compileBucket(c config.BucketConfig) bucket {
 	}
 	return bucket{
 		name: c.Name, scope: c.Scope, event: c.Event, statuses: slices.Clone(c.MatchStatus),
+		mcpMethods: slices.Clone(c.MatchMCPMethods), mcpTools: slices.Clone(c.MatchMCPTools),
 		interval: iv, capacity: capNS, tripAt: tripAt, delta: c.ScoreDelta,
 		bypassPass: c.BypassPass, banTTL: c.BanTTL.Duration(), tags: []string{"behavior:" + c.Name},
 	}
@@ -371,8 +387,8 @@ func (e *Engine) Evaluate(ctx context.Context, snap *engine.EvalSnapshot) (engin
 	now, dry, m := e.clock.Now().Sub(e.epoch).Nanoseconds(), engine.IsDryRun(ctx), &snap.Meta
 	for i := range st.buckets {
 		b := &st.buckets[i]
-		k, ok := b.key(m.ClientIP, m.Prefix, m.ASN, m.JA4)
-		if !ok || b.level(st.tbl, k, now, dry) <= b.tripAt {
+		k, ok := b.key(m.ClientIP, m.Prefix, m.ASN, m.JA4, m.MCPSessionHash)
+		if !ok || !b.matchesCall(m) || b.level(st.tbl, k, now, dry) <= b.tripAt {
 			continue
 		}
 		e.applyTripped(st.tbl, &res, b, k, now, snap, dry)
@@ -460,7 +476,7 @@ func (e *Engine) AllowVerify(meta engine.RequestMeta) bool {
 	for i := range st.buckets {
 		b := &st.buckets[i]
 		if b.event == string(engine.EventChallengeFailed) && (b.scope == "ip" || b.scope == "ip+ja4") {
-			if k, ok := b.key(meta.ClientIP, meta.Prefix, meta.ASN, meta.JA4); ok && st.tbl.add(k, now, 0, b.capacity) > b.tripAt {
+			if k, ok := b.key(meta.ClientIP, meta.Prefix, meta.ASN, meta.JA4, ""); ok && st.tbl.add(k, now, 0, b.capacity) > b.tripAt {
 				return false
 			}
 		}
@@ -491,7 +507,7 @@ func (e *Engine) record(ip netip.Addr, pfx netip.Prefix, asn uint32, ja4 string,
 	now := e.clock.Now().Sub(e.epoch).Nanoseconds()
 	for i := range st.buckets {
 		if d := step(&st.buckets[i]); d != 0 {
-			if k, ok := st.buckets[i].key(ip, pfx, asn, ja4); ok {
+			if k, ok := st.buckets[i].key(ip, pfx, asn, ja4, ""); ok {
 				st.tbl.add(k, now, d, st.buckets[i].capacity)
 			}
 		}

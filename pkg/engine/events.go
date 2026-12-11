@@ -45,14 +45,27 @@ type Event struct {
 	JA4       string       `json:"ja4,omitempty"`
 	Route     string       `json:"route,omitempty"`
 	Host      string       `json:"host,omitempty"`
-	Action    Action       `json:"action,omitempty"`
-	Mode      Mode         `json:"mode,omitempty"`
-	Score     int          `json:"score"`
-	Reason    string       `json:"reason,omitempty"`
-	TokenID   string       `json:"token_id,omitempty"` // pass-token jti, never the token itself
+	Method    string       `json:"method,omitempty"` // HTTP method, at most MaxEventMethodLen bytes
+	// Path is the canonical request path, never the query string (so tokens passed as query
+	// parameters are not stored), cut at MaxEventPathLen bytes.
+	Path    string `json:"path,omitempty"`
+	Action  Action `json:"action,omitempty"`
+	Mode    Mode   `json:"mode,omitempty"`
+	Score   int    `json:"score"`
+	Reason  string `json:"reason,omitempty"`
+	TokenID string `json:"token_id,omitempty"` // pass-token jti, never the token itself
 	// Datacenter reports that a datacenter feed lists ClientIP (a hosting or cloud network).
 	Datacenter bool `json:"datacenter,omitempty"`
+	// Traffic is what kind of client the request looked like (browser, search-crawler, ai-assistant, ...).
+	// A label for reading events: the User-Agent can be claimed by anyone.
+	Traffic string `json:"traffic,omitempty"`
 }
+
+// Bounds on the request details an event keeps.
+const (
+	MaxEventMethodLen = 16
+	MaxEventPathLen   = 256
+)
 
 // EventSink consumes asynchronous lifecycle events off the request hot path.
 type EventSink interface {
@@ -68,9 +81,11 @@ type EventBus struct {
 	onDrop  func()
 	sinks   []EventSink
 	stopped atomic.Bool
-	start   sync.Once
-	stop    sync.Once
-	wg      sync.WaitGroup
+	// keepRequest keeps Method and Path on published events; off, they are dropped (privacy default).
+	keepRequest atomic.Bool
+	start       sync.Once
+	stop        sync.Once
+	wg          sync.WaitGroup
 }
 
 // NewEventBus constructs an EventBus; onDrop (optional) is invoked once per dropped event.
@@ -86,10 +101,22 @@ func NewEventBus(capacity int, onDrop func(), sinks ...EventSink) *EventBus {
 	return &EventBus{queue: make(chan Event, capacity), done: make(chan struct{}), onDrop: onDrop, sinks: sinks}
 }
 
+// RecordRequests chooses whether published events keep the request method and path. It is safe to
+// call while the bus is in use (a config reload does).
+func (b *EventBus) RecordRequests(on bool) *EventBus {
+	if b != nil {
+		b.keepRequest.Store(on)
+	}
+	return b
+}
+
 // Publish enqueues ev without blocking and reports whether it was accepted. A nil bus is a no-op.
 func (b *EventBus) Publish(ev Event) bool {
 	if b == nil {
 		return false
+	}
+	if !b.keepRequest.Load() {
+		ev.Method, ev.Path = "", ""
 	}
 	if !b.stopped.Load() {
 		select {

@@ -15,6 +15,8 @@ var FeedPresetNames = []string{
 	"openai-searchbot",
 	"openai-chatgpt-user",
 	"openai-gptbot",
+	"perplexitybot",
+	"perplexity-user",
 	"spamhaus-drop",
 	"spamhaus-dropv6",
 	"emergingthreats-compromised",
@@ -77,6 +79,20 @@ var builtinFeedPresets = map[string]feedPresetSpec{
 		url:             "https://openai.com/gptbot.json",
 		format:          "json",
 		uaMatch:         "gptbot",
+		refreshInterval: Duration(12 * time.Hour),
+	},
+	"perplexitybot": {
+		url:             "https://www.perplexity.ai/perplexitybot.json",
+		format:          "json",
+		defaultKind:     "safelist",
+		uaMatch:         "perplexitybot",
+		refreshInterval: Duration(12 * time.Hour),
+	},
+	// Fetches a page because a person asked an assistant to, so the operator picks the kind, as with ChatGPT-User.
+	"perplexity-user": {
+		url:             "https://www.perplexity.ai/perplexity-user.json",
+		format:          "json",
+		uaMatch:         "perplexity-user",
 		refreshInterval: Duration(12 * time.Hour),
 	},
 	"spamhaus-drop": {

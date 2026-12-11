@@ -85,6 +85,7 @@ func TestCELSurfaceAndHelpers(t *testing.T) {
 		`in_cidr(req.ip, "::ffff:192.0.2.0/120") && !in_cidr(req.ip, "::ffff:198.51.100.0/120") && in_cidr("::ffff:192.0.2.7", "::ffff:192.0.2.0/120")`,
 		`path_match(req.path, "/api/*") && path_match(req.path, "/api/*/users") && !path_match(req.path, "/admin/*")`,
 		`regex(req.ua, "^curl/[0-9.]+$") && regex(req.ua, req.method == "GET" ? "^curl/" : "^nope")`,
+		`req.ua.lowerAscii().contains("curl/") && req.host.upperAscii() == "EXAMPLE.COM" && headers["Accept"].lowerAscii().startsWith("text/")`,
 	}
 	for _, expr := range exprs {
 		ev := mustNew(t, profiles(config.RuleConfig{ID: "r", CEL: expr, Action: "deny"}))

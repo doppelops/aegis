@@ -3,6 +3,7 @@ package proxy
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -66,6 +67,7 @@ type compiledRoute struct {
 	paths []string
 	proxy *httputil.ReverseProxy
 	hits  *ingress.RouteCounter
+	proto string // engine.Route.Protocol
 }
 
 // Handler evaluates requests via engine.Engine and proxies allowed traffic to matched routes.
@@ -82,6 +84,7 @@ type Handler struct {
 	onLatency func(netip.Prefix, time.Duration)
 	accessLog bool
 	monitor   *ingress.SiteMonitor
+	agents    *ingress.AgentMonitor
 	selfTest  atomic.Bool
 	routes    atomic.Pointer[[]compiledRoute]
 	traps     atomic.Pointer[trapSet]  // nil when traps are off
@@ -94,13 +97,14 @@ type Handler struct {
 type Options struct {
 	DialTimeout           time.Duration
 	ResponseHeaderTimeout time.Duration
-	Clock                 engine.Clock           // defaults to engine.SystemClock
-	EventBus              *engine.EventBus       // nil disables lifecycle events
-	Challenger            engine.Challenger      // nil disables challenge delivery (challenge tiers forward); cmd/aegis always wires one
-	Recorder              engine.OutcomeRecorder // nil disables inline origin-status and challenge-outcome recording
-	OnOriginLatency       func(netip.Prefix, time.Duration)    // nil disables origin TTFB latency reporting
-	AccessLog             bool                   // log one line per request (server.access_log)
-	Monitor               *ingress.SiteMonitor   // nil disables per-route activity and site-check records
+	Clock                 engine.Clock                      // defaults to engine.SystemClock
+	EventBus              *engine.EventBus                  // nil disables lifecycle events
+	Challenger            engine.Challenger                 // nil disables challenge delivery (challenge tiers forward); cmd/aegis always wires one
+	Recorder              engine.OutcomeRecorder            // nil disables inline origin-status and challenge-outcome recording
+	OnOriginLatency       func(netip.Prefix, time.Duration) // nil disables origin TTFB latency reporting
+	AccessLog             bool                              // log one line per request (server.access_log)
+	Monitor               *ingress.SiteMonitor              // nil disables per-route activity and site-check records
+	Agents                *ingress.AgentMonitor             // default: Monitor's; nil disables the agent summary (Prometheus agent counts still run)
 }
 
 // New constructs a reverse-proxy Handler with bounded transport timeouts.
@@ -129,7 +133,7 @@ func New(eng *engine.Engine, extractor engine.IdentityExtractor, metrics *teleme
 		IdleConnTimeout:       90 * time.Second,
 		MaxIdleConnsPerHost:   64,
 	}
-	h := &Handler{eng: eng, extractor: extractor, metrics: metrics, logger: logger, transport: tr, bus: opt.EventBus, chal: opt.Challenger, rec: opt.Recorder, clock: opt.Clock, onLatency: opt.OnOriginLatency, accessLog: opt.AccessLog, monitor: opt.Monitor}
+	h := &Handler{eng: eng, extractor: extractor, metrics: metrics, logger: logger, transport: tr, bus: opt.EventBus, chal: opt.Challenger, rec: opt.Recorder, clock: opt.Clock, onLatency: opt.OnOriginLatency, accessLog: opt.AccessLog, monitor: opt.Monitor, agents: cmp.Or(opt.Agents, opt.Monitor.Agents())}
 	empty := make([]compiledRoute, 0)
 	h.routes.Store(&empty)
 	return h, nil
@@ -161,7 +165,7 @@ func (h *Handler) PrepareReload(snap engine.RuntimeSnapshot) (func(), error) {
 		for i, host := range rt.Hosts {
 			hosts[i] = normalizeHost(host)
 		}
-		compiled = append(compiled, compiledRoute{name: rt.Name, prof: rt.Profile, hosts: hosts, paths: slices.Clone(rt.Paths), proxy: rp, hits: h.monitor.Route(rt.Name)})
+		compiled = append(compiled, compiledRoute{name: rt.Name, prof: rt.Profile, hosts: hosts, paths: slices.Clone(rt.Paths), proxy: rp, hits: h.monitor.Route(rt.Name), proto: rt.Protocol})
 	}
 	return func() {
 		h.routes.Store(&compiled)
@@ -278,14 +282,20 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, e *accessEntry) 
 	if e != nil {
 		e.meta = meta
 	}
+	h.agentCall(r, &meta, rt.proto)
 	pass, passStatus, replayed := ingress.CheckPass(w, r, &meta, h.chal, h.rec, h.metrics)
 	dec := ingress.Evaluate(r.Context(), h.eng, h.clock, h.metrics, meta)
 	ingress.RecordDecision(h.metrics, h.logger, rt.name, rt.prof, dec)
 	if e != nil {
 		e.dec = dec
 	}
+	class, verified := ingress.Classify(meta, dec)
+	h.agents.CountTraffic(class, verified)
+	h.metrics.ObserveTraffic(class.String(), verified)
 	h.publishPassEvents(meta, dec, pass.TokenID, passStatus, replayed)
-	if h.springTrap(w, r, meta, dec, e) || h.intercept(w, r, meta, dec) || h.inspect(w, r, meta, dec, e) {
+	w, doneAgent := h.observeAgent(w, r, meta, dec, rt.proto)
+	defer doneAgent()
+	if h.springTrap(w, r, meta, dec, e) || h.intercept(w, r, meta, dec, rt.proto) || h.inspect(w, r, meta, dec, e) {
 		return
 	}
 	ingress.PublishEvent(h.bus, engine.EventRequestAllowed, meta, dec, "")
@@ -421,9 +431,12 @@ func (h *Handler) observeUpstream(action engine.Action, meta engine.RequestMeta,
 }
 
 // intercept answers enforced deny and challenge decisions locally and reports whether it wrote a response.
-func (h *Handler) intercept(w http.ResponseWriter, r *http.Request, meta engine.RequestMeta, dec engine.Decision) bool {
+func (h *Handler) intercept(w http.ResponseWriter, r *http.Request, meta engine.RequestMeta, dec engine.Decision, proto string) bool {
 	if dec.Mode != engine.ModeEnforce {
 		return false
+	}
+	if engine.ProtocolIsAgent(proto) && (dec.Action == engine.ActionDeny || dec.Action == engine.ActionMetaRefresh || dec.Action == engine.ActionPoW) {
+		return h.rejectAgentRequest(w, meta, dec, proto)
 	}
 	switch dec.Action {
 	case engine.ActionDeny:
@@ -447,6 +460,18 @@ func (h *Handler) intercept(w http.ResponseWriter, r *http.Request, meta engine.
 	case engine.ActionAllow:
 	}
 	return false
+}
+
+// rejectAgentRequest refuses an enforced block or challenge on an mcp, a2a or agent route with JSON.
+func (h *Handler) rejectAgentRequest(w http.ResponseWriter, meta engine.RequestMeta, dec engine.Decision, proto string) bool {
+	status := rejectForbidden
+	if dec.Action != engine.ActionDeny {
+		status = rejectRateLimited // a challenge needs a browser; a machine client is told to slow down
+	}
+	ingress.PublishEvent(h.bus, engine.EventRequestDenied, meta, dec, "")
+	rejectAgent(w, proto, status)
+	h.metrics.ObserveRouteRequest(meta.Route, string(dec.Action), status)
+	return true
 }
 
 func (h *Handler) handleError(routeName string, w http.ResponseWriter, r *http.Request, err error) {

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import {
   ActionIcon,
   Alert,
+  Anchor,
   Badge,
   Button,
   Card,
@@ -27,12 +28,22 @@ interface Props {
   onChange: (updater: (c: AegisConfig) => void) => void;
 }
 
-const defaultWebBotAuth = (): WebBotAuthConfig => ({
+export const defaultWebBotAuth = (): WebBotAuthConfig => ({
   enabled: false,
   max_clock_skew: '1m',
   max_signature_age: '10m',
   directories: [],
 });
+
+// Starter directories: one click adds a known bot operator's published key directory.
+const DIRECTORY_PRESETS: { name: string; label: string; url: string; desc: string }[] = [
+  {
+    name: 'openai-chatgpt-agent',
+    label: 'OpenAI ChatGPT Agent',
+    url: 'https://chatgpt.com/.well-known/http-message-signatures-directory',
+    desc: 'Requests that ChatGPT Agent signs, so they are recognised as verified.',
+  },
+];
 
 export function BotAuthPanel({ draft, onChange }: Props) {
   const [modalOpen, { open, close }] = useDisclosure(false);
@@ -56,6 +67,12 @@ export function BotAuthPanel({ draft, onChange }: Props) {
       if (!c.web_bot_auth) c.web_bot_auth = defaultWebBotAuth();
       if (!c.web_bot_auth.directories) c.web_bot_auth.directories = [];
       fn(c.web_bot_auth);
+    });
+  };
+
+  const addPreset = (preset: (typeof DIRECTORY_PRESETS)[number]) => {
+    updateWba((w) => {
+      w.directories = [...(w.directories ?? []), { name: preset.name, url: preset.url, action: 'allow', refresh_interval: '1h' }];
     });
   };
 
@@ -190,6 +207,29 @@ export function BotAuthPanel({ draft, onChange }: Props) {
           <Button size="xs" leftSection={<IconPlus size={14} />} onClick={openAdd}>
             Add directory
           </Button>
+        </Group>
+        <Alert color="blue" variant="light" mb="sm">
+          <Text size="xs">
+            A signed bot publishes its public keys at <Code>https://&lt;bot-domain&gt;/.well-known/http-message-signatures-directory</Code>.
+            Add that address here and Aegis can tell the real bot from someone copying its name. To find bots that sign their requests, see
+            Cloudflare Radar's{' '}
+            <Anchor href="https://radar.cloudflare.com/bots/directory" target="_blank" rel="noopener noreferrer" size="xs">
+              verified bots directory
+            </Anchor>
+            .
+          </Text>
+        </Alert>
+        <Group gap="xs" mb="sm" wrap="wrap">
+          {DIRECTORY_PRESETS.map((pr) => {
+            const present = dirs.some((d) => d.url === pr.url);
+            return (
+              <Tooltip key={pr.name} label={present ? 'Already added' : pr.desc} withArrow>
+                <Button size="xs" variant="light" disabled={present} leftSection={<IconPlus size={14} />} onClick={() => addPreset(pr)}>
+                  {pr.label}
+                </Button>
+              </Tooltip>
+            );
+          })}
         </Group>
         {dirs.length === 0 ? (
           <Text size="sm" c="dimmed">

@@ -74,7 +74,7 @@ func assertPresetExpansion(t *testing.T, name string, want presetExpect) {
 }
 
 func TestFeedPresetsExpansion(t *testing.T) {
-	explicitKindPresets := map[string]bool{"openai-gptbot": true, "openai-chatgpt-user": true}
+	explicitKindPresets := map[string]bool{"openai-gptbot": true, "openai-chatgpt-user": true, "perplexity-user": true}
 	for _, name := range config.FeedPresetNames {
 		assertPresetExpansion(t, name, presetSpec(name, explicitKindPresets[name]))
 	}

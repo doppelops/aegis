@@ -180,3 +180,52 @@ func TestNilEventBusIsNoop(t *testing.T) {
 	bus.Start(t.Context())()
 	bus.Stop()
 }
+
+func TestEventBusDropsRequestDetailsUnlessAsked(t *testing.T) {
+	for _, keep := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			sink := &recSink{}
+			bus := engine.NewEventBus(4, nil, sink).RecordRequests(keep)
+			stop := bus.Start(t.Context())
+			bus.Publish(engine.Event{Kind: engine.EventRequestAllowed, Method: "GET", Path: "/hello"})
+			synctest.Wait()
+			stop()
+			sink.mu.Lock()
+			defer sink.mu.Unlock()
+			if len(sink.got) != 1 {
+				t.Fatalf("keep=%v: got %d events, want 1", keep, len(sink.got))
+			}
+			ev := sink.got[0]
+			if keep && (ev.Method != "GET" || ev.Path != "/hello") {
+				t.Errorf("keep=true: method=%q path=%q, want them kept", ev.Method, ev.Path)
+			}
+			if !keep && (ev.Method != "" || ev.Path != "") {
+				t.Errorf("keep=false: method=%q path=%q, want them dropped", ev.Method, ev.Path)
+			}
+		})
+	}
+}
+
+func TestEventBusRecordRequestsSwitchesLive(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		sink := &recSink{}
+		bus := engine.NewEventBus(4, nil, sink)
+		stop := bus.Start(t.Context())
+		bus.Publish(engine.Event{Kind: engine.EventRequestAllowed, Path: "/a"})
+		bus.RecordRequests(true)
+		bus.Publish(engine.Event{Kind: engine.EventRequestAllowed, Path: "/b"})
+		bus.RecordRequests(false)
+		bus.Publish(engine.Event{Kind: engine.EventRequestAllowed, Path: "/c"})
+		synctest.Wait()
+		stop()
+		sink.mu.Lock()
+		defer sink.mu.Unlock()
+		var got []string
+		for _, ev := range sink.got {
+			got = append(got, ev.Path)
+		}
+		if len(got) != 3 || got[0] != "" || got[1] != "/b" || got[2] != "" {
+			t.Fatalf("paths = %q, want [\"\" \"/b\" \"\"]", got)
+		}
+	})
+}

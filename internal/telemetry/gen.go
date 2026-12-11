@@ -36,6 +36,8 @@ func main() {
 	m.ObserveAutomation("observe")
 	m.ObserveWasmFallback("sha256", "solved")
 	m.ObserveWAF("pass")
+	m.ObserveAgentRequest("mcp", "tools/call", 200)
+	m.ObserveTraffic("browser", false)
 	m.IncBehaviorTrip("burst")
 	m.IncBehaviorAutoBan("burst")
 	m.ObserveEvalDuration(time.Millisecond)

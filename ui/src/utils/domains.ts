@@ -23,3 +23,11 @@ export function attentionCount(report: DomainsReport | null): number {
 export function domainCount(report: DomainsReport | null): number {
   return (report?.domains ?? []).filter((d) => d.domain !== '').length;
 }
+
+/** Lists the domains that have a site set up, sorted: what this Aegis protects. */
+export function protectedDomains(report: DomainsReport | null): string[] {
+  const names = (report?.domains ?? [])
+    .filter((d) => d.domain !== '' && d.hostnames.some((h) => Boolean(h.site)))
+    .map((d) => d.domain);
+  return Array.from(new Set(names)).sort((a, b) => a.localeCompare(b));
+}

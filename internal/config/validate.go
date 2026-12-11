@@ -161,6 +161,9 @@ func (c Config) validateRoute(rt RouteConfig) error {
 	if err := oneOfOptional("server.proxy.routes.waf", rt.WAF, "off", "observe", "enforce"); err != nil {
 		return err
 	}
+	if err := oneOfOptional("server.proxy.routes.protocol", rt.Protocol, "web", "mcp", "a2a", "agent"); err != nil {
+		return err
+	}
 	if err := validateDisplayName("server.proxy.routes."+rt.Name+".display_name", rt.DisplayName); err != nil {
 		return err
 	}
@@ -779,7 +782,7 @@ func (b BehaviorConfig) Validate() error {
 
 func validateBucket(bk BucketConfig) error {
 	if err := firstErr(
-		oneOf("behavior.buckets.scope", bk.Scope, "ip", "prefix", "asn", "ja4", "ip+ja4"),
+		oneOf("behavior.buckets.scope", bk.Scope, "ip", "prefix", "asn", "ja4", "ip+ja4", "mcp_session"),
 		oneOfOptional("behavior.buckets.event", bk.Event, "challenge.failed", "challenge.abandoned", "token.replayed", "verify.probe"),
 	); err != nil {
 		return err
@@ -790,6 +793,9 @@ func validateBucket(bk BucketConfig) error {
 	if slices.ContainsFunc(bk.MatchStatus, func(s int) bool { return s < 100 || s > 599 }) {
 		return fmt.Errorf("config: behavior bucket %q: match_status entries must be HTTP statuses in [100,599]", bk.Name)
 	}
+	if err := validateBucketMCP(bk); err != nil {
+		return err
+	}
 	minLimit := 1
 	if bk.Event == "token.replayed" {
 		minLimit = 0
@@ -799,6 +805,22 @@ func validateBucket(bk BucketConfig) error {
 		return fmt.Errorf("config: behavior bucket %q: window must be in (0,24h], limit in [%d,1000000], and score_delta positive", bk.Name, minLimit)
 	}
 	return validateBucketBanTTL(bk)
+}
+
+// validateBucketMCP keeps the agent matchers and the mcp_session scope on buckets that count requests.
+func validateBucketMCP(bk BucketConfig) error {
+	if bk.Scope != "mcp_session" && len(bk.MatchMCPMethods) == 0 && len(bk.MatchMCPTools) == 0 {
+		return nil
+	}
+	if bk.Event != "" || len(bk.MatchStatus) > 0 {
+		return fmt.Errorf("config: behavior bucket %q: scope mcp_session, match_mcp_methods and match_mcp_tools only work on buckets that count requests (no event or match_status)", bk.Name)
+	}
+	for _, v := range slices.Concat(bk.MatchMCPMethods, bk.MatchMCPTools) {
+		if v == "" || len(v) > 64 {
+			return fmt.Errorf("config: behavior bucket %q: match_mcp_methods and match_mcp_tools entries must be 1 to 64 characters", bk.Name)
+		}
+	}
+	return nil
 }
 
 func validateBucketBanTTL(bk BucketConfig) error {

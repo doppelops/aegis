@@ -56,6 +56,8 @@ const STARTER_PRESETS = [
   { id: 'link-previews', label: 'Link previews', desc: 'Skips challenges for Slack, Discord, Telegram, Twitter, and OpenGraph bots. Anyone can claim to be one, so a scraper can use this to skip challenges too.' },
   { id: 'common-probes', label: 'Block common probes', desc: 'Denies /.env, /wp-login.php, /.git, phpMyAdmin, and common scanner paths.' },
   { id: 'ai-scrapers', label: 'Challenge AI scrapers', desc: 'Adds score weight to GPTBot, ClaudeBot, CCBot, Bytespider, and headless browsers.' },
+  { id: 'ai-training', label: 'Challenge AI training crawlers', desc: 'Asks GPTBot, ClaudeBot, CCBot, Bytespider, Amazonbot, and Meta-ExternalAgent for a proof of work. Search crawlers and assistants that fetch a page for a person are left alone.' },
+  { id: 'agent-endpoints', label: 'Agent endpoints', desc: 'For an MCP, A2A, or agent site: /mcp, /a2a, /.well-known, llms.txt, openapi.json, and agent skills skip challenges, while bans and rate limits still apply.' },
   {
     id: 'datacenter-challenge',
     label: 'Challenge datacenter traffic',

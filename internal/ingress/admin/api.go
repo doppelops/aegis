@@ -39,6 +39,7 @@ func (h *Handler) registerAPI() {
 	h.mux.HandleFunc("GET /api/v1/events/stats", h.wrapAPI(false, h.handleEventStats))
 	h.mux.HandleFunc("POST /api/v1/events/prune", h.wrapAPI(true, h.handlePruneEvents))
 	h.mux.HandleFunc("GET /api/v1/domains", h.wrapAPI(false, h.handleDomains))
+	h.mux.HandleFunc("GET /api/v1/agents/summary", h.wrapAPI(false, h.handleAgentsSummary))
 	// Explain is read-only (dry-run evaluation) so it does not require writable: true.
 	h.mux.HandleFunc("POST /api/v1/explain", h.wrapAPI(false, h.handleExplain))
 	// The site check only fetches the fixed check address of hostnames already listed in a route.
@@ -106,7 +107,7 @@ func (h *Handler) handleCapabilities(w http.ResponseWriter, _ *http.Request, st 
 		"config_writable": st.cfg.Server.Admin.Writable && h.applyConfig != nil,
 		"managed_secrets": st.cfg.Server.Admin.Writable && h.manageConfig != nil,
 		"scopes":          []engine.Scope{engine.ScopeIP, engine.ScopePrefix, engine.ScopeASN, engine.ScopeJA4},
-		"endpoints":       []string{"/api/v1/capabilities", "/api/v1/status", "/api/v1/decisions", "/api/v1/config", "/api/v1/config/validate", "/api/v1/events", "/api/v1/events/counts", "/api/v1/events/summary", "/api/v1/events/stats", "/api/v1/events/prune", "/api/v1/explain", "/api/v1/check", "/api/v1/integrations/test", "/api/v1/integrations/cloudflare/connection", "/api/v1/integrations/alerts/webhook", "/api/v1/export/cloudflare", "/api/v1/domains"},
+		"endpoints":       []string{"/api/v1/capabilities", "/api/v1/status", "/api/v1/decisions", "/api/v1/config", "/api/v1/config/validate", "/api/v1/events", "/api/v1/events/counts", "/api/v1/events/summary", "/api/v1/events/stats", "/api/v1/events/prune", "/api/v1/explain", "/api/v1/check", "/api/v1/integrations/test", "/api/v1/integrations/cloudflare/connection", "/api/v1/integrations/alerts/webhook", "/api/v1/export/cloudflare", "/api/v1/domains", "/api/v1/agents/summary"},
 	})
 }
 

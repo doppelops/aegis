@@ -94,6 +94,8 @@ services:
       AEGIS_UI_PASSWORD: "${AEGIS_UI_PASSWORD:-}"
       AEGIS_UI_ALLOW_ANONYMOUS: "${AEGIS_UI_ALLOW_ANONYMOUS:-false}"
       AEGIS_UI_COOKIE_SECURE: "${AEGIS_UI_COOKIE_SECURE:-false}" # true when you open the console over HTTPS
+      AEGIS_UI_INSTANCE_NAME: "${AEGIS_UI_INSTANCE_NAME:-}" # shown in the header, login page and tab title
+      AEGIS_UI_INSTANCE_ENV: "${AEGIS_UI_INSTANCE_ENV:-}" # prod, staging, dev or test badge
 
   prometheus:
     <<: *hardening

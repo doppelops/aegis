@@ -100,6 +100,8 @@ type authMeResponse struct {
 	Role          string      `json:"role,omitempty"`
 	Via           string      `json:"via,omitempty"`
 	Methods       authMethods `json:"methods"`
+	InstanceName  string      `json:"instance_name,omitempty"`
+	InstanceEnv   string      `json:"instance_env,omitempty"`
 }
 
 type sseStreamEntry struct {
@@ -598,6 +600,8 @@ func (s *server) authMePayload(claims sessionClaims, authed bool) authMeResponse
 		AuthRequired:  s.auth.required,
 		Authenticated: authed,
 		Methods:       s.authMethodsPayload(),
+		InstanceName:  s.instanceName,
+		InstanceEnv:   s.instanceEnv,
 	}
 	if authed {
 		resp.User = claims.User

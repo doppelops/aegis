@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"strconv"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -35,6 +36,8 @@ func NewLogger(format string, w io.Writer) *slog.Logger {
 type Metrics struct {
 	registry                *prometheus.Registry
 	requests                *prometheus.CounterVec
+	agentRequests           *prometheus.CounterVec
+	trafficRequests         *prometheus.CounterVec
 	originErrors            prometheus.Counter
 	configReloadErrors      prometheus.Counter
 	proxyProtoRejected      *prometheus.CounterVec
@@ -97,6 +100,8 @@ func NewMetrics() *Metrics {
 		challenges:              prometheus.NewCounterVec(prometheus.CounterOpts{Name: "aegis_challenges_total", Help: "Total challenge issuance and /verify outcomes."}, []string{"kind", "outcome"}),
 		automation:              prometheus.NewCounterVec(prometheus.CounterOpts{Name: "aegis_automation_detected_total", Help: "Total proof-of-work answers that looked like an automated browser, by challenge.automation.mode (observe lets them through)."}, []string{"mode"}),
 		wasmFallback:            prometheus.NewCounterVec(prometheus.CounterOpts{Name: "aegis_challenge_wasm_fallback_total", Help: "Total SHA-256 fallback answers to Argon2id challenges, by signed policy and outcome (solved or rejected)."}, []string{"policy", "outcome"}),
+		trafficRequests:         prometheus.NewCounterVec(prometheus.CounterOpts{Name: "aegis_traffic_requests_total", Help: "Requests that reached a site, by the kind of client they looked like (browser, search-crawler, ai-assistant, ai-training, signed-bot, agent, link-preview, script, automation, bot or unknown) and whether a signature or a published address list backed the label."}, []string{"class", "verified"}),
+		agentRequests:           prometheus.NewCounterVec(prometheus.CounterOpts{Name: "aegis_agent_requests_total", Help: "Requests on mcp, a2a and agent routes and agent discovery paths, by protocol, method (a fixed list of standard MCP and A2A method names, else other) and status class."}, []string{"protocol", "method", "status_class"}),
 		waf:                     prometheus.NewCounterVec(prometheus.CounterOpts{Name: "aegis_waf_requests_total", Help: "Total requests checked by the web application firewall, by result: pass, observed (would be blocked), blocked or error."}, []string{"result"}),
 		tokens:                  prometheus.NewCounterVec(prometheus.CounterOpts{Name: "aegis_tokens_total", Help: "Total aegis_pass cookie verification outcomes."}, []string{"outcome"}),
 		behaviorTrips:           prometheus.NewCounterVec(prometheus.CounterOpts{Name: "aegis_behavior_trips_total", Help: "Total behavioral bucket threshold trips by configured bucket name."}, []string{"bucket"}),
@@ -113,7 +118,7 @@ func NewMetrics() *Metrics {
 	reg.MustRegister(
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
-		m.requests, m.originErrors, m.configReloadErrors, m.proxyProtoRejected, m.providerErrors, m.policyErrors,
+		m.requests, m.agentRequests, m.trafficRequests, m.originErrors, m.configReloadErrors, m.proxyProtoRejected, m.providerErrors, m.policyErrors,
 		m.decisions, m.tokenBindingWeak, m.tokenWeakBindings, m.eventsDropped, m.nonceCacheFull, m.behaviorEvictions,
 		m.storeErrors, m.storeFallbackActive, m.loadScoreOffset, m.originP95Latency, m.ready,
 		m.buildInfo, m.configReloadTS, m.challenges, m.automation, m.wasmFallback, m.waf, m.tokens, m.behaviorTrips, m.behaviorAutoBans, m.evalDuration,
@@ -144,6 +149,26 @@ func (m *Metrics) ObserveRouteRequest(route, action string, statusCode int) {
 		class = statusClasses[statusCode/100]
 	}
 	m.requests.WithLabelValues(action, class, route).Inc()
+}
+
+// ObserveTraffic counts a request of one traffic class. The caller passes only the fixed class names.
+func (m *Metrics) ObserveTraffic(class string, verified bool) {
+	if m == nil {
+		return
+	}
+	m.trafficRequests.WithLabelValues(class, strconv.FormatBool(verified)).Inc()
+}
+
+// ObserveAgentRequest increments aegis_agent_requests_total. method must come from a fixed list.
+func (m *Metrics) ObserveAgentRequest(protocol, method string, statusCode int) {
+	if m == nil {
+		return
+	}
+	class := "other"
+	if statusCode >= 100 && statusCode < 600 {
+		class = statusClasses[statusCode/100]
+	}
+	m.agentRequests.WithLabelValues(protocol, method, class).Inc()
 }
 
 // IncOriginError increments aegis_origin_errors_total on upstream transport failures.

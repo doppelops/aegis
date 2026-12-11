@@ -72,3 +72,45 @@ func TestStarterPolicyPresetsEndToEnd(t *testing.T) {
 		})
 	}
 }
+
+func TestAgentPresetsAndCELVariables(t *testing.T) {
+	polCfg := config.PoliciesConfig{Profiles: map[string]config.ProfileConfig{
+		"agents": {Presets: config.StringList{"agent-endpoints", "ai-training", "common-probes"}, Rules: []config.RuleConfig{
+			{ID: "slow-search", CEL: `req.protocol == "mcp" && req.mcp_method == "tools/call" && req.mcp_tool == "bulk_export"`, Action: "deny"},
+		}},
+	}}
+	ev, err := policy.New(polCfg)
+	if err != nil {
+		t.Fatalf("policy.New: %v", err)
+	}
+	eng := engine.New(nil, ev)
+	if err := eng.Reload(engine.RuntimeSnapshot{Enforcement: engine.ModeEnforce, Scoring: engine.DefaultScoringPolicy()}); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name string
+		meta engine.RequestMeta
+		want engine.Action
+	}{
+		{"a browser on the site", engine.RequestMeta{Path: "/deals", UserAgent: "Mozilla/5.0 Chrome/131.0"}, engine.ActionAllow},
+		{"training crawler is challenged", engine.RequestMeta{Path: "/deals", UserAgent: "Mozilla/5.0 (compatible; GPTBot/1.2)"}, engine.ActionPoW},
+		{"Meta training crawler is challenged", engine.RequestMeta{Path: "/deals", UserAgent: "meta-externalagent/1.1"}, engine.ActionPoW},
+		{"search crawler is left alone", engine.RequestMeta{Path: "/deals", UserAgent: "Mozilla/5.0 (compatible; Googlebot/2.1)"}, engine.ActionAllow},
+		{"OpenAI search is left alone", engine.RequestMeta{Path: "/deals", UserAgent: "OAI-SearchBot/1.0"}, engine.ActionAllow},
+		{"assistants acting for a person are left alone", engine.RequestMeta{Path: "/deals", UserAgent: "Mozilla/5.0 ChatGPT-User/1.0"}, engine.ActionAllow},
+		{"Claude-User is left alone", engine.RequestMeta{Path: "/deals", UserAgent: "Claude-User/1.0"}, engine.ActionAllow},
+		{"Perplexity-User is left alone", engine.RequestMeta{Path: "/deals", UserAgent: "Perplexity-User/1.0"}, engine.ActionAllow},
+		{"a scripted MCP client skips the challenge on /mcp", engine.RequestMeta{Path: "/mcp", UserAgent: "python-requests/2.32"}, engine.ActionAllow},
+		{"and on a path below it", engine.RequestMeta{Path: "/a2a/tasks", UserAgent: "GPTBot/1.0"}, engine.ActionAllow},
+		{"agent-endpoints does not hide probes", engine.RequestMeta{Path: "/.env", UserAgent: "x"}, engine.ActionDeny},
+		{"a rule can use the protocol, method and tool", engine.RequestMeta{Path: "/mcp", Protocol: "mcp", MCPMethod: "tools/call", MCPTool: "bulk_export"}, engine.ActionDeny},
+		{"other tools pass", engine.RequestMeta{Path: "/mcp", Protocol: "mcp", MCPMethod: "tools/call", MCPTool: "search_deals"}, engine.ActionAllow},
+		{"a web request reads as protocol web", engine.RequestMeta{Path: "/deals", MCPMethod: "tools/call", MCPTool: "bulk_export"}, engine.ActionAllow},
+	}
+	for _, tc := range cases {
+		tc.meta.Profile = "agents"
+		if dec := eng.Evaluate(context.Background(), tc.meta); dec.Action != tc.want {
+			t.Errorf("%s: action = %q (score %d), want %q", tc.name, dec.Action, dec.Score, tc.want)
+		}
+	}
+}

@@ -34,6 +34,7 @@ const VERIFIED_CRAWLERS = [
   { preset: 'bingbot', label: 'Bingbot', desc: 'Official Microsoft Bing crawler IP ranges, synced every 12h.' },
   { preset: 'applebot', label: 'Applebot', desc: 'Official Apple Search and Siri crawler IP ranges, synced every 12h.' },
   { preset: 'openai-searchbot', label: 'OpenAI SearchBot', desc: 'Official ChatGPT Search indexing ranges, synced every 12h.' },
+  { preset: 'perplexitybot', label: 'PerplexityBot', desc: 'Official Perplexity search crawler IP ranges, synced every 12h.' },
 ];
 
 const THREAT_BLOCKLISTS = [

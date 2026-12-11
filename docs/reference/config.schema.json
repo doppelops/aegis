@@ -91,6 +91,20 @@
                 "description": "Events per window tolerated before the bucket trips (0 allowed for token.replayed to trip on first replay).",
                 "type": "integer"
               },
+              "match_mcp_methods": {
+                "description": "Optional: count only requests to an mcp, a2a or agent site whose JSON-RPC method is one of these (for example tools/call). Request-counting buckets only.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "match_mcp_tools": {
+                "description": "Optional: count only tools/call and prompts/get requests for one of these tool or prompt names. Request-counting buckets only.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "match_status": {
                 "description": "Optional origin HTTP statuses counted (exclusive with event; proxy mode only).",
                 "items": {
@@ -103,7 +117,7 @@
                 "type": "string"
               },
               "scope": {
-                "description": "Aggregation key: ip, prefix, asn, ja4, or ip+ja4.",
+                "description": "Aggregation key: ip, prefix, asn, ja4, ip+ja4, or mcp_session (the Mcp-Session-Id header, hashed; a client without one counts by IP). mcp_session works only on request-counting buckets and cannot set ban_ttl.",
                 "type": "string"
               },
               "score_delta": {
@@ -441,6 +455,10 @@
             "type": "object"
           },
           "type": "array"
+        },
+        "record_requests": {
+          "description": "Keep each request's HTTP method and path (never the query string) on events, to see which pages a rule or the firewall fired on. Off by default because paths can hold identifiers. Applies on reload.",
+          "type": "boolean"
         }
       },
       "type": "object"
@@ -486,7 +504,7 @@
             "type": "string"
           },
           "preset": {
-            "description": "Built-in feed preset. Verified crawlers: googlebot, bingbot, applebot, openai-searchbot (default kind: safelist, 12h refresh) and openai-gptbot, openai-chatgpt-user (require explicit kind). Public threat blocklists: spamhaus-drop, spamhaus-dropv6, emergingthreats-compromised, cins-army (default kind: blocklist, 6h refresh). Hosting and cloud networks: datacenters-ipv4, server-ips (IPv4, default kind: datacenter, 12h refresh).",
+            "description": "Built-in feed preset. Verified crawlers: googlebot, bingbot, applebot, openai-searchbot, perplexitybot (default kind: safelist, 12h refresh) and openai-gptbot, openai-chatgpt-user, perplexity-user (require explicit kind). Public threat blocklists: spamhaus-drop, spamhaus-dropv6, emergingthreats-compromised, cins-army (default kind: blocklist, 6h refresh). Hosting and cloud networks: datacenters-ipv4, server-ips (IPv4, default kind: datacenter, 12h refresh).",
             "type": "string"
           },
           "refresh_interval": {
@@ -644,7 +662,7 @@
                 "type": "string"
               },
               "presets": {
-                "description": "Optional built-in starter policy presets expanded after explicit rules (public-discovery, link-previews, common-probes, ai-scrapers).",
+                "description": "Optional built-in starter policy presets expanded after explicit rules (public-discovery, link-previews, common-probes, ai-scrapers, ai-training, agent-endpoints, datacenter-challenge).",
                 "items": {
                   "type": "string"
                 },
@@ -948,6 +966,10 @@
                     "description": "Named policy profile attached to this route.",
                     "type": "string"
                   },
+                  "protocol": {
+                    "description": "What this route serves: web (default, browsers), mcp (Model Context Protocol), a2a (Agent2Agent) or agent (another machine-to-machine API). On mcp, a2a and agent routes a challenge or block is answered with JSON (HTTP 429 with Retry-After, or 403), never an HTML page; the firewall is off unless waf is set; and Aegis reads the JSON-RPC method and tool name (never the arguments) to show in the Agents summary.",
+                    "type": "string"
+                  },
                   "rewrite_host": {
                     "description": "Rewrite outbound Host header to the upstream URL host; required for Host-routed platforms (Render, Fly, Cloud Run). Also drops CF-Connecting-IP, CF-Connecting-IPv6 and True-Client-IP, which Cloudflare-fronted upstreams reject (error 1000).",
                     "type": "boolean"
@@ -964,7 +986,7 @@
                     "type": "string"
                   },
                   "waf": {
-                    "description": "Web application firewall on this route when waf.enabled is true: off, observe or enforce. Empty uses waf.mode.",
+                    "description": "Web application firewall on this route when waf.enabled is true: off, observe or enforce. Empty uses waf.mode, except on a route whose protocol is mcp, a2a or agent, where it means off (set observe or enforce to turn it on).",
                     "type": "string"
                   }
                 },

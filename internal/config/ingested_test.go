@@ -64,3 +64,12 @@ func TestEventOutputScope(t *testing.T) {
 		}
 	}
 }
+
+func TestRecordRequestsAppliesWithoutRestart(t *testing.T) {
+	a := config.Config{}
+	b := config.Config{}
+	b.Events.RecordRequests = true
+	if got := config.DiffRestartRequired(a, b); len(got) != 0 {
+		t.Fatalf("restart required for %v, want none", got)
+	}
+}
