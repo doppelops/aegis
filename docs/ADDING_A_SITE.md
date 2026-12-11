@@ -10,8 +10,9 @@ without any error. Step 5 checks for that.
 
 ## 1. Add the route (watch-only)
 
-Add a route to `aegis.yaml`, above the `*` catch-all. You can also use the console's Routes page, where
-new routes start watch-only.
+Add a route to `aegis.yaml`, above the `*` catch-all. You can also use **Add site** on the console's Sites
+page, where new sites start watch-only. Choose *On a hosting service* for Pages, Workers, Render, Fly or
+Cloud Run (it sets `rewrite_host`).
 
 ```yaml
 server:
@@ -61,7 +62,7 @@ flush command if needed.
 aegisctl check shop.example www.shop.example
 ```
 
-Or press the check button on the route in the console's Routes page. Aegis fetches
+Or press the check button on the site in the console's Sites page. Aegis fetches
 `https://<host>/.well-known/aegis/check` from outside and reports:
 
 - **behind Aegis: yes**: the request went through the tunnel back to this Aegis, matched the expected

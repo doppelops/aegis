@@ -168,8 +168,10 @@ func (b *banner) send(ctx context.Context, bn ban) error {
 	if err != nil {
 		return err
 	}
-	body, _ := json.Marshal(map[string]string{
-		"scope": "ip", "key": bn.ip, "action": "deny", "reason": bn.reason, "ttl": b.cfg.banTTL,
+	// automated: the honeypot bans on its own, so the ban ranks below safelists and never replaces a
+	// ban the operator made, and the console shows it as Auto.
+	body, _ := json.Marshal(map[string]any{
+		"scope": "ip", "key": bn.ip, "action": "deny", "reason": bn.reason, "ttl": b.cfg.banTTL, "automated": true,
 	})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, b.cfg.adminURL+"/api/v1/decisions", bytes.NewReader(body))
 	if err != nil {

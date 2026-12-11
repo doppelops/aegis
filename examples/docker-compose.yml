@@ -1,15 +1,18 @@
-# Local end-to-end Aegis stack: Aegis reverse proxy + echo origin + sidecar Prometheus + Grafana.
+# Local end-to-end Aegis stack: Aegis reverse proxy + echo origin + sidecar Prometheus, with
+# optional Grafana.
 # On first start, aegis-init generates 0600 signing keys inside the aegis-data volume (skipped if
 # keys.json already exists) so PoW challenges and built-in policy presets work out of the box.
 # Run from the repository root:
 #   docker compose -f examples/docker-compose.yml up --build
+# To add Grafana:
+#   docker compose -f examples/docker-compose.yml --profile grafana up --build
 #
 # Endpoints:
 #   http://127.0.0.1:8080              -> Aegis edge proxy (ordinary browser traffic passes to traefik/whoami)
 #   http://127.0.0.1:8080/challenge-me -> Demo route that triggers the SHA-256 PoW challenge
 #   http://127.0.0.1:9095              -> Aegis Console (Mantine Web UI over loopback Control API)
 #   http://127.0.0.1:9091              -> Prometheus UI (scrapes Aegis loopback 127.0.0.1:9090/metrics via shared netns)
-#   http://127.0.0.1:3000              -> Grafana with pre-provisioned "Aegis Edge Overview" dashboard
+#   http://127.0.0.1:3000              -> Grafana with the "Aegis Edge Overview" dashboard (only with --profile grafana)
 
 services:
   origin:
@@ -88,6 +91,7 @@ services:
       - prometheus-data:/prometheus
 
   grafana:
+    profiles: [grafana] # optional: add --profile grafana to start it
     image: docker.io/grafana/grafana:11.5.2
     depends_on: [prometheus]
     cap_drop: [ALL]

@@ -1,3 +1,5 @@
+import isURL from 'validator/lib/isURL';
+
 const LABEL = '[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?';
 const NAME = new RegExp(`^${LABEL}(\\.${LABEL})*$`);
 const IPV6 = /^\[[0-9a-f:.]+\]$/;
@@ -27,4 +29,35 @@ export function parseASNs(text: string): { asns: number[]; invalid: string[] } {
     else invalid.push(item);
   }
   return { asns, invalid };
+}
+
+/** Reports a website address that is one of the site's own domains, which would loop back to Aegis. */
+export function pointsAtItself(address: string, hosts: string): boolean {
+  try {
+    const target = new URL(address.trim()).hostname.toLowerCase();
+    return hosts.split(',').some((h) => h.trim().toLowerCase() === target);
+  } catch {
+    return false;
+  }
+}
+
+/** Says why a website address cannot work, or returns '' if it can. */
+export function websiteAddressProblem(address: string, hosts: string): string {
+  // No top-level domain is required: "http://origin:8081" is a normal address on a private network.
+  const valid = isURL(address.trim(), {
+    protocols: ['http', 'https'],
+    require_protocol: true,
+    require_valid_protocol: true,
+    require_tld: false,
+    allow_underscores: true,
+    allow_trailing_dot: true,
+    disallow_auth: true,
+  });
+  if (!valid) {
+    return 'That website address does not look right. It should be like https://my-site.pages.dev or http://192.168.1.50:8000.';
+  }
+  if (pointsAtItself(address, hosts)) {
+    return 'That is your own domain, so Aegis would send visitors back to itself. Use the address of the server or hosting service behind it.';
+  }
+  return '';
 }

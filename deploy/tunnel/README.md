@@ -3,7 +3,7 @@
 Runs Aegis in front of one or more sites with no open inbound ports. Cloudflare sends each public
 hostname through a tunnel to Aegis, and Aegis routes it by `Host` to that site's origin: a container,
 a server on your network, or a hosted platform (Cloudflare Pages/Workers, Render, Fly). The console,
-Prometheus and Grafana listen only on the address you choose (`AEGIS_LAN_BIND`).
+Prometheus and the optional Grafana listen only on the address you choose (`AEGIS_LAN_BIND`).
 
 ```
 visitor ─► Cloudflare ─► tunnel ─► cloudflared ─► aegis:8080 ─► origin for that Host
@@ -71,9 +71,10 @@ Running a branch or an unreleased commit: `git checkout <ref>`, then add
 |---|---|
 | Console | `http://AEGIS_LAN_BIND:9095` |
 | Prometheus | `http://AEGIS_LAN_BIND:9091` |
-| Grafana (Aegis Edge Overview) | `http://AEGIS_LAN_BIND:3000` |
+| Grafana, if turned on (Aegis Edge Overview) | `http://AEGIS_LAN_BIND:3000` |
 | Access log | `docker compose -f deploy/tunnel/compose.yml logs -f aegis` |
 
-Grafana dashboards need no sign-in, and signing in is off until you set `GRAFANA_ADMIN_PASSWORD` in
+Grafana is optional: set `COMPOSE_PROFILES=grafana` in `.env` to start it. Aegis and the console work
+without it. Its dashboards need no sign-in, and signing in is off until you set `GRAFANA_ADMIN_PASSWORD` in
 `.env` (then sign in as `admin`). Prometheus has no sign-in of its own, so keep `AEGIS_LAN_BIND` on a
 network you trust.

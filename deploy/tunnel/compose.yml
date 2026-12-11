@@ -1,6 +1,6 @@
 # Public Aegis behind a Cloudflare Tunnel: no inbound ports. Cloudflare sends each public hostname
 # to http://aegis:8080, and Aegis routes it by Host to that site's origin. Console, Prometheus and
-# Grafana bind to AEGIS_LAN_BIND only. See README.md in this folder.
+# Grafana (optional, off by default) bind to AEGIS_LAN_BIND only. See README.md in this folder.
 #
 #   cp deploy/tunnel/env.example deploy/tunnel/.env           # set TUNNEL_TOKEN, AEGIS_LAN_BIND
 #   mkdir -p deploy/tunnel/config && cp deploy/tunnel/aegis.example.yaml deploy/tunnel/config/aegis.yaml
@@ -113,6 +113,7 @@ services:
 
   grafana:
     <<: *hardening
+    profiles: [grafana] # optional: set COMPOSE_PROFILES=grafana in .env to start it
     image: docker.io/grafana/grafana:11.5.2
     read_only: false # Grafana writes its own state under /var/lib/grafana and plugins
     restart: unless-stopped

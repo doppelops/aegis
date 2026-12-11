@@ -31,10 +31,10 @@ func TestIsTrap(t *testing.T) {
 // the honeypot sends one ban for the visitor to the admin API with the token, not one per request.
 func TestTrapBansOnceThroughAegisAPI(t *testing.T) {
 	var mu sync.Mutex
-	var got []map[string]string
+	var got []map[string]any
 	var auth string
 	aegis := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body map[string]string
+		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		mu.Lock()
 		got, auth = append(got, body), r.Header.Get("Authorization")
@@ -83,7 +83,8 @@ func TestTrapBansOnceThroughAegisAPI(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	if len(got) != 1 || got[0]["key"] != "203.0.113.9" || got[0]["scope"] != "ip" || got[0]["action"] != "deny" ||
-		got[0]["ttl"] != "24h" || got[0]["reason"] != "honeypot: GET /wp-login.php" || auth != "Bearer secret" {
+		got[0]["ttl"] != "24h" || got[0]["reason"] != "honeypot: GET /wp-login.php" || got[0]["automated"] != true ||
+		auth != "Bearer secret" {
 		t.Fatalf("bans = %v auth=%q, want one deny for 203.0.113.9", got, auth)
 	}
 }

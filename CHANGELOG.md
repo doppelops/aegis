@@ -2,6 +2,20 @@
 
 All notable changes to Aegis are documented in this file. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+## [0.5.2] - 2026-12-10
+
+### Added
+- **Domains in the menu:** shows how many domains you have, with a warning sign when a web address needs attention, so you do not have to open the page to find out.
+- **A clearer Add site form:** it asks where your website is hosted, explains each box in plain words, refuses a website address that is mistyped or is your own domain (checked with validator.js), and lists what to do after saving.
+
+### Fixed
+- **Honeypot bans show as Auto:** the example honeypot now marks its bans as automatic, like the router-log reader, so they rank below safelists and never replace a ban you made.
+
+### Changed (check these when upgrading)
+- **Grafana is optional:** the compose files no longer start it. To keep it, set `COMPOSE_PROFILES=grafana` in `.env`, or add `--profile grafana` to the `docker compose` command.
+
 ## [0.5.1] - 2026-12-10
 
 ### Security

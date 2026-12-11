@@ -34,12 +34,13 @@ Aegis is a pure-Go HTTP reverse proxy and forward-auth verifier that scores inco
 
 ## Quickstart
 
-### 1. Full stack with Web Console and Grafana (Docker Compose)
+### 1. Full stack with Web Console (Docker Compose)
 
 ```bash
 git clone https://github.com/doppelops/aegis.git
 cd aegis
 docker compose -f examples/docker-compose.yml up --build
+# add --profile grafana before "up" to also start Grafana dashboards
 ```
 
 | Service | URL | Notes |
@@ -47,7 +48,7 @@ docker compose -f examples/docker-compose.yml up --build
 | Aegis Edge Proxy | `http://127.0.0.1:8080` | Proxies to bundled `traefik/whoami` origin with starter policy presets active |
 | Demo PoW Challenge | `http://127.0.0.1:8080/challenge-me` | Triggers the SHA-256 Proof-of-Work challenge out of the box (keys auto-generated on first start) |
 | Aegis Web Console | `http://127.0.0.1:9095` | Live events, bans, explain debugger, and settings |
-| Grafana Dashboard | `http://127.0.0.1:3000` | Pre-provisioned *Aegis Edge Overview* dashboard |
+| Grafana Dashboard (optional) | `http://127.0.0.1:3000` | Only with `--profile grafana`: pre-provisioned *Aegis Edge Overview* dashboard |
 | Prometheus | `http://127.0.0.1:9091` | Scrapes loopback `/metrics` |
 
 ### 2. Single container (`ghcr.io/doppelops/aegis`)
@@ -102,7 +103,7 @@ CGO_ENABLED=0 go build -o bin/aegisctl ./cmd/aegisctl
 ## Documentation
 
 ### Guides
-- [Behind a Cloudflare Tunnel](deploy/tunnel/README.md): public deployment fronting several sites, no inbound ports, with console and Grafana on your LAN
+- [Behind a Cloudflare Tunnel](deploy/tunnel/README.md): public deployment fronting several sites, no inbound ports, with the console (and optional Grafana) on your LAN
 - [Putting a site behind Aegis](docs/ADDING_A_SITE.md): route, tunnel hostname, detaching Pages or Workers, watch-only start, and `aegisctl check`
 - [Configuration and Policy Guide](docs/CONFIG.md): evaluation precedence, CEL variables, integrations, and live reload
 - [Architecture](docs/ARCHITECTURE.md): package layout, request lifecycle, and concurrency invariants

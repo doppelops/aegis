@@ -38,6 +38,7 @@ import {
   IconShieldCheck,
   IconShieldCog,
   IconWorld,
+  IconAlertTriangle,
 } from '@tabler/icons-react';
 import {
   api,
@@ -66,6 +67,7 @@ import { ThemePicker } from './components/ThemePicker';
 import { PasskeysModal } from './components/PasskeysModal';
 import { ThemeId } from './themes';
 import { isCatchAllHosts } from './utils/catchAll';
+import { attentionCount, domainCount } from './utils/domains';
 import { getPasskeyAssertion, passkeySupported } from './utils/webauthn';
 
 interface AppProps {
@@ -427,6 +429,28 @@ export function App({ themeId, onThemeChange }: AppProps) {
     for (const u of status?.unmatched?.hosts ?? []) add(u.host);
     return Array.from(hosts).sort((a, b) => a.localeCompare(b));
   }, [draftCfg, status]);
+  // The menu shows how many domains there are, like the other menu numbers, and a warning sign when
+  // some need attention. Same report and 7-day window as the Domains page, so the two agree.
+  const [domainMenu, setDomainMenu] = useState({ total: 0, attention: 0 });
+  useEffect(() => {
+    if (!liveCfg) return;
+    const controller = new AbortController();
+    const load = () => {
+      const now = Date.now();
+      api
+        .getDomains({ since: new Date(now - 7 * 24 * 60 * 60 * 1000).toISOString(), until: new Date(now).toISOString() }, controller.signal)
+        .then((report) => setDomainMenu({ total: domainCount(report), attention: attentionCount(report) }))
+        .catch(() => {
+          // The badge is a hint: the Domains page reports load errors itself.
+        });
+    };
+    load();
+    const timer = window.setInterval(load, 60_000);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+    };
+  }, [liveCfg]);
   const catchAllRoutes = useMemo(() => {
     const names = new Set<string>();
     for (const r of draftCfg?.server?.proxy?.routes ?? []) {
@@ -528,9 +552,20 @@ export function App({ themeId, onThemeChange }: AppProps) {
     { key: 'explain', label: 'Test request', icon: <IconBug size={18} /> },
   ];
 
-  const sitesNav: { key: TabKey; label: string; icon: React.ReactNode; badge?: number }[] = [
+  const sitesNav: { key: TabKey; label: string; icon: React.ReactNode; badge?: number; warning?: string }[] = [
     { key: 'sites', label: 'Sites', icon: <IconRoute size={18} />, badge: routeNames.length },
-    { key: 'domains', label: 'Domains', icon: <IconWorld size={18} /> },
+    {
+      key: 'domains',
+      label: 'Domains',
+      icon: <IconWorld size={18} />,
+      badge: domainMenu.total,
+      warning:
+        domainMenu.attention === 0
+          ? undefined
+          : domainMenu.attention === 1
+            ? '1 web address has no site of its own'
+            : `${domainMenu.attention} web addresses have no site of their own`,
+    },
     { key: 'profiles', label: 'Profiles & rules', icon: <IconGavel size={18} /> },
   ];
 
@@ -541,7 +576,9 @@ export function App({ themeId, onThemeChange }: AppProps) {
     { key: 'yaml', label: 'Raw YAML', icon: <IconCode size={18} /> },
   ];
 
-  const renderNav = (items: { key: TabKey; label: string; icon: React.ReactNode; badge?: number; badgeColor?: string }[]) =>
+  const renderNav = (
+    items: { key: TabKey; label: string; icon: React.ReactNode; badge?: number; badgeColor?: string; warning?: string }[],
+  ) =>
     items.map((item) => (
       <NavLink
         key={item.key}
@@ -550,9 +587,18 @@ export function App({ themeId, onThemeChange }: AppProps) {
         leftSection={item.icon}
         rightSection={
           item.badge !== undefined && item.badge > 0 ? (
-            <Badge size="xs" variant="light" color={item.badgeColor ?? 'indigo'}>
-              {item.badge}
-            </Badge>
+            <Group gap={6} wrap="nowrap">
+              {item.warning && (
+                <Tooltip label={item.warning} withArrow>
+                  <span role="img" aria-label={item.warning} style={{ display: 'flex', color: 'var(--mantine-color-orange-6)' }}>
+                    <IconAlertTriangle size={15} />
+                  </span>
+                </Tooltip>
+              )}
+              <Badge size="xs" variant="light" color={item.badgeColor ?? 'indigo'}>
+                {item.badge}
+              </Badge>
+            </Group>
           ) : undefined
         }
         onClick={() => {

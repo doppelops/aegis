@@ -43,6 +43,7 @@ import {
   formatAge,
 } from '../api/client';
 import { PageHeader } from '../components/PageHeader';
+import { attentionCount, isAttention } from '../utils/domains';
 import { plainHostname } from '../utils/input';
 
 interface Props {
@@ -103,10 +104,6 @@ const STATUS_FILTER_OPTIONS = [
   { value: 'watch_only', label: STATUS_META.watch_only.label },
   { value: 'protected', label: STATUS_META.protected.label },
 ];
-
-function isAttention(status: DomainStatus): boolean {
-  return status === 'unmatched' || status === 'catch_all' || status === 'not_set_up';
-}
 
 function suggestedHostsLabel(host: string, domain?: string): string {
   const clean = host.trim().toLowerCase();
@@ -186,24 +183,18 @@ export function DomainsPage({ isAdmin = true, onOpenSite, onAddSiteForHost, onOp
   };
 
   const summary = useMemo(() => {
-    let attention = 0;
     let protectedCount = 0;
     let watchOnly = 0;
     let noTraffic = 0;
     for (const d of report?.domains ?? []) {
       if (d.domain === '') continue; // exclude direct IPs/scanners from top KPIs
-      if (d.hostnames.length === 0 && isAttention(d.status)) {
-        attention++;
-        continue;
-      }
       for (const h of d.hostnames) {
-        if (isAttention(h.status)) attention++;
-        else if (h.status === 'protected') protectedCount++;
+        if (h.status === 'protected') protectedCount++;
         else if (h.status === 'watch_only') watchOnly++;
         else if (h.status === 'no_traffic') noTraffic++;
       }
     }
-    return { attention, protectedCount, watchOnly, noTraffic };
+    return { attention: attentionCount(report), protectedCount, watchOnly, noTraffic };
   }, [report]);
 
   const { realDomains, oddGroup } = useMemo(() => {

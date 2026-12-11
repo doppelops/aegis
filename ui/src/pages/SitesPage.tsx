@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   ActionIcon,
   Alert,
+  Anchor,
   Badge,
   Button,
   Card,
@@ -9,6 +10,7 @@ import {
   Divider,
   Drawer,
   Group,
+  List,
   Paper,
   SegmentedControl,
   Select,
@@ -42,9 +44,11 @@ import { CatchAllNotice } from '../components/CatchAllNotice';
 import { FieldLabel } from '../components/FieldLabel';
 import { ConfigPageHeader } from '../components/PageHeader';
 import { catchAllTrafficHits, isCatchAllHosts } from '../utils/catchAll';
-import { plainHostname } from '../utils/input';
+import { plainHostname, pointsAtItself, websiteAddressProblem } from '../utils/input';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+const SETUP_GUIDE_URL = 'https://github.com/doppelops/aegis/blob/main/docs/ADDING_A_SITE.md';
+
 
 export type SiteIntent =
   | { action: 'open'; name: string }
@@ -253,7 +257,13 @@ export function SitesPage({
     const name = rName.trim();
     const upstream = rUpstream.trim();
     if (!name || !upstream) {
-      setFormErr('Name and upstream URL are required.');
+      setFormErr('Name and website address are required.');
+      setDrawerTab('routing');
+      return;
+    }
+    const problem = websiteAddressProblem(upstream, rHosts);
+    if (problem) {
+      setFormErr(problem);
       setDrawerTab('routing');
       return;
     }
@@ -694,26 +704,56 @@ export function SitesPage({
 
               <Tabs.Panel value="routing">
                 <Stack gap="sm">
-                  <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm">
-                    <TextInput
-                      label={<FieldLabel label="Name" tip="Unique label shown in logs, events, and status checks." />}
-                      placeholder="web-app"
-                      value={rName}
-                      onChange={(e) => setRName(e.currentTarget.value)}
-                      required
+                  <Text size="sm" c="dimmed">
+                    Aegis checks everyone who visits your domain, then sends the good ones on to your website.
+                  </Text>
+                  <TextInput
+                    label={
+                      <FieldLabel
+                        label="Your domain"
+                        tip="Exact hostnames separated by commas, or * for all hosts. Subdomain wildcards like *.example.com are not supported. Leave blank to match every host."
+                      />
+                    }
+                    description="What visitors type. Separate several with commas."
+                    placeholder="example.com, www.example.com"
+                    value={rHosts}
+                    onChange={(e) => setRHosts(e.currentTarget.value)}
+                  />
+                  <div>
+                    <Text size="sm" fw={500} mb={4}>
+                      Where is your website?
+                    </Text>
+                    <SegmentedControl
+                      fullWidth
+                      value={rRewriteHost ? 'hosted' : 'own'}
+                      onChange={(v) => setRRewriteHost(v === 'hosted')}
+                      data={[
+                        { value: 'hosted', label: 'On a hosting service' },
+                        { value: 'own', label: 'On my own server' },
+                      ]}
                     />
-                    <TextInput
-                      label={<FieldLabel label="Upstream URL" tip="Where Aegis sends visitors who pass checks (your local app port or hosted site URL)." />}
-                      placeholder="https://your-site.pages.dev or http://127.0.0.1:8082"
-                      value={rUpstream}
-                      onChange={(e) => setRUpstream(e.currentTarget.value)}
-                      required
-                    />
-                  </SimpleGrid>
+                  </div>
+                  <TextInput
+                    label={
+                      <FieldLabel
+                        label="Website address"
+                        tip="Where Aegis sends visitors who pass its checks. The config file calls this the upstream."
+                      />
+                    }
+                    description={
+                      rRewriteHost
+                        ? 'The address your host gave you (Cloudflare Pages or Workers, Render, Fly), not your own domain.'
+                        : "Your server's address and port, as Aegis reaches it on your network."
+                    }
+                    placeholder={rRewriteHost ? 'https://my-site.pages.dev' : 'http://192.168.1.50:8000'}
+                    value={rUpstream}
+                    onChange={(e) => setRUpstream(e.currentTarget.value)}
+                    required
+                  />
                   {knownUpstreams.length > 0 && (
                     <div>
                       <Text size="xs" c="dimmed" mb={4}>
-                        Reuse an existing upstream:
+                        Or use one you already have:
                       </Text>
                       <Group gap={6} wrap="wrap">
                         {knownUpstreams.map((u) => {
@@ -726,9 +766,7 @@ export function SitesPage({
                               color={selected ? undefined : 'gray'}
                               onClick={() => {
                                 setRUpstream(u.upstream);
-                                if (u.upstream.startsWith('https://') && editIdx === null) {
-                                  setRRewriteHost(true);
-                                }
+                                if (editIdx === null) setRRewriteHost(u.upstream.startsWith('https://'));
                               }}
                             >
                               {u.upstream} ({u.sites.join(', ')})
@@ -738,41 +776,70 @@ export function SitesPage({
                       </Group>
                     </div>
                   )}
+                  {pointsAtItself(rUpstream, rHosts) && (
+                    <Alert color="orange" variant="light" py="xs">
+                      <Text size="xs">
+                        That is your own domain, so Aegis would send visitors back to itself. Use the address of the server or
+                        hosting service behind it.
+                      </Text>
+                    </Alert>
+                  )}
                   {rUpstream.trim().startsWith('https://') && !rRewriteHost && (
                     <Alert color="blue" variant="light" py="xs">
                       <Group justify="space-between" align="center" gap="xs" wrap="wrap">
                         <Text size="xs">
-                          Hosted <Code>https://</Code> origins (Cloudflare Pages, Workers, Render, Fly) usually need{' '}
-                          <strong>Rewrite Host header</strong> enabled under the Headers tab.
+                          An <Code>https://</Code> address is usually a hosting service.
                         </Text>
                         <Button size="compact-xs" variant="light" onClick={() => setRRewriteHost(true)}>
-                          Enable host rewrite
+                          It is a hosting service
                         </Button>
                       </Group>
                     </Alert>
                   )}
-                  <TextInput
-                    label={
-                      <FieldLabel
-                        label="Hosts"
-                        tip="Exact hostnames separated by commas, or * for all hosts. Subdomain wildcards like *.example.com are not supported. Leave blank to match every host."
-                      />
-                    }
-                    placeholder="app.example.com, www.app.example.com"
-                    value={rHosts}
-                    onChange={(e) => setRHosts(e.currentTarget.value)}
-                  />
-                  <TextInput
-                    label={
-                      <FieldLabel
-                        label="Paths"
-                        tip="Exact paths or /prefix/* separated by commas. Leave blank to match every path."
-                      />
-                    }
-                    placeholder="/, /api/*"
-                    value={rPaths}
-                    onChange={(e) => setRPaths(e.currentTarget.value)}
-                  />
+                  <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm">
+                    <TextInput
+                      label={<FieldLabel label="Name" tip="Unique label shown in logs, events, and status checks." />}
+                      description="A short nickname for this site."
+                      placeholder="my-site"
+                      value={rName}
+                      onChange={(e) => setRName(e.currentTarget.value)}
+                      required
+                    />
+                    <TextInput
+                      label={
+                        <FieldLabel label="Paths" tip="Exact paths or /prefix/* separated by commas. Leave blank to match every path." />
+                      }
+                      description="Leave blank for the whole website."
+                      placeholder="/shop/*"
+                      value={rPaths}
+                      onChange={(e) => setRPaths(e.currentTarget.value)}
+                    />
+                  </SimpleGrid>
+                  {editIdx === null && (
+                    <Paper withBorder p="sm" radius="md">
+                      <Text size="sm" fw={600} mb={4}>
+                        What happens next
+                      </Text>
+                      <List type="ordered" size="xs" spacing={4}>
+                        <List.Item>
+                          Click <strong>Add to draft</strong>, then <strong>Save &amp; Apply</strong> at the top right.
+                        </List.Item>
+                        <List.Item>
+                          Send your domain to Aegis, if it does not come here yet: add it to your Cloudflare Tunnel, or point its DNS
+                          at the proxy in front of Aegis.
+                        </List.Item>
+                        <List.Item>
+                          Press <strong>Check site</strong> (the globe button next to it) to confirm visitors arrive.
+                        </List.Item>
+                        <List.Item>
+                          It starts as watch-only, so nothing is blocked. When you are happy, switch to Enforce under Protection.
+                        </List.Item>
+                      </List>
+                      <Anchor size="xs" href={SETUP_GUIDE_URL} target="_blank" rel="noreferrer" mt={6} display="inline-block">
+                        Full setup guide
+                      </Anchor>
+                    </Paper>
+                  )}
                   {selectedCheckResults.length > 0 && (
                     <Stack gap="xs" mt="xs">
                       {selectedCheckResults.map((res) => (
@@ -919,11 +986,6 @@ export function SitesPage({
 
           <div>
             <Divider my="sm" />
-            {editIdx === null && (
-              <Text size="xs" c="dimmed" mb="xs">
-                Adds this site to your draft. Click Save &amp; Apply at the top right to make it live.
-              </Text>
-            )}
             <Group justify="space-between" align="center">
               {editIdx !== null ? (
                 confirmDelete ? (
