@@ -603,7 +603,7 @@
           "type": "boolean"
         },
         "trusted_proxies": {
-          "description": "Static CIDRs allowed to supply forwarding/metadata headers. The entry cloudflare stands for Cloudflare's published edge ranges (for orange-cloud proxied sites reaching Aegis directly, not through a tunnel).",
+          "description": "Static CIDRs allowed to supply forwarding/metadata headers. The entry cloudflare stands for Cloudflare's published edge ranges (for orange-cloud proxied sites reaching Aegis directly, not through a tunnel). Those ranges are shared by all Cloudflare customers, so also set trusted_secret_header or require Authenticated Origin Pulls.",
           "items": {
             "type": "string"
           },
@@ -734,7 +734,7 @@
               "type": "integer"
             },
             "min_samples": {
-              "description": "Minimum in-window samples required before adding load offset [1,512].",
+              "description": "Minimum in-window samples required before adding load offset [1,512]. Each client network contributes at most one slow sample per window.",
               "type": "integer"
             },
             "p95_latency_ms_trigger": {
@@ -893,6 +893,10 @@
           "description": "Structured stdout log format: json or text.",
           "type": "string"
         },
+        "max_connections": {
+          "description": "Most connections the public listener holds at once; further ones wait. 0 sets no limit (default 10000). Restart-only.",
+          "type": "integer"
+        },
         "mode": {
           "description": "Ingress mode: proxy, forward-auth, or both.",
           "type": "string"
@@ -970,6 +974,10 @@
             }
           },
           "type": "object"
+        },
+        "request_body_timeout": {
+          "description": "Longest a client may pause while sending a request body, which must also average 500 bytes a second after this long. 0 sets no limit (default 30s). Restart-only.",
+          "type": "string"
         },
         "shutdown_timeout": {
           "description": "Graceful HTTP shutdown deadline.",
@@ -1210,6 +1218,13 @@
         "enabled": {
           "description": "Enable Web Bot Auth signature verification (default false).",
           "type": "boolean"
+        },
+        "hosts": {
+          "description": "Your hostnames; a bot signature must be made for one of them (default: the hostnames listed on proxy routes).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "max_clock_skew": {
           "description": "Allowed clock skew on created/expires timestamps [0s,5m] (default 60s).",

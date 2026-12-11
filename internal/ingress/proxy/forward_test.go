@@ -103,3 +103,31 @@ func TestProxyAccessLog(t *testing.T) {
 		t.Fatalf("access log leaked the query string: %s", buf.String())
 	}
 }
+
+// Rules judge `//x/admin` as /x/admin, so that is what the site must get: some read the first form
+// as the host x and the path /admin.
+func TestProxyDropsLeadingEmptySegments(t *testing.T) {
+	var got string
+	origin := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		got = r.RequestURI
+	}))
+	defer origin.Close()
+	h := newForwardProxy(t, trustedExtractor{trusted: true}, nil, false, origin.URL)
+	for sent, want := range map[string]string{
+		"//x/admin":        "/x/admin",
+		"///x":             "/x",
+		"/.//x/admin":      "/x/admin",
+		"/%2E/%2e//x":      "/x",
+		"//":               "/",
+		"//a%40b?next=//c": "/a%40b?next=//c",
+		// Only the start can be mistaken for a host. The rest, such as an address inside a path, is left alone.
+		"/fetch/https://example.org/a": "/fetch/https://example.org/a",
+		"/a%20b/./c":                   "/a%20b/./c",
+	} {
+		got = ""
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "http://edge.example.com"+sent, nil))
+		if got != want {
+			t.Errorf("sent %q, site got %q, want %q", sent, got, want)
+		}
+	}
+}

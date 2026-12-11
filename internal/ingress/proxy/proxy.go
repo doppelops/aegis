@@ -79,7 +79,7 @@ type Handler struct {
 	chal      engine.Challenger
 	rec       engine.OutcomeRecorder
 	clock     engine.Clock
-	onLatency func(time.Duration)
+	onLatency func(netip.Prefix, time.Duration)
 	accessLog bool
 	monitor   *ingress.SiteMonitor
 	selfTest  atomic.Bool
@@ -98,7 +98,7 @@ type Options struct {
 	EventBus              *engine.EventBus       // nil disables lifecycle events
 	Challenger            engine.Challenger      // nil disables challenge delivery (challenge tiers forward); cmd/aegis always wires one
 	Recorder              engine.OutcomeRecorder // nil disables inline origin-status and challenge-outcome recording
-	OnOriginLatency       func(time.Duration)    // nil disables origin TTFB latency reporting
+	OnOriginLatency       func(netip.Prefix, time.Duration)    // nil disables origin TTFB latency reporting
 	AccessLog             bool                   // log one line per request (server.access_log)
 	Monitor               *ingress.SiteMonitor   // nil disables per-route activity and site-check records
 }
@@ -176,6 +176,7 @@ func (h *Handler) newRouteProxy(rt engine.Route, target *url.URL) *httputil.Reve
 	return &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.Out.URL.Opaque = "" // identity refuses these; never let one pick the upstream's path
+			dropLeadingEmptySegments(pr.Out.URL)
 			pr.SetURL(target)
 			if rewriteHost {
 				pr.Out.Host = target.Host
@@ -300,7 +301,18 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, e *accessEntry) 
 		fc := forwardedClient{ip: meta.ClientIP, viaTrusted: len(meta.TrustedProxyChain) > 0, tls: meta.IsTLS}
 		r = r.WithContext(context.WithValue(r.Context(), clientKey{}, fc))
 	}
+	dropUninspectableUpgrade(r.Header)
 	rt.proxy.ServeHTTP(rec, r)
+}
+
+// dropUninspectableUpgrade removes every protocol upgrade except WebSocket. An upgrade such as h2c
+// turns the connection into a tunnel whose later requests would skip all of Aegis's checks. The
+// request is still forwarded, as ordinary HTTP.
+func dropUninspectableUpgrade(h http.Header) {
+	h.Del("HTTP2-Settings")
+	if v := h.Values("Upgrade"); len(v) > 0 && (len(v) > 1 || !strings.EqualFold(strings.TrimSpace(v[0]), "websocket")) {
+		h.Del("Upgrade")
+	}
 }
 
 // serveReserved answers Aegis's own addresses under challenge.path_prefix, which work on every host
@@ -401,7 +413,7 @@ func (h *Handler) logAccess(r *http.Request, status int, d time.Duration, e *acc
 func (h *Handler) observeUpstream(action engine.Action, meta engine.RequestMeta, rec *statusRecorder) {
 	h.metrics.ObserveRouteRequest(meta.Route, string(action), rec.status)
 	if h.onLatency != nil && rec.hasTTFB {
-		h.onLatency(rec.ttfb)
+		h.onLatency(meta.Prefix, rec.ttfb)
 	}
 	if h.rec != nil && !rec.synthetic {
 		h.rec.RecordStatus(meta, rec.status)
@@ -463,6 +475,27 @@ func (h *Handler) handleError(routeName string, w http.ResponseWriter, r *http.R
 		}
 	}
 	http.Error(w, http.StatusText(status), status)
+}
+
+// dropLeadingEmptySegments removes empty and "." segments from the start of the path. Rules judge
+// `//x/admin` as /x/admin, but a site may read it as the host x and the path /admin. The rest of the
+// path is forwarded as sent.
+func dropLeadingEmptySegments(u *url.URL) {
+	sent := u.EscapedPath()
+	path := sent
+	for {
+		first, rest, more := strings.Cut(strings.TrimPrefix(path, "/"), "/")
+		if !more || (first != "" && first != "." && !strings.EqualFold(first, "%2e")) {
+			break
+		}
+		path = "/" + rest
+	}
+	if path == sent {
+		return
+	}
+	if decoded, err := url.PathUnescape(path); err == nil {
+		u.Path, u.RawPath = decoded, path
+	}
 }
 
 func hasInvalidUpgradeHeader(hdr http.Header) bool {

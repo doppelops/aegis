@@ -2,7 +2,6 @@ package webbotauth
 
 import (
 	"context"
-	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"io"
@@ -27,7 +26,7 @@ type remoteDir struct {
 	client   *http.Client
 	etag     string
 	lastMod  string
-	keys     map[string][]ed25519.PublicKey
+	keys     map[string][]Key
 	nextPoll time.Time
 }
 
@@ -107,7 +106,7 @@ func (v *Verifier) syncDue(ctx context.Context, force bool) {
 	}
 }
 
-func (v *Verifier) applyFetch(name string, target *remoteDir, keys map[string][]ed25519.PublicKey, etag, lm string, notMod bool, fetchErr error) {
+func (v *Verifier) applyFetch(name string, target *remoteDir, keys map[string][]Key, etag, lm string, notMod bool, fetchErr error) {
 	v.mu.Lock()
 	rd, ok := v.remotes[name]
 	if !ok || rd != target {
@@ -178,7 +177,7 @@ func (v *Verifier) reconcileRemotesLocked(cfgs []config.WebBotAuthDirectoryConfi
 	return needWake
 }
 
-func fetchDirectory(ctx context.Context, client *http.Client, rawURL, etag, lastMod string) (map[string][]ed25519.PublicKey, string, string, bool, error) {
+func fetchDirectory(ctx context.Context, client *http.Client, rawURL, etag, lastMod string) (map[string][]Key, string, string, bool, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, "", "", false, errors.New("build http request failed")
@@ -201,7 +200,7 @@ func fetchDirectory(ctx context.Context, client *http.Client, rawURL, etag, last
 	return parseDirectoryResponse(resp, etag, lastMod)
 }
 
-func parseDirectoryResponse(resp *http.Response, etag, lastMod string) (map[string][]ed25519.PublicKey, string, string, bool, error) {
+func parseDirectoryResponse(resp *http.Response, etag, lastMod string) (map[string][]Key, string, string, bool, error) {
 	if resp.StatusCode == http.StatusNotModified && (etag != "" || lastMod != "") {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		return nil, mergeVal(etag, resp.Header.Get("ETag")), mergeVal(lastMod, resp.Header.Get("Last-Modified")), true, nil

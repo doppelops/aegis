@@ -56,6 +56,7 @@ import { MethodsBreakdown, ProtectionTimelineChart, TopCountriesChart } from '..
 import { catchAllTrafficHits, isCatchAllHosts } from '../utils/catchAll';
 import { buildFallbackSummary } from '../utils/summaryFallback';
 import type { ProtectionTab } from './ProtectionPage';
+import { plainHostname } from '../utils/input';
 
 type WindowPreset = '1h' | '6h' | '24h' | '7d';
 
@@ -144,15 +145,28 @@ export function OverviewPage({
 
   useEffect(() => {
     let controller = new AbortController();
-    void loadSummary(controller.signal);
-    const id = window.setInterval(() => {
+    let lastFetchAt = Date.now();
+    const run = () => {
       controller.abort();
       controller = new AbortController();
+      lastFetchAt = Date.now();
       void loadSummary(controller.signal);
-    }, 20_000);
+    };
+    void loadSummary(controller.signal);
+    const id = window.setInterval(() => {
+      if (document.hidden) return;
+      run();
+    }, 60_000);
+    const onVisible = () => {
+      if (!document.hidden && Date.now() - lastFetchAt >= 15_000) {
+        run();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
     return () => {
       controller.abort();
       window.clearInterval(id);
+      document.removeEventListener('visibilitychange', onVisible);
     };
   }, [loadSummary, tick]);
 
@@ -672,8 +686,8 @@ export function OverviewPage({
                   variant="light"
                   color="orange"
                   leftSection={<IconPlus size={11} />}
-                  style={{ cursor: u.host ? 'pointer' : 'default' }}
-                  onClick={() => u.host && onAddSiteForHost(u.host)}
+                  style={{ cursor: plainHostname(u.host) ? 'pointer' : 'default' }}
+                  onClick={() => plainHostname(u.host) && onAddSiteForHost(u.host)}
                 >
                   {u.host || '(no host)'} · {u.requests}
                 </Badge>

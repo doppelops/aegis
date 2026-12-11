@@ -93,6 +93,7 @@ type RequestMeta struct {
 	TrustedProxyChain []netip.Addr
 	Route, Profile    string // matched route name and its policy profile ("" selects "default")
 	PassTier          Action // challenge tier cleared by a valid, binding-matched pass token ("" if none)
+	PassDifficulty    int    // proof-of-work bits that pass was earned with; 0 if it does not say
 }
 
 // IdentityExtractor derives normalized, trust-boundary-aware client attributes from a request.
@@ -143,6 +144,10 @@ type PolicyOutcome struct {
 	RuleMode      bool // Mode is the matched rule's own mode, not its profile's
 	Reason        string
 	Audit         []AuditEntry
+	// Trial and TrialReason are the first matched rule on trial (mode: shadow). It is reported when
+	// the request would be allowed anyway and never changes what the other rules and the score give.
+	Trial       Action
+	TrialReason string
 }
 
 // PolicyEvaluator applies route-profile rules after SignalProviders; it must not mutate snap.
@@ -174,6 +179,8 @@ type Decision struct {
 	// ScopeShadow reports that the server, route or profile is watch-only. A single rule on trial
 	// (mode: shadow) does not set it, so traps and the firewall keep working for what it matches.
 	ScopeShadow bool `json:"-"`
+	// SelfTest marks a challenge issued by the self-test address; its pass works only there.
+	SelfTest bool `json:"-"`
 }
 
 // ScoringPolicy sets action score thresholds and PoW difficulty bounds.
@@ -305,9 +312,9 @@ func (e *Engine) Evaluate(ctx context.Context, meta RequestMeta) Decision {
 	snap := EvalSnapshot{Meta: meta, Enforcement: base}
 	dec := Decision{Mode: base, ScopeShadow: base == ModeShadow}
 	bypassPass := e.runProviders(ctx, &snap, &dec)
-	var skipChallenge bool
+	var out PolicyOutcome
 	if dec.Action == "" && e.policy != nil {
-		skipChallenge = e.runPolicy(ctx, &snap, &dec, routeMode)
+		out = e.runPolicy(ctx, &snap, &dec, routeMode)
 	}
 	if routeMode == ModeShadow {
 		dec.Mode = ModeShadow
@@ -324,31 +331,62 @@ func (e *Engine) Evaluate(ctx context.Context, meta RequestMeta) Decision {
 		dec.Action, dec.Reason, dec.Difficulty = ActionPoW, "score-pow", 0
 	}
 	if dec.Action == ActionMetaRefresh || dec.Action == ActionPoW {
-		passTier := meta.PassTier
+		held := heldPass{meta.PassTier, meta.PassDifficulty}
 		if bypassPass {
-			passTier = ""
+			held = heldPass{}
 		}
-		gateChallenge(&dec, passTier, skipChallenge, cfg.Scoring)
+		gateChallenge(&dec, held, out.SkipChallenge, cfg.Scoring)
 	}
+	reportTrial(&dec, out)
 	return dec
 }
 
-// gateChallenge collapses challenge tiers already cleared (skip_challenge or a pass token of at least
-// that tier) and otherwise sets/clamps PoW difficulty (preserving score-based escalation); deny is never affected.
-func gateChallenge(dec *Decision, passTier Action, skip bool, sp ScoringPolicy) {
+// reportTrial shows a rule on trial in place of an allow. Any other real outcome is reported as is,
+// also on a watch-only site, where operators read it to see what enforcing would do.
+func reportTrial(dec *Decision, out PolicyOutcome) {
+	if out.Trial != "" && dec.Action == ActionAllow {
+		dec.Action, dec.Reason, dec.Difficulty, dec.Mode = out.Trial, out.TrialReason, 0, ModeShadow
+	}
+}
+
+// heldPass is what the visitor's pass token cleared.
+type heldPass struct {
+	tier Action
+	bits int // proof-of-work difficulty, for a pow tier
+}
+
+// passLeeway is how many bits harder than the one a pass was earned with a demand may be before the
+// pass stops clearing it, so a score that drifts while someone browses does not challenge them again.
+const passLeeway = 2
+
+// gateChallenge collapses challenges already cleared (skip_challenge or a pass token strong enough
+// for them) and otherwise sets/clamps PoW difficulty (preserving score-based escalation); deny is never affected.
+func gateChallenge(dec *Decision, held heldPass, skip bool, sp ScoringPolicy) {
 	switch {
 	case dec.Action != ActionMetaRefresh && dec.Action != ActionPoW:
 	case skip:
 		dec.Action, dec.Reason, dec.Difficulty = ActionAllow, "skip-challenge", 0
-	case passTier == ActionPoW || passTier == dec.Action:
-		dec.Action, dec.Reason, dec.Difficulty = ActionAllow, "pass-token", 0
-	case dec.Action == ActionPoW:
-		d := dec.Difficulty
-		if sp.Deny > sp.PoW && dec.Score > sp.PoW {
-			d = max(d, sp.PowMin+(dec.Score-sp.PoW)*(sp.PowMax-sp.PowMin)/(sp.Deny-sp.PoW))
+	case dec.Action == ActionMetaRefresh:
+		if held.tier == ActionPoW || held.tier == ActionMetaRefresh {
+			dec.Action, dec.Reason, dec.Difficulty = ActionAllow, "pass-token", 0
 		}
-		dec.Difficulty = min(max(d, sp.PowMin), sp.PowMax)
+	default:
+		need := powDifficulty(*dec, sp)
+		if held.tier == ActionPoW && max(held.bits, sp.PowMin)+passLeeway >= need {
+			dec.Action, dec.Reason, dec.Difficulty = ActionAllow, "pass-token", 0
+			return
+		}
+		dec.Difficulty = need
 	}
+}
+
+// powDifficulty is the harder of the rule's difficulty and the score's, within the configured bounds.
+func powDifficulty(dec Decision, sp ScoringPolicy) int {
+	d := dec.Difficulty
+	if sp.Deny > sp.PoW && dec.Score > sp.PoW {
+		d = max(d, sp.PowMin+(dec.Score-sp.PoW)*(sp.PowMax-sp.PowMin)/(sp.Deny-sp.PoW))
+	}
+	return min(max(d, sp.PowMin), sp.PowMax)
 }
 
 func (e *Engine) runProviders(ctx context.Context, snap *EvalSnapshot, dec *Decision) bool {
@@ -377,13 +415,13 @@ func (e *Engine) runProviders(ctx context.Context, snap *EvalSnapshot, dec *Deci
 	return bypassPass
 }
 
-// runPolicy fails open on evaluator errors and reports whether challenges are skipped. A route that sets
-// its own mode outranks its profile's mode, but not a rule's.
-func (e *Engine) runPolicy(ctx context.Context, snap *EvalSnapshot, dec *Decision, routeMode Mode) bool {
+// runPolicy applies the evaluator's outcome to dec and returns it, failing open on evaluator errors.
+// A route that sets its own mode outranks its profile's mode, but not a rule's.
+func (e *Engine) runPolicy(ctx context.Context, snap *EvalSnapshot, dec *Decision, routeMode Mode) PolicyOutcome {
 	out, err := e.policy.Evaluate(ctx, snap)
 	if err != nil {
 		dec.Audit = append(dec.Audit, AuditEntry{Provider: e.policy.Name(), Reason: ReasonPolicyError, Err: err.Error()})
-		return false
+		return PolicyOutcome{}
 	}
 	dec.Audit = append(dec.Audit, out.Audit...)
 	snap.Score += out.ScoreDelta
@@ -398,7 +436,7 @@ func (e *Engine) runPolicy(ctx context.Context, snap *EvalSnapshot, dec *Decisio
 			dec.Difficulty = out.Difficulty
 		}
 	}
-	return out.SkipChallenge
+	return out
 }
 
 func appendReadOnlyTags(dst *[]string, src []string) {

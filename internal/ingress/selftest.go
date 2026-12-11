@@ -30,24 +30,28 @@ func SelfTestPath(chal engine.Challenger) string {
 
 // ServeSelfTest always challenges (PoW, or metarefresh with ?kind=metarefresh) in enforce mode,
 // whatever the route's mode, using the real token, verify and pass-cookie flow. Once the visitor holds a
-// pass of that tier, Aegis answers with its own page instead of proxying. Issued test challenges are not
-// recorded in behavior buckets, so repeated testing cannot build an abandoned-challenge score.
+// pass of that tier, Aegis answers with its own page instead of proxying. The pass earned here works
+// only here, and neither issuing nor solving a test challenge is recorded in behavior buckets.
 func ServeSelfTest(w http.ResponseWriter, r *http.Request, meta engine.RequestMeta, eng *engine.Engine, chal engine.Challenger, rec engine.OutcomeRecorder, bus *engine.EventBus, metrics *telemetry.Metrics) {
 	kind := engine.ActionPoW
 	if r.URL.Query().Get("kind") == "metarefresh" {
 		kind = engine.ActionMetaRefresh
 	}
-	CheckPass(w, r, &meta, chal, rec, metrics)
-	if meta.PassTier == engine.ActionPoW || meta.PassTier == kind {
+	pass, passStatus, replayed := CheckPass(w, r, &meta, chal, rec, metrics)
+	held := meta.PassTier
+	if tier, ok := strings.CutPrefix(pass.ClearedTier, engine.SelfTestTierPrefix); ok && passStatus == engine.TokenValid && !replayed {
+		held = engine.Action(tier)
+	}
+	if held == engine.ActionPoW || held == kind {
 		w.Header().Set("Cache-Control", "no-store, private")
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusOK)
-		_ = selfTestPassed.Execute(w, map[string]string{"Host": meta.Host, "Kind": string(meta.PassTier)})
+		_ = selfTestPassed.Execute(w, map[string]string{"Host": meta.Host, "Kind": string(held)})
 		metrics.ObserveRequest("allow", http.StatusOK)
 		return
 	}
-	dec := engine.Decision{Action: kind, Mode: engine.ModeEnforce, Reason: selfTestReason, EvaluatedAt: time.Now()}
+	dec := engine.Decision{Action: kind, Mode: engine.ModeEnforce, Reason: selfTestReason, EvaluatedAt: time.Now(), SelfTest: true}
 	if kind == engine.ActionPoW {
 		dec.Difficulty = eng.Scoring().PowMin
 	}

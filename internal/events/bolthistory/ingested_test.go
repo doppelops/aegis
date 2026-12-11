@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -246,4 +247,32 @@ func TestFailedCompactionKeepsTheDeletesAndTheFile(t *testing.T) {
 	}
 	write(t, h, mixed(t0.Add(time.Minute), 1, 0))
 	wantStored(t, h, 3, 0)
+}
+
+func TestCountIngestedIPs(t *testing.T) {
+	ctx := context.Background()
+	h := openIngested(t, filepath.Join(t.TempDir(), "e.db"), &clock{t0}, 1000, engine.IngestedPolicy{})
+	events := []engine.Event{
+		{Kind: engine.EventRequestDenied, Timestamp: t0.Add(time.Second), Host: "shop.example", ClientIP: netip.MustParseAddr("198.51.100.99")},
+		{Kind: engine.EventFirewallDrop, Timestamp: t0, Host: "router", ClientIP: netip.MustParseAddr("198.51.100.1")},
+		{Kind: engine.EventFirewallDrop, Timestamp: t0.Add(time.Second), Host: "router", ClientIP: netip.MustParseAddr("198.51.100.2")},
+		{Kind: engine.EventFirewallDrop, Timestamp: t0.Add(2 * time.Second), Host: "router", ClientIP: netip.MustParseAddr("198.51.100.2")},
+		{Kind: engine.EventFirewallDrop, Timestamp: t0.Add(3 * time.Second), Host: "router", ClientIP: netip.MustParseAddr("2001:db8::1")},
+		{Kind: engine.EventFirewallDrop, Timestamp: t0.Add(4 * time.Second), Host: "router"}, // empty IP ignored
+		{Kind: engine.EventFirewallDrop, Timestamp: t0.Add(10 * time.Second), Host: "router", ClientIP: netip.MustParseAddr("198.51.100.3")},
+	}
+	write(t, h, events)
+
+	n, cut, err := h.CountIngestedIPs(ctx, t0.Add(time.Second), t0.Add(5*time.Second), 100)
+	if err != nil || n != 2 || cut {
+		t.Fatalf("window [1s, 5s) = (%d, %v, %v), want (2, false, nil)", n, cut, err)
+	}
+	n, cut, err = h.CountIngestedIPs(ctx, time.Time{}, time.Time{}, 100)
+	if err != nil || n != 4 || cut {
+		t.Fatalf("all = (%d, %v, %v), want (4, false, nil)", n, cut, err)
+	}
+	n, cut, err = h.CountIngestedIPs(ctx, time.Time{}, time.Time{}, 2)
+	if err != nil || n != 1 || !cut {
+		t.Fatalf("limit=2 (newest 2 are 10s=.3 and 4s=empty) = (%d, %v, %v), want (1, true, nil)", n, cut, err)
+	}
 }

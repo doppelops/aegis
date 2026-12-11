@@ -27,7 +27,8 @@ Follow accepted standards and standard Go libraries rather than custom formats:
 4. **WebAuthn passkeys (`github.com/go-webauthn/webauthn`, Phase D2):**
    - Optional FIDO2/WebAuthn passkeys bound strictly to local accounts configured in `aegis-ui` (never issued to federated OIDC sessions, preventing passkeys from outliving IdP offboarding).
    - Requires resident/discoverable keys and User Verification (`UV`, PIN/biometric) so login endpoints reveal no `allowCredentials` per username and tap-only (`UP`-only) assertions are rejected.
-   - Credential records strip attestation certificates/blobs, restrict transports to standard WebAuthn enums, enforce a 2 MiB store cap before atomic `0600` writes, resolve the user's current live account and role on login, reject regressed nonzero signature counters (`CloneWarning`), and reuse `SameSite=Strict` rate-limited sessions. Passkey additions and deletions are logged; operators revoke compromised credentials from the Console or by removing entries from `passkeys.json` (and removing stale entries before reusing a deleted local username).
+   - Credential records strip attestation certificates/blobs, restrict transports to standard WebAuthn enums, enforce a 2 MiB store cap before atomic `0600` writes, resolve the user's current live account and role on login, reject regressed nonzero signature counters (`CloneWarning`), and reuse `SameSite=Strict` rate-limited sessions. Passkey additions and deletions are logged; operators revoke compromised credentials from the Console or by removing entries from `passkeys.json`, which is re-read when it changes (and remove stale entries before reusing a deleted local username).
+   - Adding a passkey asks for the account password again, and each passkey is tied to the password hash it was added under: changing the password removes the account's passkeys at the next start.
 
 ## Consequences
 

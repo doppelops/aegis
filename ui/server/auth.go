@@ -538,12 +538,25 @@ func (s *server) revokeSession(subject, id string, expUnix, nowUnix int64) {
 	s.cancelSSE(func(e sseStreamEntry) bool { return e.sessionID == id })
 }
 
-func (s *server) registerSSEStream(subject, sid, passkeyID string, cancel context.CancelFunc) uint64 {
-	seq := s.auth.sseSeq.Add(1)
+// maxStreamsPerAccount keeps one account from taking all of Aegis's live event stream slots.
+const maxStreamsPerAccount = 6
+
+// registerSSEStream records a live stream; ok is false when the account already has too many.
+func (s *server) registerSSEStream(subject, sid, passkeyID string, cancel context.CancelFunc) (seq uint64, ok bool) {
 	s.auth.sseMu.Lock()
+	defer s.auth.sseMu.Unlock()
+	open := 0
+	for _, e := range s.auth.sseStreams {
+		if e.subject == subject {
+			open++
+		}
+	}
+	if open >= maxStreamsPerAccount {
+		return 0, false
+	}
+	seq = s.auth.sseSeq.Add(1)
 	s.auth.sseStreams[seq] = sseStreamEntry{subject: subject, sessionID: sid, passkeyID: passkeyID, cancel: cancel}
-	s.auth.sseMu.Unlock()
-	return seq
+	return seq, true
 }
 
 func (s *server) unregisterSSEStream(seq uint64) {

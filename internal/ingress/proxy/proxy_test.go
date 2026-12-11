@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -475,7 +476,7 @@ func TestProxy101UpgradeRecords1xxAndStreams(t *testing.T) {
 			return
 		}
 		defer func() { _ = conn.Close() }()
-		_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: echo\r\n\r\npong")
+		_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\npong")
 		_ = rw.Flush()
 	}))
 	defer origin.Close()
@@ -499,7 +500,7 @@ func TestProxy101UpgradeRecords1xxAndStreams(t *testing.T) {
 	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
 		t.Fatalf("set deadline: %v", err)
 	}
-	_, _ = io.WriteString(conn, "GET /ws HTTP/1.1\r\nHost: example.com\r\nConnection: Upgrade\r\nUpgrade: echo\r\n\r\n")
+	_, _ = io.WriteString(conn, "GET /ws HTTP/1.1\r\nHost: example.com\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n")
 	br := bufio.NewReader(conn)
 	statusLine, err := br.ReadString('\n')
 	if err != nil {
@@ -696,7 +697,7 @@ func TestProxyOnOriginLatencyExcludesClientCancelAnd502(t *testing.T) {
 
 	var recorded []time.Duration
 	h, err := proxy.New(engine.New(nil, nil), rawPathExtractor{}, telemetry.NewMetrics(), nil, proxy.Options{
-		OnOriginLatency: func(d time.Duration) { recorded = append(recorded, d) },
+		OnOriginLatency: func(_ netip.Prefix, d time.Duration) { recorded = append(recorded, d) },
 	})
 	if err != nil {
 		t.Fatalf("proxy.New: %v", err)
@@ -779,7 +780,7 @@ func TestProxySlowUploadDoesNotInflateOriginLatency(t *testing.T) {
 	var recorded []time.Duration
 	h, err := proxy.New(engine.New(clk, nil), rawPathExtractor{}, telemetry.NewMetrics(), nil, proxy.Options{
 		Clock:           clk,
-		OnOriginLatency: func(d time.Duration) { recorded = append(recorded, d) },
+		OnOriginLatency: func(_ netip.Prefix, d time.Duration) { recorded = append(recorded, d) },
 	})
 	if err != nil {
 		t.Fatalf("proxy.New: %v", err)

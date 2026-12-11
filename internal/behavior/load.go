@@ -2,6 +2,7 @@ package behavior
 
 import (
 	"context"
+	"net/netip"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -45,6 +46,7 @@ type LoadTracker struct {
 	lastCalcNs   atomic.Int64
 
 	mu      sync.Mutex
+	slow    map[netip.Prefix]int64 // when each client last contributed a slow sample
 	ring    [loadRingSize]loadSample
 	scratch [loadRingSize]int64
 	head    int
@@ -88,8 +90,13 @@ func (l *LoadTracker) PrepareReload(cfg config.LoadBackpressureConfig) (func(), 
 	}, nil
 }
 
-// RecordLatency records a single origin TTFB observation and refreshes the backpressure offset.
-func (l *LoadTracker) RecordLatency(d time.Duration) {
+// RecordLatency records an origin TTFB observation that belongs to no particular client.
+func (l *LoadTracker) RecordLatency(d time.Duration) { l.RecordClientLatency(netip.Prefix{}, d) }
+
+// RecordClientLatency records one origin TTFB observation and refreshes the backpressure offset. Each
+// client contributes at most one slow sample per window, so one visitor repeating a slow request
+// cannot make the origin look overloaded.
+func (l *LoadTracker) RecordClientLatency(client netip.Prefix, d time.Duration) {
 	if l == nil || !l.cfg.Load().enabled {
 		return
 	}
@@ -103,6 +110,9 @@ func (l *LoadTracker) RecordLatency(d time.Duration) {
 		return
 	}
 	now := l.nowNs()
+	if d.Nanoseconds() > lc.triggerNs && !l.firstSlowLocked(client, now, lc.windowNs) {
+		return
+	}
 	l.ring[l.head] = loadSample{ts: now, durNs: d.Nanoseconds()}
 	l.head = (l.head + 1) % loadRingSize
 	if l.count < loadRingSize {
@@ -110,6 +120,31 @@ func (l *LoadTracker) RecordLatency(d time.Duration) {
 	}
 	l.lastSampleNs.Store(now)
 	l.recomputeLocked(now, lc)
+}
+
+// firstSlowLocked reports whether client has not yet contributed a slow sample in this window.
+func (l *LoadTracker) firstSlowLocked(client netip.Prefix, now, window int64) bool {
+	if !client.IsValid() {
+		return true
+	}
+	if at, ok := l.slow[client]; ok && now-at < window {
+		return false
+	}
+	if l.slow == nil {
+		l.slow = make(map[netip.Prefix]int64)
+	}
+	if len(l.slow) >= loadRingSize {
+		for c, at := range l.slow {
+			if now-at >= window {
+				delete(l.slow, c)
+			}
+		}
+		if len(l.slow) >= loadRingSize {
+			clear(l.slow) // more slow clients than the ring holds: this is real load
+		}
+	}
+	l.slow[client] = now
+	return true
 }
 
 // Evaluate implements engine.SignalProvider on the request hot path (lock-free and 0 allocs in steady state).

@@ -48,7 +48,9 @@ type statements struct {
 	selectEvents, selectCounts                     string
 
 	// the same, split between ingested events and the rest ("web")
-	countIngested, oldestWeb, oldestIngested                 string
+	ingestedCond                                             string
+	countIngested, countIngestedIPs                          string
+	oldestWeb, oldestIngested                                string
 	deleteOldWeb, deleteOldIngested, deleteOldIngestedCounts string
 	deleteOldestWeb, deleteOldestIngested                    string
 }
@@ -63,7 +65,9 @@ func newStatements(d Dialect, p string) statements {
 		return d.deleteLimited(p+table, column+" < "+d.Bind(1)+" AND "+class, "", fmt.Sprint(pruneBatch))
 	}
 	q := statements{
+		ingestedCond:            ingested,
 		countIngested:           "SELECT COUNT(*) FROM " + p + "events WHERE " + ingested,
+		countIngestedIPs:        "SELECT COUNT(DISTINCT ip) FROM " + p + "events",
 		oldestWeb:               "SELECT MIN(ts) FROM " + p + "events WHERE " + web,
 		oldestIngested:          "SELECT MIN(ts) FROM " + p + "events WHERE " + ingested,
 		deleteOldWeb:            olderThan("events", "ts", web),
@@ -80,7 +84,7 @@ func newStatements(d Dialect, p string) statements {
 		deleteOldCounts: d.deleteLimited(p+"event_counts", "minute < "+d.Bind(1), "", fmt.Sprint(pruneBatch)),
 		deleteOldest:    d.deleteLimited(p+"events", "", "ts, id", d.Bind(1)),
 		selectEvents:    "SELECT data FROM " + p + "events",
-		selectCounts:    "SELECT minute, kind, host, total FROM " + p + "event_counts WHERE minute >= " + d.Bind(1) + " AND minute < " + d.Bind(2),
+		selectCounts:    "SELECT minute, kind, host, total FROM " + p + "event_counts WHERE minute >= " + d.Bind(1) + " AND minute < " + d.Bind(2) + " ORDER BY minute DESC",
 	}
 	if d.countsQuery != nil {
 		q.selectCounts = d.countsQuery(p)
@@ -92,8 +96,9 @@ func newStatements(d Dialect, p string) statements {
 var ErrUnavailable = errors.New("sqlhistory: database unavailable")
 
 var (
-	_ engine.ManagedHistory = (*History)(nil)
-	_ events.Writer         = (*History)(nil)
+	_ engine.ManagedHistory    = (*History)(nil)
+	_ engine.IngestedIPCounter = (*History)(nil)
+	_ events.Writer            = (*History)(nil)
 )
 
 // Options configures a History. DSN is the connection string (for SQLite, a file path).
@@ -128,6 +133,7 @@ type History struct {
 	sampleAcc int
 	stored    int
 	lastPrune time.Time
+	hosts     events.HostLimiter
 }
 
 // Open prepares a History without connecting; the first write or query connects and creates the
@@ -240,6 +246,9 @@ func (h *History) setup(ctx context.Context) error {
 	return nil
 }
 
+// SetSiteHosts names the operator's own hosts, which counts never fold together.
+func (h *History) SetSiteHosts(hosts []string) { h.hosts.SetSiteHosts(hosts) }
+
 // SetIngestedPolicy changes how ingested events are stored; the next write applies new limits.
 func (h *History) SetIngestedPolicy(p engine.IngestedPolicy) {
 	h.wmu.Lock()
@@ -285,7 +294,7 @@ func (h *History) WriteBatch(ctx context.Context, batch []engine.Event) error {
 	counts := map[countKey]int64{}
 	var keep []engine.Event
 	for _, ev := range batch {
-		counts[countKey{minute(ev.Timestamp), ev.Kind, hostKey(ev.Host)}]++
+		counts[countKey{minute(ev.Timestamp), ev.Kind, h.hosts.Host(ev.Timestamp, ev.Kind, hostKey(ev.Host))}]++
 		if h.chosen(ev.Kind) {
 			keep = append(keep, ev)
 		}
@@ -521,6 +530,33 @@ func (h *History) QueryEvents(ctx context.Context, q engine.EventQuery) ([]engin
 	return out, nil
 }
 
+// CountIngestedIPs counts distinct client IPs for ingested events in [since, until) in SQL without
+// transferring or decoding individual event rows.
+func (h *History) CountIngestedIPs(ctx context.Context, since, until time.Time, _ int) (int, bool, error) {
+	if err := h.ensure(ctx); err != nil {
+		return 0, false, err
+	}
+	where := []string{h.q.ingestedCond, "ip != ''"}
+	var args []any
+	addTime := func(op string, t time.Time) {
+		cond, arg := h.d.timeCond(op, h.d.Bind(len(args)+1), t.UTC().Truncate(time.Microsecond))
+		args = append(args, arg)
+		where = append(where, cond)
+	}
+	if !since.IsZero() {
+		addTime(">=", since)
+	}
+	if !until.IsZero() {
+		addTime("<", until)
+	}
+	query := h.q.countIngestedIPs + " WHERE " + strings.Join(where, " AND ")
+	var unique int
+	if err := h.db.QueryRowContext(ctx, query, args...).Scan(&unique); err != nil {
+		return 0, false, fmt.Errorf("sqlhistory: count ingested IPs: %w", err)
+	}
+	return unique, false, nil
+}
+
 // QueryCounts returns per-minute counts in [since, until), oldest first; a partial last minute (the
 // live one) is included.
 func (h *History) QueryCounts(ctx context.Context, since, until time.Time) ([]engine.EventCount, error) {
@@ -532,7 +568,7 @@ func (h *History) QueryCounts(ctx context.Context, since, until time.Time) ([]en
 		return nil, fmt.Errorf("sqlhistory: counts: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
-	var out []engine.EventCount
+	out := h.hosts.Rows()
 	for rows.Next() {
 		var raw any
 		var c engine.EventCount
@@ -542,13 +578,12 @@ func (h *History) QueryCounts(ctx context.Context, since, until time.Time) ([]en
 		if c.Minute, err = h.d.ParseTime(raw); err != nil {
 			return nil, err
 		}
-		out = append(out, c)
+		out.Add(c)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("sqlhistory: counts: %w", err)
 	}
-	engine.SortEventCounts(out)
-	return out, nil
+	return out.Sorted(), nil
 }
 
 // maxHost is the stored host's length limit (MySQL's VARCHAR(255)); real hostnames are at most 253.

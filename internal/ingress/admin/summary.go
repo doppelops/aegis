@@ -175,7 +175,7 @@ func summarize(ctx context.Context, history engine.EventHistory, since, until ti
 	if err != nil {
 		return eventSummary{}, err
 	}
-	drops, dropsCut, err := newestEvents(ctx, history, engine.EventQuery{Since: since, Until: until, Kinds: engine.IngestedEventKinds()})
+	uniqueRouterIPs, dropsCut, err := countIngestedIPs(ctx, history, since, until)
 	if err != nil {
 		return eventSummary{}, err
 	}
@@ -199,12 +199,25 @@ func summarize(ctx context.Context, history engine.EventHistory, since, until ti
 			t.RouterDrops += c.Count
 		}
 	}
-	ips := map[netip.Addr]struct{}{}
-	for _, ev := range drops {
-		ips[ev.ClientIP] = struct{}{}
-	}
-	b.out.Router.UniqueIPs = len(ips)
+	b.out.Router.UniqueIPs = uniqueRouterIPs
 	return b.finish(), nil
+}
+
+func countIngestedIPs(ctx context.Context, history engine.EventHistory, since, until time.Time) (int, bool, error) {
+	if c, ok := history.(engine.IngestedIPCounter); ok {
+		return c.CountIngestedIPs(ctx, since, until, maxSummaryEvents)
+	}
+	drops, cut, err := newestEvents(ctx, history, engine.EventQuery{Since: since, Until: until, Kinds: engine.IngestedEventKinds()})
+	if err != nil {
+		return 0, false, err
+	}
+	ips := make(map[netip.Addr]struct{})
+	for _, ev := range drops {
+		if ev.ClientIP.IsValid() {
+			ips[ev.ClientIP] = struct{}{}
+		}
+	}
+	return len(ips), cut, nil
 }
 
 // allowedWeight is how many allowed visits each stored allowed event stands for: history may keep

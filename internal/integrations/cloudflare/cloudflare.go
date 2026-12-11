@@ -25,7 +25,7 @@ const (
 	defaultAPIBaseURL  = "https://api.cloudflare.com/client/v4"
 	defaultHTTPTimeout = 15 * time.Second
 	maxRespBytes       = 1 << 20
-	userAgent          = "aegis/0.4"
+	userAgent          = "aegis/0.5"
 )
 
 // Client reads from the Cloudflare API with the configured token. It is safe for concurrent use.

@@ -206,3 +206,42 @@ func TestSummaryTimelineBuckets(t *testing.T) {
 		}
 	}
 }
+
+type fastIPHistory struct {
+	scriptedHistory
+	unique    int
+	truncated bool
+	counted   int
+	queried   []engine.EventQuery
+}
+
+func (f *fastIPHistory) QueryEvents(ctx context.Context, q engine.EventQuery) ([]engine.Event, error) {
+	f.queried = append(f.queried, q)
+	return f.scriptedHistory.QueryEvents(ctx, q)
+}
+
+func (f *fastIPHistory) CountIngestedIPs(context.Context, time.Time, time.Time, int) (int, bool, error) {
+	f.counted++
+	return f.unique, f.truncated, f.err
+}
+
+func TestEventSummaryUsesIngestedIPCounter(t *testing.T) {
+	h := &fastIPHistory{
+		scriptedHistory: scriptedHistory{
+			counts: []engine.EventCount{{Minute: pruneNow.Add(-time.Hour), Kind: engine.EventFirewallDrop, Host: "router", Count: 42}},
+		},
+		unique:    17,
+		truncated: true,
+	}
+	s := summaryOf(t, pruneHandler(false, NewEventRing(1), h), "")
+	if h.counted != 1 || s.Router != (routerSummary{FirewallDrops: 42, UniqueIPs: 17}) || !s.Truncated {
+		t.Fatalf("counted=%d router=%+v truncated=%v", h.counted, s.Router, s.Truncated)
+	}
+	for _, q := range h.queried {
+		for _, k := range q.Kinds {
+			if engine.IsIngestedEventKind(k) {
+				t.Fatalf("summary queried full ingested events when IngestedIPCounter is available: %+v", q)
+			}
+		}
+	}
+}

@@ -23,6 +23,7 @@ type TokenClaims struct {
 	IssuedAt           time.Time
 	ExpiresAt          time.Time
 	ClearedTier        string
+	Difficulty         int    // proof-of-work bits solved, for a pow tier
 	BindingFingerprint uint64 // keyed hash prefix of the observed request's binding (for jti replay tracking)
 }
 
@@ -32,6 +33,10 @@ type TokenCodec interface {
 	Verify(token string, expectedBindingKey string) (TokenClaims, VerifyStatus, error)
 }
 
+// SelfTestTierPrefix starts the ClearedTier of a pass earned at the self-test address, such as
+// "self-test:pow". Only that address accepts it.
+const SelfTestTierPrefix = "self-test:"
+
 // VerifyResult reports a challenge-solution submission outcome to the ingress adapter.
 type VerifyResult struct {
 	Status  int
@@ -39,6 +44,8 @@ type VerifyResult struct {
 	Reason  string
 	TokenID string // minted pass-token jti when Solved
 	At      time.Time
+	// SelfTest reports a solve of the self-test challenge, which says nothing about the visitor.
+	SelfTest bool
 }
 
 // Challenger delivers inline or redirect challenges, verifies solutions, and checks pass cookies for an

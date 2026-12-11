@@ -1,5 +1,6 @@
 import { AegisEvent, NodeStatus, RouteActivity } from '../api/client';
 import { RouteConfig } from '../api/configTypes';
+import { plainHostname } from './input';
 
 export interface CatchAllHostHit {
   host: string;
@@ -50,8 +51,8 @@ export function catchAllTrafficHits(
       for (const ev of events) {
         if (ev.route !== route.name || !ev.host) continue;
         rawMatchedCount += 1;
-        const host = ev.host.toLowerCase();
-        if (coveredHosts.has(host)) continue;
+        const host = plainHostname(ev.host);
+        if (!host || coveredHosts.has(host)) continue;
         const prev = byHost.get(host);
         if (!prev) {
           byHost.set(host, { host, events: 1, lastSeenAt: ev.timestamp });

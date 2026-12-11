@@ -52,6 +52,8 @@ type storedPasskey struct {
 	CreatedAt  time.Time           `json:"created_at"`
 	LastUsedAt *time.Time          `json:"last_used_at,omitempty"`
 	Credential webauthn.Credential `json:"credential"`
+	// PasswordTag ties the passkey to the password the account had when it was added.
+	PasswordTag string `json:"password_tag,omitempty"`
 }
 
 type passkeySummary struct {
@@ -71,9 +73,11 @@ type ceremonyState struct {
 type passkeyManager struct {
 	wa        *webauthn.WebAuthn
 	storePath string
+	users     []userAccount
 
 	mu              sync.Mutex
 	keys            []storedPasskey
+	seen            os.FileInfo // the store file as last read or written
 	regCeremonies   map[string]ceremonyState
 	loginCeremonies map[string]ceremonyState
 }
@@ -123,14 +127,19 @@ func newPasskeyManager(cfg passkeyFileConfig, localUsers []userAccount) (*passke
 	if err != nil {
 		return nil, fmt.Errorf("init webauthn: %w", err)
 	}
-	keys, err := loadPasskeyStore(storePath)
+	if _, err := loadPasskeyStore(storePath); err != nil {
+		return nil, err
+	}
+	pm := &passkeyManager{
+		wa: wa, storePath: storePath, users: localUsers,
+		regCeremonies: make(map[string]ceremonyState), loginCeremonies: make(map[string]ceremonyState),
+	}
+	err = pm.lockKeys()
+	pm.mu.Unlock()
 	if err != nil {
 		return nil, err
 	}
-	return &passkeyManager{
-		wa: wa, storePath: storePath, keys: keys,
-		regCeremonies: make(map[string]ceremonyState), loginCeremonies: make(map[string]ceremonyState),
-	}, nil
+	return pm, nil
 }
 
 func validatePasskeyOrigins(rawOrigins []string) ([]string, error) {
@@ -208,11 +217,15 @@ func (pm *passkeyManager) saveLocked() error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmpName, pm.storePath)
+	if err := os.Rename(tmpName, pm.storePath); err != nil {
+		return err
+	}
+	pm.seen, _ = os.Stat(pm.storePath) // nil makes the next use read it again
+	return nil
 }
 
 func (pm *passkeyManager) credentialsFor(userKey string) []webauthn.Credential {
-	pm.mu.Lock()
+	_ = pm.lockKeys()
 	defer pm.mu.Unlock()
 	var out []webauthn.Credential
 	for _, k := range pm.keys {
@@ -225,7 +238,7 @@ func (pm *passkeyManager) credentialsFor(userKey string) []webauthn.Credential {
 
 func (pm *passkeyManager) findByCredID(rawID []byte) (storedPasskey, bool) {
 	idB64 := base64.RawURLEncoding.EncodeToString(rawID)
-	pm.mu.Lock()
+	_ = pm.lockKeys()
 	defer pm.mu.Unlock()
 	for _, k := range pm.keys {
 		if k.ID == idB64 || bytesEqual(k.Credential.ID, rawID) {
@@ -236,7 +249,7 @@ func (pm *passkeyManager) findByCredID(rawID []byte) (storedPasskey, bool) {
 }
 
 func (pm *passkeyManager) hasID(userKey, id string) bool {
-	pm.mu.Lock()
+	_ = pm.lockKeys()
 	defer pm.mu.Unlock()
 	return slices.ContainsFunc(pm.keys, func(k storedPasskey) bool { return k.User == userKey && k.ID == id })
 }
@@ -312,6 +325,8 @@ func (s *server) storeCeremony(w http.ResponseWriter, st ceremonyState) bool {
 	bucket := pm.ceremonyMap(st.kind)
 	maps.DeleteFunc(bucket, func(_ string, v ceremonyState) bool { return v.exp < now })
 	if st.kind == "reg" {
+		// One pending registration per account, so one account cannot take every slot.
+		maps.DeleteFunc(bucket, func(_ string, v ceremonyState) bool { return v.userKey == st.userKey })
 		if len(bucket) >= maxRegCeremonies {
 			pm.mu.Unlock()
 			return false
@@ -372,6 +387,39 @@ func (s *server) requireLocalUser(w http.ResponseWriter, r *http.Request) (userA
 	return acct, true
 }
 
+// confirmPassword asks for the account's password again before a passkey is added, because the
+// passkey keeps working long after the session that added it. It counts as a login attempt.
+func (s *server) confirmPassword(w http.ResponseWriter, r *http.Request, acct userAccount) bool {
+	_ = http.NewResponseController(w).SetReadDeadline(s.currentTime().Add(5 * time.Second))
+	var req struct {
+		Password string `json:"password"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxLoginBodyBytes)).Decode(&req); err != nil {
+		writeNoStoreJSON(w, http.StatusBadRequest, map[string]string{"error": "malformed JSON"})
+		return false
+	}
+	ip := s.clientIPKey(r)
+	if !s.admitLoginAttempt(ip) {
+		writeNoStoreJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many failed logins; retry later"})
+		return false
+	}
+	select {
+	case s.loginSlots <- struct{}{}:
+		defer func() { <-s.loginSlots }()
+	default:
+		s.refundLoginAttempt(ip)
+		writeNoStoreJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "too many concurrent logins; retry shortly"})
+		return false
+	}
+	if !matchAccountSecret(acct, req.Password) {
+		s.logger.Warn("aegis-ui wrong password when adding a passkey", "user", acct.username)
+		writeNoStoreJSON(w, http.StatusForbidden, map[string]string{"error": "password is incorrect"})
+		return false
+	}
+	s.refundLoginAttempt(ip)
+	return true
+}
+
 func (s *server) handlePasskeyList(w http.ResponseWriter, r *http.Request) {
 	acct, ok := s.requireLocalUser(w, r)
 	if !ok {
@@ -379,7 +427,7 @@ func (s *server) handlePasskeyList(w http.ResponseWriter, r *http.Request) {
 	}
 	userKey := strings.ToLower(acct.username)
 	pm := s.auth.passkeys
-	pm.mu.Lock()
+	_ = pm.lockKeys()
 	out := make([]passkeySummary, 0)
 	for _, k := range pm.keys {
 		if k.User == userKey {
@@ -402,7 +450,11 @@ func (s *server) handlePasskeyDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	userKey := strings.ToLower(acct.username)
 	pm := s.auth.passkeys
-	pm.mu.Lock()
+	if err := pm.lockKeys(); err != nil {
+		pm.mu.Unlock()
+		writeNoStoreJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to read passkeys"})
+		return
+	}
 	idx := slices.IndexFunc(pm.keys, func(k storedPasskey) bool { return k.User == userKey && k.ID == id })
 	if idx < 0 {
 		pm.mu.Unlock()
@@ -426,7 +478,7 @@ func (s *server) handlePasskeyDelete(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) handlePasskeyRegisterBegin(w http.ResponseWriter, r *http.Request) {
 	acct, ok := s.requireLocalUser(w, r)
-	if !ok {
+	if !ok || !s.confirmPassword(w, r, acct) {
 		return
 	}
 	userKey := strings.ToLower(acct.username)
@@ -515,9 +567,13 @@ func (s *server) handlePasskeyRegisterFinish(w http.ResponseWriter, r *http.Requ
 	rec := storedPasskey{
 		ID: base64.RawURLEncoding.EncodeToString(cred.ID), User: userKey,
 		Label: sanitizePasskeyLabel(r.URL.Query().Get("label")), CreatedAt: s.currentTime().UTC(),
-		Credential: sanitizeStoredCredential(cred),
+		Credential: sanitizeStoredCredential(cred), PasswordTag: passwordTag(acct, cred.ID),
 	}
-	pm.mu.Lock()
+	if err := pm.lockKeys(); err != nil {
+		pm.mu.Unlock()
+		writeNoStoreJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to read passkeys"})
+		return
+	}
 	var count int
 	for _, k := range pm.keys {
 		if k.ID == rec.ID || bytesEqual(k.Credential.ID, cred.ID) {
@@ -614,8 +670,11 @@ func (s *server) verifyPasskeyAssertion(r *http.Request, st ceremonyState) (user
 
 func (pm *passkeyManager) recordPasskeyUse(updated *webauthn.Credential, at time.Time) {
 	idB64 := base64.RawURLEncoding.EncodeToString(updated.ID)
-	pm.mu.Lock()
+	err := pm.lockKeys()
 	defer pm.mu.Unlock()
+	if err != nil {
+		return
+	}
 	idx := slices.IndexFunc(pm.keys, func(k storedPasskey) bool {
 		return k.ID == idB64 || bytesEqual(k.Credential.ID, updated.ID)
 	})

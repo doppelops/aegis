@@ -43,6 +43,7 @@ import {
   formatAge,
 } from '../api/client';
 import { PageHeader } from '../components/PageHeader';
+import { plainHostname } from '../utils/input';
 
 interface Props {
   isAdmin?: boolean;
@@ -255,7 +256,8 @@ export function DomainsPage({ isAdmin = true, onOpenSite, onAddSiteForHost, onOp
         <Table.Tbody>
           {group.hostnames.map((h: DomainHostname) => {
             const meta = STATUS_META[h.status];
-            const needsSetup = isAttention(h.status) && group.domain !== '';
+            // No setup is offered for a made-up Host that is not a hostname at all.
+            const needsSetup = isAttention(h.status) && group.domain !== '' && plainHostname(h.host) !== '';
             return (
               <Table.Tr key={h.host}>
                 <Table.Td>
@@ -326,7 +328,7 @@ export function DomainsPage({ isAdmin = true, onOpenSite, onAddSiteForHost, onOp
                         leftSection={<IconPlus size={12} />}
                         onClick={() =>
                           setSetupTarget({
-                            host: h.host,
+                            host: plainHostname(h.host),
                             domain: group.domain,
                             status: h.status,
                             cloudflare: group.cloudflare,
@@ -603,7 +605,7 @@ export function DomainsPage({ isAdmin = true, onOpenSite, onAddSiteForHost, onOp
                       <Text size="xs" c="dimmed">
                         {totalReq.toLocaleString()} req · {totalBlocked.toLocaleString()} blocked ({windowKey})
                       </Text>
-                      {d.hostnames.length === 0 && (
+                      {d.hostnames.length === 0 && plainHostname(d.domain) !== '' && (
                         <Button
                           size="compact-xs"
                           variant="light"

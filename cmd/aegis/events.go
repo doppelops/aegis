@@ -44,6 +44,7 @@ func newEventStores(cfg config.Config, stdout io.Writer, metrics *telemetry.Metr
 			return nil, err
 		}
 		es.history = hist
+		es.setSiteHosts(cfg.SiteHosts())
 		es.add(hist, "history", metrics, logger)
 	}
 	for i, o := range cfg.Events.Outputs {
@@ -132,6 +133,13 @@ func (es *eventStores) busSinks() []engine.EventSink {
 func (es *eventStores) setIngested(p engine.IngestedPolicy) {
 	if h, ok := es.history.(interface{ SetIngestedPolicy(engine.IngestedPolicy) }); ok {
 		h.SetIngestedPolicy(p)
+	}
+}
+
+// setSiteHosts tells the history which hosts are the operator's own.
+func (es *eventStores) setSiteHosts(hosts []string) {
+	if h, ok := es.history.(interface{ SetSiteHosts([]string) }); ok {
+		h.SetSiteHosts(hosts)
 	}
 }
 

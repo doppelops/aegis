@@ -47,6 +47,12 @@ type EventHistory interface {
 	QueryCounts(ctx context.Context, since, until time.Time) ([]EventCount, error)
 }
 
+// IngestedIPCounter is an optional EventHistory fast path that counts distinct client IPs among
+// ingested events in [since, until) without decoding full Event structs into memory.
+type IngestedIPCounter interface {
+	CountIngestedIPs(ctx context.Context, since, until time.Time, limit int) (unique int, truncated bool, err error)
+}
+
 // CountEvents folds events into per-minute counts, oldest minute first (kind, then host, within a minute).
 func CountEvents(events []Event, since, until time.Time) []EventCount {
 	type key struct {

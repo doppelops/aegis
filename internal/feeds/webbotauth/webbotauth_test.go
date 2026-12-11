@@ -81,6 +81,7 @@ func TestWebBotAuthVerifyAllowTagAndThumbprint(t *testing.T) {
 		Enabled:         true,
 		MaxClockSkew:    config.Duration(time.Minute),
 		MaxSignatureAge: config.Duration(10 * time.Minute),
+		Hosts:           []string{"app.example.com"},
 		Directories: []config.WebBotAuthDirectoryConfig{
 			{Name: "crawler-a", Agent: "https://crawler-a.example.com/.well-known/http-message-signatures-directory", Path: path1, Action: "allow"},
 			{Name: "agent-b", Path: path2, Action: "tag"},
@@ -128,6 +129,7 @@ func TestWebBotAuthRejectsAttacksAndReloadRotatesKeys(t *testing.T) {
 		Enabled:         true,
 		MaxClockSkew:    config.Duration(30 * time.Second),
 		MaxSignatureAge: config.Duration(5 * time.Minute),
+		Hosts:           []string{"app.example.com"},
 		Directories:     []config.WebBotAuthDirectoryConfig{{Name: "bot", Agent: agentURL, Path: jwksPath, Action: "allow"}},
 	}, webbotauth.Options{Clock: fixedClock{t: now}, OnVerify: func(r string) {
 		if r == "invalid" {
@@ -188,6 +190,7 @@ func TestWebBotAuthRejectsAttacksAndReloadRotatesKeys(t *testing.T) {
 	_ = os.WriteFile(badPath, []byte(`{"error":"bad"}`), 0o600)
 	if _, err := v.PrepareReload(config.WebBotAuthConfig{
 		Enabled: true, MaxClockSkew: config.Duration(time.Minute), MaxSignatureAge: config.Duration(5 * time.Minute),
+		Hosts:       []string{"app.example.com"},
 		Directories: []config.WebBotAuthDirectoryConfig{{Name: "bot", Path: badPath}},
 	}); err == nil {
 		t.Fatal("expected corrupt JWKS reload to fail closed")
@@ -221,6 +224,7 @@ func BenchmarkEvaluateNoHeaders(b *testing.B) {
 	_, _, jwksPath := makeTestKeyAndJWKS(b, "")
 	v, err := webbotauth.New(config.WebBotAuthConfig{
 		Enabled: true, MaxClockSkew: config.Duration(time.Minute), MaxSignatureAge: config.Duration(10 * time.Minute),
+		Hosts:       []string{"app.example.com"},
 		Directories: []config.WebBotAuthDirectoryConfig{{Name: "bot", Path: jwksPath}},
 	}, webbotauth.Options{})
 	if err != nil {

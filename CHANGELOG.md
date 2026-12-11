@@ -2,6 +2,32 @@
 
 All notable changes to Aegis are documented in this file. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.5.0] - 2026-12-10
+
+A security release. Everyone on 0.4.0 or earlier should upgrade.
+
+### Changed (check these when upgrading)
+- **Web Bot Auth** accepts a signature only when it was made for one of your hostnames: those on proxy routes, or the new `web_bot_auth.hosts`. Set it if your only route is `*` or you use forward-auth, or no bot is verified.
+- **Protocol upgrades:** only WebSocket upgrades are passed to your site.
+- **Visitor address:** the first header in `identity.client_ip_headers` that is present decides; later ones are not tried when it is unusable.
+- **Passes remember how hard the challenge was:** a visitor who solved an easy one is challenged again when a request calls for a much harder one. A pass from the self-test address no longer works on your sites.
+- **Limits on the public port:** at most 10000 connections at once (`server.max_connections`), and an upload that stalls for 30s or averages under 500 bytes a second is dropped (`server.request_body_timeout`). Set either to `0` to remove the limit.
+- **Repeated headers:** in rule expressions, `headers["X-Name"]` is now every value of a repeated header joined with `, ` (before: only the first). In blocking rules use `.contains()` or `.matches()` rather than `==`.
+- **Stricter addresses:** Aegis now refuses a `Host` with several `:` that is not an IPv6 address, a path with a double-encoded `/`, `\`, `;`, null byte or `..`, and (forward-auth) a `#` in the path. Extra `/` at the start of a path are removed before the request reaches your site.
+- **Passkeys:** adding one asks for your password again, and changing a password removes that account's passkeys.
+- **Example Grafana:** signing in is off until you set `GRAFANA_ADMIN_PASSWORD`; viewing dashboards works as before.
+- **Syslog bridge:** only the router's firewall messages are counted, and IPv6 addresses are counted and banned by `/56` network (`SYSLOG_IPV6_PREFIX_BITS`).
+
+### Security
+- A rule in trial mode (`mode: shadow`) no longer stops later rules from applying.
+- One visitor can no longer fill the used-challenge cache, make your site look overloaded, or grow the event history without limit with made-up hostnames.
+- Live event streams end when their token, certificate, session or passkey is withdrawn; removing a passkey from `passkeys.json` takes effect without a restart; one console account can hold at most 6 live streams.
+- The syslog bridge retries a ban that failed.
+- The console offers a domain seen in traffic for setup only when it is a valid hostname, and the rule editor reports a network number it cannot read instead of dropping it.
+- Host and path rules now apply to other spellings of the same address.
+- A config can no longer use YAML aliases to take up very large amounts of memory.
+- The example compose files let you set `AEGIS_UI_COOKIE_SECURE`.
+
 ## [0.4.0] - 2026-12-10
 
 ### Security

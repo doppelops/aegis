@@ -2,6 +2,7 @@ package webbotauth
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"fmt"
@@ -30,12 +31,13 @@ type Options struct {
 type activeDir struct {
 	name, agent, origin string
 	result              engine.SignalResult
-	keys                map[string][]ed25519.PublicKey
+	keys                map[string][]Key
 }
 
 type snapshot struct {
 	enabled                       bool
 	maxClockSkew, maxSignatureAge time.Duration
+	hosts                         map[string]bool // hostnames a signature may be made for
 	dirs                          []activeDir
 }
 
@@ -49,7 +51,7 @@ type Verifier struct {
 	onVerify     func(string)
 	onRefreshErr func(string, error)
 	cfg          config.WebBotAuthConfig
-	localKeys    map[string]map[string][]ed25519.PublicKey
+	localKeys    map[string]map[string][]Key
 	remotes      map[string]*remoteDir
 	wakeCh       chan struct{}
 	loopCancel   context.CancelFunc
@@ -65,7 +67,7 @@ func New(cfg config.WebBotAuthConfig, opts Options) (*Verifier, error) {
 	}
 	v := &Verifier{
 		clock: opts.Clock, httpClient: opts.HTTPClient, onVerify: opts.OnVerify, onRefreshErr: opts.OnRefreshErr,
-		localKeys: make(map[string]map[string][]ed25519.PublicKey), remotes: make(map[string]*remoteDir), wakeCh: make(chan struct{}, 1),
+		localKeys: make(map[string]map[string][]Key), remotes: make(map[string]*remoteDir), wakeCh: make(chan struct{}, 1),
 	}
 	commit, err := v.PrepareReload(cfg)
 	if err != nil {
@@ -125,7 +127,10 @@ func (v *Verifier) verifyRequest(s *snapshot, meta engine.RequestMeta, sigInVals
 	sigInRaw, ok1 := joinBoundedHeader(sigInVals)
 	sigRaw, ok2 := joinBoundedHeader(sigVals)
 	agentURL, hasAgent, ok3 := parseAgentHeader(meta.Headers)
-	if !ok1 || !ok2 || !ok3 {
+	// A signature made for another site verifies against that site's Host header, so only our own
+	// hostnames count.
+	ours := s.hosts[config.AuthorityHost(cmp.Or(meta.Authority, meta.Host))]
+	if !ok1 || !ok2 || !ok3 || !ours {
 		return engine.SignalResult{}, false
 	}
 	inputs, err1 := ParseSignatureInput(sigInRaw)
@@ -137,7 +142,7 @@ func (v *Verifier) verifyRequest(s *snapshot, meta engine.RequestMeta, sigInVals
 	for _, in := range inputs {
 		if sigBytes := sigs[in.label]; len(sigBytes) == ed25519.SignatureSize && validParams(s, in, hasAgent, now) {
 			if sigBase, ok := buildSignatureBase(meta, in); ok {
-				if res, ok := matchDirectory(s.dirs, agentURL, in.keyID, sigBase, sigBytes); ok {
+				if res, ok := matchDirectory(s, agentURL, in.keyID, sigBase, sigBytes, now); ok {
 					return res, true
 				}
 			}
@@ -160,15 +165,16 @@ func validParams(s *snapshot, in SigInput, hasAgent bool, now int64) bool {
 	return now >= in.created-skew && now <= in.expires+skew
 }
 
-func matchDirectory(dirs []activeDir, agentURL, keyID string, sigBase, sigBytes []byte) (engine.SignalResult, bool) {
+func matchDirectory(s *snapshot, agentURL, keyID string, sigBase, sigBytes []byte, now int64) (engine.SignalResult, bool) {
 	normAgent, agentOrigin := normalizeAgentURL(agentURL)
-	for i := range dirs {
-		d := &dirs[i]
+	skew := int64(s.maxClockSkew.Seconds())
+	for i := range s.dirs {
+		d := &s.dirs[i]
 		if d.agent != "" && (normAgent == "" || (normAgent != d.agent && (d.origin == "" || agentOrigin == "" || normAgent != d.origin))) {
 			continue
 		}
-		for _, pub := range d.keys[keyID] {
-			if ed25519.Verify(pub, sigBase, sigBytes) {
+		for _, key := range d.keys[keyID] {
+			if key.validAt(now, skew) && ed25519.Verify(key.Public, sigBase, sigBytes) {
 				return d.result, true
 			}
 		}
@@ -191,14 +197,14 @@ func (v *Verifier) PrepareReload(cfg config.WebBotAuthConfig) (func(), error) {
 	return func() { v.commitReload(cfg, localKeys) }, nil
 }
 
-func loadLocalDirectoryKeys(cfgs []config.WebBotAuthDirectoryConfig) (map[string]map[string][]ed25519.PublicKey, error) {
-	localKeys := make(map[string]map[string][]ed25519.PublicKey)
+func loadLocalDirectoryKeys(cfgs []config.WebBotAuthDirectoryConfig) (map[string]map[string][]Key, error) {
+	localKeys := make(map[string]map[string][]Key)
 	for _, d := range cfgs {
 		if d.Path == "" {
 			continue
 		}
 		raw, err := config.ReadBoundedRegularFile(d.Path, maxDirectoryBytes)
-		var keys map[string][]ed25519.PublicKey
+		var keys map[string][]Key
 		if err == nil {
 			keys, err = ParseJWKS(bytes.NewReader(raw))
 		}
@@ -210,7 +216,7 @@ func loadLocalDirectoryKeys(cfgs []config.WebBotAuthDirectoryConfig) (map[string
 	return localKeys, nil
 }
 
-func (v *Verifier) commitReload(cfg config.WebBotAuthConfig, localKeys map[string]map[string][]ed25519.PublicKey) {
+func (v *Verifier) commitReload(cfg config.WebBotAuthConfig, localKeys map[string]map[string][]Key) {
 	v.mu.Lock()
 	wasEnabled := v.cfg.Enabled
 	v.cfg, v.localKeys = cfg, localKeys
@@ -243,7 +249,11 @@ func (v *Verifier) buildSnapshotLocked() *snapshot {
 		}
 		dirs = append(dirs, activeDir{name: d.Name, agent: normAgent, origin: origin, result: res, keys: keys})
 	}
-	return &snapshot{enabled: v.cfg.Enabled, maxClockSkew: v.cfg.MaxClockSkew.Duration(), maxSignatureAge: v.cfg.MaxSignatureAge.Duration(), dirs: dirs}
+	hosts := make(map[string]bool, len(v.cfg.Hosts))
+	for _, h := range v.cfg.Hosts {
+		hosts[config.AuthorityHost(h)] = true
+	}
+	return &snapshot{enabled: v.cfg.Enabled, maxClockSkew: v.cfg.MaxClockSkew.Duration(), maxSignatureAge: v.cfg.MaxSignatureAge.Duration(), hosts: hosts, dirs: dirs}
 }
 
 func stripURLQueryAndFragment(raw string) string {

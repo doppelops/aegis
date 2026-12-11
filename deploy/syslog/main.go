@@ -29,6 +29,8 @@ const (
 	maxPacketBytes = 8192
 	maxTrackedIPs  = 20_000
 	eventQueueSize = 512
+	// banRetryDelay is how long to wait before trying again after Aegis did not accept a ban.
+	banRetryDelay = time.Minute
 )
 
 type config struct {
@@ -45,6 +47,9 @@ type config struct {
 	neverBan       []netip.Prefix
 	// maxEventsPerMin caps firewall.drop events sent to Aegis; 0 means no cap.
 	maxEventsPerMin int
+	// ipv6Bits is the IPv6 range counted and banned as one source. It must equal Aegis's
+	// identity.ipv6_prefix_bits, which refuses range bans of any other size.
+	ipv6Bits int
 }
 
 func loadConfig(getenv func(string) string) (config, error) {
@@ -62,6 +67,9 @@ func loadConfig(getenv func(string) string) (config, error) {
 		return c, err
 	}
 	if c.maxEventsPerMin, err = parseCount(getenv, "SYSLOG_MAX_EVENTS_PER_MIN", 0); err != nil {
+		return c, err
+	}
+	if c.ipv6Bits, err = parseIPv6Bits(getenv); err != nil {
 		return c, err
 	}
 	if raw := strings.TrimSpace(getenv("SYSLOG_WINDOW")); raw != "" {
@@ -85,6 +93,14 @@ func loadConfig(getenv func(string) string) (config, error) {
 		return c, err
 	}
 	return c, nil
+}
+
+func parseIPv6Bits(getenv func(string) string) (int, error) {
+	n, err := parseCount(getenv, "SYSLOG_IPV6_PREFIX_BITS", 56)
+	if err == nil && (n < 16 || n > 64) {
+		err = fmt.Errorf("SYSLOG_IPV6_PREFIX_BITS: %d must be between 16 and 64", n)
+	}
+	return n, err
 }
 
 // parseCount reads a whole number >= 0 from envName, or def when it is unset. 0 turns the feature off.
@@ -128,8 +144,37 @@ func cmpOr(v, def string) string {
 	return def
 }
 
-// programTag matches a syslog tag with a process ID, such as "sshd[812]:".
-var programTag = regexp.MustCompile(`([A-Za-z_][\w./-]*)\[\d+\]:`)
+var (
+	// rfc5424Header captures the program name of an RFC 5424 line.
+	rfc5424Header = regexp.MustCompile(`^<\d{1,3}>1 \S+ \S+ (\S+) `)
+	// syslogStamp matches the optional priority and timestamp that start an RFC 3164 line.
+	syslogStamp = regexp.MustCompile(`^(?:<\d{1,3}>)?\s*(?:(?:[A-Z][a-z]{2}\s+\d{1,2}\s+(?:\d{4}\s+)?\d\d:\d\d:\d\d|\d{4}-\d\d-\d\dT\S+)\s+)?`)
+)
+
+// fromFirewall reports whether the syslog header says the kernel or ulogd wrote the line. Some
+// routers send netfilter text with no program tag at all; that is accepted only when the netfilter
+// text or its bracketed log prefix follows the header directly.
+func fromFirewall(line string) bool {
+	if m := rfc5424Header.FindStringSubmatch(line); m != nil {
+		return isFirewallProgram(m[1])
+	}
+	for i, word := range strings.Fields(line[len(syslogStamp.FindString(line)):]) {
+		switch {
+		case strings.HasPrefix(word, "IN=") || strings.HasPrefix(word, "["):
+			return true
+		case strings.HasSuffix(word, ":"):
+			return isFirewallProgram(strings.TrimSuffix(word, ":"))
+		case i == 1: // past the host name and still no program tag
+			return false
+		}
+	}
+	return false
+}
+
+func isFirewallProgram(tag string) bool {
+	name, _, _ := strings.Cut(tag, "[")
+	return name == "kernel" || name == "ulogd"
+}
 
 // dropEvent holds the parsed fields from a netfilter/iptables/nftables/OpenWrt drop line.
 type dropEvent struct {
@@ -143,15 +188,12 @@ type dropEvent struct {
 // Non-firewall lines and non-public/private source IPs return ok=false.
 //
 // Other programs log text a stranger chose, such as the user name of a failed SSH login, which could
-// spell out a fake drop line naming someone else. So a line tagged with another program is ignored, and
+// spell out a fake drop line naming someone else. So only lines the firewall itself wrote count, and
 // the fields netfilter always writes must all be there.
 func parseNetfilterDrop(line string) (dropEvent, bool) {
 	var d dropEvent
-	before, _, _ := strings.Cut(line, "IN=")
-	for _, tag := range programTag.FindAllStringSubmatch(before, -1) {
-		if tag[1] != "kernel" && tag[1] != "ulogd" {
-			return dropEvent{}, false
-		}
+	if !fromFirewall(line) {
+		return dropEvent{}, false
 	}
 	var out, dst bool
 	for _, tok := range strings.Fields(line) {
@@ -198,6 +240,8 @@ type workItem struct {
 	at       time.Time
 	ban      bool
 	banCount int
+	banScope string // "ip" for IPv4, "prefix" for IPv6
+	banKey   string
 }
 
 type tracker struct {
@@ -229,30 +273,56 @@ func (t *tracker) senderAllowed(addr netip.Addr) bool {
 	return false
 }
 
-func (t *tracker) isNeverBan(addr netip.Addr) bool {
-	addr = addr.Unmap()
+// banTarget is what a source is counted and banned as: an IPv4 address, or the whole IPv6 range
+// one host can rotate through.
+func (t *tracker) banTarget(addr netip.Addr) (scope, key string, covered netip.Prefix) {
+	if addr.Is4() {
+		return "ip", addr.String(), netip.PrefixFrom(addr, 32)
+	}
+	p := netip.PrefixFrom(addr.WithZone(""), t.cfg.ipv6Bits).Masked()
+	return "prefix", p.String(), p
+}
+
+// isNeverBan reports whether banning covered would also ban an address that must never be banned.
+func (t *tracker) isNeverBan(covered netip.Prefix) bool {
 	for _, p := range t.cfg.neverBan {
-		if p.Contains(addr) {
+		if p.Overlaps(covered) {
 			return true
 		}
 	}
 	return false
 }
 
+// makeRoom drops stale and one-off sources first, so a flood of new addresses does not reset the
+// count of a repeat offender. It frees at least a tenth of the table.
+func (t *tracker) makeRoom(cutoff time.Time) {
+	for key, times := range t.hits {
+		if len(times) < 2 || times[len(times)-1].Before(cutoff) {
+			delete(t.hits, key)
+		}
+	}
+	for key := range t.hits {
+		if len(t.hits) <= maxTrackedIPs*9/10 {
+			return
+		}
+		delete(t.hits, key)
+	}
+}
+
 // record updates sliding-window drop counts for ev.Src and reports whether a ban should be issued.
 func (t *tracker) record(ev dropEvent, now time.Time) workItem {
-	ip := ev.Src.String()
-	item := workItem{ip: ip, reason: ev.reason(), score: 50, at: now.UTC()}
-	if t.cfg.banThreshold <= 0 || t.cfg.banTTLDuration <= 0 || t.isNeverBan(ev.Src) {
+	scope, key, covered := t.banTarget(ev.Src)
+	item := workItem{ip: ev.Src.String(), reason: ev.reason(), score: 50, at: now.UTC(), banScope: scope, banKey: key}
+	if t.cfg.banThreshold <= 0 || t.cfg.banTTLDuration <= 0 || t.isNeverBan(covered) {
 		return item
 	}
 	cutoff := now.Add(-t.cfg.window)
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if len(t.hits) >= maxTrackedIPs {
-		clear(t.hits)
+	prev, tracked := t.hits[key]
+	if !tracked && len(t.hits) >= maxTrackedIPs {
+		t.makeRoom(cutoff)
 	}
-	prev := t.hits[ip]
 	kept := prev[:0]
 	for _, ts := range prev {
 		if !ts.Before(cutoff) {
@@ -265,14 +335,14 @@ func (t *tracker) record(ev dropEvent, now time.Time) workItem {
 	if extra := len(kept) - t.cfg.banThreshold; extra > 0 {
 		kept = append(kept[:0], kept[extra:]...)
 	}
-	t.hits[ip] = kept
+	t.hits[key] = kept
 
 	if len(kept) >= t.cfg.banThreshold {
-		if until, ok := t.banned[ip]; !ok || !now.Before(until) {
+		if until, ok := t.banned[key]; !ok || !now.Before(until) {
 			if len(t.banned) >= maxTrackedIPs {
 				clear(t.banned)
 			}
-			t.banned[ip] = now.Add(t.cfg.banTTLDuration)
+			t.banned[key] = now.Add(t.cfg.banTTLDuration)
 			item.ban = true
 			item.banCount = len(kept)
 			item.score = 100
@@ -281,9 +351,16 @@ func (t *tracker) record(ev dropEvent, now time.Time) workItem {
 	return item
 }
 
-func (t *tracker) clearBan(ip string) {
+func (t *tracker) clearBan(key string) {
 	t.mu.Lock()
-	delete(t.banned, ip)
+	delete(t.banned, key)
+	t.mu.Unlock()
+}
+
+// retryBan lets key be banned again after a short wait.
+func (t *tracker) retryBan(key string, now time.Time) {
+	t.mu.Lock()
+	t.banned[key] = now.Add(banRetryDelay)
 	t.mu.Unlock()
 }
 
@@ -319,6 +396,8 @@ type forwarder struct {
 
 	events     minuteGate // caps recorded events when cfg.maxEventsPerMin > 0
 	senderWarn minuteGate // one rejected-sender warning per minute
+
+	onBanFailed func(key string) // called when Aegis did not accept a ban
 }
 
 func newForwarder(cfg config, log *slog.Logger) *forwarder {
@@ -348,18 +427,27 @@ func (f *forwarder) run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case item := <-f.queue:
-			if err := f.postEvent(ctx, item); err != nil {
-				f.log.Warn("ingest event failed", "ip", item.ip, "err", err)
-			}
-			if item.ban {
-				if err := f.postDecision(ctx, item); err != nil {
-					f.log.Warn("auto-ban failed", "ip", item.ip, "err", err)
-				} else {
-					f.log.Info("banned scanner", "ip", item.ip, "hits", item.banCount, "ttl", f.cfg.banTTL, "reason", item.reason)
-				}
-			}
+			f.deliver(ctx, item)
 		}
 	}
+}
+
+// deliver records one drop in Aegis and, when it crossed the threshold, asks for the ban.
+func (f *forwarder) deliver(ctx context.Context, item workItem) {
+	if err := f.postEvent(ctx, item); err != nil {
+		f.log.Warn("ingest event failed", "ip", item.ip, "err", err)
+	}
+	if !item.ban {
+		return
+	}
+	if err := f.postDecision(ctx, item); err != nil {
+		f.log.Warn("auto-ban failed; will retry", "key", item.banKey, "err", err)
+		if f.onBanFailed != nil {
+			f.onBanFailed(item.banKey)
+		}
+		return
+	}
+	f.log.Info("banned scanner", "key", item.banKey, "hits", item.banCount, "ttl", f.cfg.banTTL, "reason", item.reason)
 }
 
 func (f *forwarder) readToken() (string, error) {
@@ -418,8 +506,8 @@ func (f *forwarder) postDecision(ctx context.Context, item workItem) error {
 	// automated: anyone who can forge a packet's source address can cause one of these bans, so it must
 	// rank below safelists and never replace a ban the operator made.
 	return f.postJSON(ctx, "/api/v1/decisions", map[string]any{
-		"scope":     "ip",
-		"key":       item.ip,
+		"scope":     cmpOr(item.banScope, "ip"),
+		"key":       cmpOr(item.banKey, item.ip),
 		"action":    "deny",
 		"reason":    reason,
 		"ttl":       f.cfg.banTTL,
@@ -458,7 +546,7 @@ func handlePacket(raw []byte, addr net.Addr, trk *tracker, fwd *forwarder, now t
 	// record runs before the cap, so every drop counts toward SYSLOG_BAN_THRESHOLD.
 	if item := trk.record(ev, now); fwd.admit(item, now) {
 		if !fwd.enqueue(item) && item.ban {
-			trk.clearBan(item.ip)
+			trk.clearBan(item.banKey)
 		}
 	}
 }
@@ -487,6 +575,7 @@ func main() {
 
 	trk := newTracker(cfg)
 	fwd := newForwarder(cfg, log)
+	fwd.onBanFailed = func(key string) { trk.retryBan(key, time.Now()) }
 	go fwd.run(ctx)
 
 	log.Info("aegis-syslog listening", "addr", pc.LocalAddr().String(),

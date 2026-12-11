@@ -437,7 +437,12 @@ export const api = {
   logout: () => reqJSON<void>('/auth/logout', { method: 'POST' }),
   listPasskeys: () => reqJSON<{ passkeys: PasskeySummary[] }>('/auth/passkeys'),
   deletePasskey: (id: string) => reqJSON<void>(`/auth/passkeys?id=${encodeURIComponent(id)}`, { method: 'DELETE' }),
-  beginPasskeyRegister: () => reqJSON<CreationOptionsEnvelope>('/auth/passkey/register/begin', { method: 'POST' }),
+  beginPasskeyRegister: (password: string) =>
+    reqJSON<CreationOptionsEnvelope>('/auth/passkey/register/begin', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password }),
+    }),
   finishPasskeyRegister: (attestation: unknown, label?: string) => {
     const qs = label?.trim() ? `?label=${encodeURIComponent(label.trim())}` : '';
     return reqJSON<PasskeySummary>(`/auth/passkey/register/finish${qs}`, {

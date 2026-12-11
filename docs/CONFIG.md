@@ -41,12 +41,13 @@ This guide explains how `aegis.yaml` works at runtime: evaluation precedence, st
 Evaluation order is deterministic and returned in full by `POST /api/v1/explain`:
 
 1. **Manual operator `deny` (`StateStore`):** Explicit bans from `/api/v1/decisions` short-circuit to `deny` ahead of safelists (respecting `server.enforcement`).
-2. **Global safelist and Web Bot Auth:** Any matching `kind: safelist` feed (including verified crawler presets) or verified RFC 9421 Web Bot Auth directory with `action: allow` short-circuits to `allow`.
+2. **Global safelist and Web Bot Auth:** Any matching `kind: safelist` feed (including verified crawler presets) or verified RFC 9421 Web Bot Auth directory with `action: allow` short-circuits to `allow`. A signature counts only when it was made for one of your hostnames (`web_bot_auth.hosts`, by default the hostnames listed on proxy routes; set it if you only have a `*` route or use forward-auth). Bots may reuse a signature until it expires, so keep `max_signature_age` short.
 3. **Valid pass token (`aegis_pass`):**
    - A valid `HS256` MAC with a matching `binding_hash` skips challenge tiers, while still checking hard bans in `StateStore` and `bypass_pass: true` behavioral buckets.
+   - A pass remembers the proof-of-work difficulty that was solved. A request that calls for more than two bits above it is challenged again. An Argon2id solve counts for any difficulty.
    - A valid MAC with a mismatched binding clears the cookie, emits `token.binding_mismatch`, and re-evaluates the request without banning on a single shift. Seeing the same `jti` across `>= behavior.replay_threshold` distinct bindings within `behavior.replay_window` emits `token.replayed`.
 4. **Signal pipeline:**
-   - Feeds (`blocklist` short-circuits `deny` with `+90`, `challengelist` `+40`, `datacenter` `+15`, and verified-crawler preset impersonation `+50` by default when a loaded preset's `User-Agent` is claimed from an IP outside its feed, configurable via `feeds[].impersonation_check` / `impersonation_score`), then automated `StateStore` bans (`store:auto`), then behavioral leaky buckets, then origin latency backpressure, then policy rules (top-to-bottom; explicit rules run before `presets`).
+   - Feeds (`blocklist` short-circuits `deny` with `+90`, `challengelist` `+40`, `datacenter` `+15`, and verified-crawler preset impersonation `+50` by default when a loaded preset's `User-Agent` is claimed from an IP outside its feed, configurable via `feeds[].impersonation_check` / `impersonation_score`), then automated `StateStore` bans (`store:auto`), then behavioral leaky buckets, then origin latency backpressure (each client network counts as at most one slow response per window, so one visitor cannot make the origin look overloaded), then policy rules (top-to-bottom; explicit rules run before `presets`).
 5. **Action ladder:**
    - The accumulated score maps against `scoring.thresholds` (`1 <= metarefresh <= pow <= deny`): `< metarefresh` allows, `< pow` serves `metarefresh`, `< deny` serves `pow-sha256` (difficulty scaled linearly from `pow_difficulty.min` to `max`), and `>= deny` returns `403`.
    - Browsers (`Accept: text/html`) receive inline or redirect HTML challenges with `Cache-Control: no-store, private` and hash-pinned CSP. Non-browsers follow `challenge.non_browser_action` (`json_429`, `json_403`, or `allow`).
@@ -75,7 +76,7 @@ CEL expressions are type-checked and compiled at startup and reload. Runtime err
 | `req.method` | `string` | HTTP method |
 | `req.path` | `string` | Canonicalized URL path |
 | `req.ua` | `string` | `User-Agent` header |
-| `headers` | `map<string, string>` | Canonicalized request headers (guard lookups with `"X-Name" in headers`) |
+| `headers` | `map<string, string>` | Canonicalized request headers (guard lookups with `"X-Name" in headers`). A header sent more than once reads as all its values joined with `, `, so a blocking rule should use `.contains()` or `.matches()` rather than `==` |
 | `tags` | `list<string>` | Signal tags from feeds, Web Bot Auth (`web_bot_auth:*`), and behavior (`behavior:*`) |
 | `score` | `int` | Running score accumulated before this rule |
 
@@ -120,7 +121,7 @@ With an ASN database (`identity.geoip`), events also carry `asn_org`, and a beha
 
 - **Triggers:** `SIGHUP`, symlink-safe file watching (`server.watch_reload: true`), or `PUT /api/v1/config` (with dry-run `POST /api/v1/config/validate`). `PUT /api/v1/config` restores `"[REDACTED]"` secret placeholders from the active live config on the server and returns `400` if a placeholder targets an unset field.
 - **Hot-reloadable:** Routes, forward-auth settings, TLS and admin mTLS certificates and CA bundles, `identity`, `scoring`, `policies`, `feeds`, `web_bot_auth`, `cloudflare`, `behavior` buckets (counters preserved when bucket name and window match), challenge templates and TTL, `keys.json`, and admin bearer tokens.
-- **Restart required (warned on reload):** `server.listen`, `server.admin_listen`, `server.admin.unix_socket`, `server.admin.max_recent_events`, `server.tls.enabled`, `server.log_format`, `server.proxy.dial_timeout`, `server.proxy.response_header_timeout`, `store.backend`, `store.path`, and `store.redis`.
+- **Restart required (warned on reload):** `server.listen`, `server.admin_listen`, `server.admin.unix_socket`, `server.admin.max_recent_events`, `server.tls.enabled`, `server.log_format`, `server.max_connections`, `server.request_body_timeout`, `server.proxy.dial_timeout`, `server.proxy.response_header_timeout`, `store.backend`, `store.path`, and `store.redis`.
 - **Rejected on reload (fail-closed):** Changing `server.mode`, toggling `identity.proxy_protocol`, or toggling `server.admin` mTLS on or off.
 - **Never through the Control API or console:** settings that say where a secret is read from or sent, which TLS material is trusted, and which local files Aegis reads or writes: every `*_env` and `*_file` secret setting, `cloudflare.api_base_url`, `store.redis.addr` and their plaintext/TLS switches, TLS certificate and CA files, `store.path`, `events.history.path`, `events.history.table_prefix`, `events.outputs[].path`, `policies.anubis_imports`, `challenge.templates_dir`, `challenge.branding.logo_file`, `identity.geoip_*_mmdb`, `feeds[].path` and `web_bot_auth.directories[].path`. `PUT /api/v1/config` returns `400` if one differs from the live config, and dry-run validate warns, so a console login cannot make Aegis read a file and send it elsewhere or write to an arbitrary file. Change them in `aegis.yaml` on the server (file watch or `SIGHUP` still apply them). The full list is `internal/ingress/admin/serveronly.go`. The only exception is [connecting an integration](#connecting-integrations-without-editing-files).
 
@@ -140,6 +141,11 @@ With `server.admin.writable: true`, admins can set up Cloudflare and alert webho
 
 ---
 
+## Limits on the public port
+
+- `server.max_connections` (default 10000): the most connections held at once, WebSockets included. Further ones wait. `0` sets no limit.
+- `server.request_body_timeout` (default `30s`): an upload is dropped if it pauses this long, or averages under 500 bytes a second after this long. Large uploads that keep moving are not affected. Raise it, or set `0` for no limit, if a client streams a request body with long quiet spells (some gRPC streams do).
+
 ## 7. Routes
 
 `server.proxy.routes` is an ordered list. The first route whose `hosts` and `paths` both match takes the request. Put specific sites first and a `*` catch-all last. Aegis warns when an earlier route makes a later one unreachable. A request that matches no route gets `404`, and its host is listed under `unmatched` in `aegisctl status` and on the console Overview.
@@ -156,13 +162,16 @@ With `server.admin.writable: true`, admins can set up Cloudflare and alert webho
 | `strip_request_headers` | Request headers removed before proxying. |
 | `display_name` | Name shown on this site's challenge page instead of the hostname. |
 
+**Protocol upgrades.** Only WebSocket upgrades are forwarded. Other `Upgrade` requests (such as `h2c`) are forwarded as ordinary HTTP, because Aegis cannot inspect what would travel through the tunnel.
+
 **Mode precedence.**
 - A route set to `shadow` is watch-only for everything: rules, behavior buckets and bans. A newly added site never blocks a visitor.
-- Otherwise a terminal rule's own `mode` wins, then the route's `enforcement`, then the profile's `enforcement`, then `server.enforcement`.
+- Otherwise a terminal rule's own `mode: enforce` wins, then the route's `enforcement`, then the profile's `enforcement`, then `server.enforcement`.
+- A terminal rule with `mode: shadow` is on trial: Aegis records what it would do and carries on with the later rules and the score. Its `weight` does not apply. It is reported as the (shadow) outcome only when the request would be allowed anyway.
 
 **Checking a route.** `aegisctl check <host>` (or the console's check button) fetches `https://<host><challenge.path_prefix>/check` from outside. It reports whether the request reached this Aegis, which route it matched, and whether the sender was in `identity.trusted_proxies`. See [Putting a site behind Aegis](ADDING_A_SITE.md).
 
-**Test address.** With `challenge.self_test: true`, `https://<any host><challenge.path_prefix>/test` always challenges (PoW, or metarefresh with `?kind=metarefresh`), even on a watch-only route. It uses the real token, verify and pass flow; once passed, Aegis serves its own page instead of the site. This works in proxy mode only. Repeated tests are not counted toward abandoned-challenge buckets.
+**Test address.** With `challenge.self_test: true`, `https://<any host><challenge.path_prefix>/test` always challenges (PoW, or metarefresh with `?kind=metarefresh`), even on a watch-only route. It uses the real token, verify and pass flow; once passed, Aegis serves its own page instead of the site. This works in proxy mode only. The pass earned there works only on the test address, and tests are not counted by abandoned-challenge buckets, whether solved or not.
 
 **Challenge page branding.** `challenge.branding` sets what the challenge page shows:
 - `name`: shown instead of the hostname, for every site (a route's `display_name` wins);
@@ -209,7 +218,9 @@ events:
 
 - **What `file` keeps:** every event kind listed in `record.kinds`, a share of allowed visits, and
   per-minute counts of every event by kind and domain, so totals stay exact even though allowed visits
-  are sampled. 100,000 events take up to about 85 MB (measured with every field filled); the file stops growing once `keep` or
+  are sampled. The hostnames listed in your configuration are always counted by name. Because visitors
+  can make up `Host` values, at most 200 other domains are counted separately in one minute (imported
+  events have their own 200); the rest are counted without a domain. 100,000 events take up to about 85 MB (measured with every field filled); the file stops growing once `keep` or
   `max_events` is reached because freed space is reused.
 - **In a database (`sqlite`, `postgres`, `mysql`, `clickhouse`; [ADR-0014](adr/0014-database-event-history.md)):** the same
   model in two tables, `aegis_events` (one row per kept event: typed columns plus the full event as

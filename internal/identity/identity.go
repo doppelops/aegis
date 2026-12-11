@@ -345,19 +345,21 @@ func (s *snapshot) stripUntrusted(h http.Header) {
 	h.Del(s.ja4Header)
 }
 
-func (s *snapshot) clientIPFromHeaders(h http.Header) (ip netip.Addr, matched, anyPresent bool) {
+func (s *snapshot) clientIPFromHeaders(h http.Header) (ip netip.Addr, matched, present bool) {
 	for _, name := range s.clientIPHeaders {
 		if len(h.Values(name)) == 0 {
 			continue
 		}
-		anyPresent = true
+		// The first header present decides. If it is unusable, a lower-priority one may be
+		// whatever the visitor sent.
 		if v, ok := single(h, name); ok {
 			if parsed, ok := parseIP(v); ok {
 				return parsed, true, true
 			}
 		}
+		return netip.Addr{}, false, true
 	}
-	return netip.Addr{}, false, anyPresent
+	return netip.Addr{}, false, false
 }
 
 // walkForwardedFor scans X-Forwarded-For right-to-left, skipping trusted hops. A malformed hop or

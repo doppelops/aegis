@@ -62,6 +62,7 @@ type challengePayload struct {
 	Fallback    string `json:"fb,omitempty"` // what a browser without WebAssembly may do instead
 	// FallbackDiff is the SHA-256 bits a fallback answer needs; Difficulty counts Argon2id bits.
 	FallbackDiff int `json:"fd,omitempty"`
+	Test         bool `json:"st,omitempty"` // issued by the self-test address
 }
 
 // algOK reports whether the payload names an algorithm this server can verify, with sane parameters.
@@ -84,10 +85,39 @@ func (p challengePayload) fallbackOK() bool {
 	return false
 }
 
+// maxPassBits is more than any difficulty that can be asked for.
+const maxPassBits = 64
+
+// clearedTier is the tier a pass for this challenge records.
+func (p challengePayload) clearedTier() string {
+	if p.Test {
+		return engine.SelfTestTierPrefix + string(p.Kind)
+	}
+	return string(p.Kind)
+}
+
+// clearedBits is the proof of work a solution showed, on the scale of scoring.pow_difficulty. An
+// Argon2id answer costs the same whatever was asked, so it meets any demand. So does a fallback
+// answer at the most a fallback is ever asked for, or the visitor would be challenged for ever.
+func (p challengePayload) clearedBits(fallback bool) int {
+	switch {
+	case p.Kind != engine.ActionPoW:
+		return 0
+	case p.Alg != algArgon2id:
+		return p.Difficulty
+	case fallback && p.FallbackDiff < maxFallbackBits:
+		return p.FallbackDiff
+	}
+	return maxPassBits
+}
+
 // Challenger implements engine.Challenger with inline/redirect metarefresh and SHA-256 PoW pages.
 type Challenger struct {
-	codec    *HS256Codec
-	nonces   *NonceCache
+	codec  *HS256Codec
+	nonces *NonceCache // solved challenges
+	// unproven holds nonces spent without proof of work: metarefresh answers, and heavy answers
+	// before they are checked.
+	unproven *NonceCache
 	metrics  *telemetry.Metrics
 	cfg      atomic.Pointer[config.ChallengeConfig]
 	redirect atomic.Pointer[redirectConfig]
@@ -100,7 +130,7 @@ type Challenger struct {
 
 // NewChallenger wires a Challenger around codec's keys (and clock) and the /verify spent-nonce cache.
 func NewChallenger(codec *HS256Codec, nonces *NonceCache, metrics *telemetry.Metrics, cfg config.ChallengeConfig) *Challenger {
-	c := &Challenger{codec: codec, nonces: nonces, metrics: metrics}
+	c := &Challenger{codec: codec, nonces: nonces, unproven: newForgettingNonceCache(codec.clock), metrics: metrics}
 	c.brand.Store(&branding{})
 	c.SetConfig(cfg)
 	c.redirect.Store(&redirectConfig{})
@@ -166,7 +196,7 @@ func (c *Challenger) sealChallenge(cfg *config.ChallengeConfig, meta engine.Requ
 	bind, _ := BindingKey(meta, cfg.Token.BindFields)
 	p := challengePayload{
 		Nonce: rand.Text(), EXP: c.codec.clock.Now().Add(cfg.ChallengeTTL.Duration()).Unix(), Kind: dec.Action,
-		Difficulty: difficultyFor(cfg, dec), Next: next,
+		Difficulty: difficultyFor(cfg, dec), Next: next, Test: dec.SelfTest,
 	}
 	if usesArgon2id(cfg, dec) {
 		p.Alg, p.Fallback = algArgon2id, cfg.PoW.WasmFallback
@@ -207,7 +237,7 @@ func (c *Challenger) Verify(w http.ResponseWriter, r *http.Request, meta engine.
 			status, reason = http.StatusForbidden, "automation:"+detected
 		}
 	}
-	claims := engine.TokenClaims{TokenID: rand.Text(), IssuedAt: now, ExpiresAt: now.Add(cfg.Token.TTL.Duration()), ClearedTier: string(p.Kind)}
+	claims := engine.TokenClaims{TokenID: rand.Text(), IssuedAt: now, ExpiresAt: now.Add(cfg.Token.TTL.Duration()), ClearedTier: p.clearedTier(), Difficulty: p.clearedBits(wantsFallback(r))}
 	var tok string
 	if status == 0 {
 		var err error
@@ -243,7 +273,7 @@ func (c *Challenger) Verify(w http.ResponseWriter, r *http.Request, meta engine.
 		w.Header().Set("Location", p.Next)
 		w.WriteHeader(status)
 	}
-	return engine.VerifyResult{Status: status, Solved: true, Reason: solvedReason(p, fallback, detected), TokenID: claims.TokenID, At: now}
+	return engine.VerifyResult{Status: status, Solved: true, Reason: solvedReason(p, fallback, detected), TokenID: claims.TokenID, At: now, SelfTest: p.Test}
 }
 
 // solvedReason is what event history shows for a pass. An automation sighting outranks a fallback note.
@@ -279,7 +309,12 @@ func (c *Challenger) redeem(w http.ResponseWriter, r *http.Request, ip netip.Add
 	if r.Method != http.MethodGet && r.Method != http.MethodPost {
 		return challengePayload{}, http.StatusMethodNotAllowed, "method"
 	}
-	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(verifyReadTimeout))
+	deadline := time.Now().Add(verifyReadTimeout)
+	_ = http.NewResponseController(w).SetReadDeadline(deadline)
+	// The public listener's body limit sets its own deadlines; tell it about this tighter one.
+	if body, ok := r.Body.(interface{ LimitRead(time.Time) }); ok {
+		body.LimitRead(deadline)
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxVerifyBody)
 	if err := r.ParseForm(); err != nil {
 		return challengePayload{}, http.StatusBadRequest, string(engine.TokenMalformed)
@@ -318,12 +353,12 @@ func (c *Challenger) checkFallback(p challengePayload, solution string) (int, st
 }
 
 // checkAndSpend verifies the solution and spends the nonce. Cheap checks verify first, which keeps
-// wrong answers out of the bounded nonce cache. Heavy checks spend first, so one signed challenge can
-// never make the server run more than one of them. A free slot is taken before spending, so a visitor
-// turned away by a busy server can send the same answer again.
+// wrong answers out of the bounded nonce cache. Heavy checks mark the nonce as tried first, so one
+// signed challenge can never make the server run more than one of them. A free slot is taken before
+// that, so a visitor turned away by a busy server can send the same answer again.
 func (c *Challenger) checkAndSpend(p challengePayload, solution string) (int, string) {
 	if p.Kind != engine.ActionPoW {
-		return c.spend(p)
+		return spendIn(c.unproven, p)
 	}
 	v, ok := verifierFor(p.Alg)
 	if !ok {
@@ -346,17 +381,20 @@ func (c *Challenger) checkAndSpend(p challengePayload, solution string) (int, st
 		// A 5xx, so a busy server never counts against the visitor.
 		return http.StatusServiceUnavailable, "verify-busy"
 	}
-	if status, reason := c.spend(p); status != 0 {
+	if status, reason := spendIn(c.unproven, p); status != 0 {
 		return status, reason
 	}
 	if !v.Valid(p, solution) {
 		return http.StatusForbidden, reasonInvalidSolution
 	}
-	return 0, ""
+	return c.spend(p)
 }
 
-func (c *Challenger) spend(p challengePayload) (int, string) {
-	switch err := c.nonces.Spend(p.Nonce, time.Unix(p.EXP, 0)); {
+// spend records a solved challenge.
+func (c *Challenger) spend(p challengePayload) (int, string) { return spendIn(c.nonces, p) }
+
+func spendIn(cache *NonceCache, p challengePayload) (int, string) {
+	switch err := cache.Spend(p.Nonce, time.Unix(p.EXP, 0)); {
 	case errors.Is(err, ErrNonceCacheFull):
 		return http.StatusServiceUnavailable, "nonce-cache-full"
 	case errors.Is(err, ErrNonceReplayed):

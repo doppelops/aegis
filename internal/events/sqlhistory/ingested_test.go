@@ -3,6 +3,7 @@ package sqlhistory_test
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"testing"
 	"time"
 
@@ -125,5 +126,37 @@ func TestSQLiteOwnAndSharedLimits(t *testing.T) {
 	st, err := h.Stats(ctx)
 	if err != nil || st.WebEvents+st.IngestedEvents != 10 {
 		t.Fatalf("shared limit: %+v, %v; want 10 in all", st, err)
+	}
+}
+
+func TestCountIngestedIPs(t *testing.T) {
+	for name, o := range backends(t) {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			if o.MaxEvents > 0 {
+				o.MaxEvents = 1000
+			}
+			h := open(t, o, &clock{now: t0})
+			events := []engine.Event{
+				{Kind: engine.EventRequestDenied, Timestamp: t0.Add(time.Second), Host: "shop.example", ClientIP: netip.MustParseAddr("198.51.100.99")},
+				{Kind: engine.EventFirewallDrop, Timestamp: t0, Host: "router", ClientIP: netip.MustParseAddr("198.51.100.1")},
+				{Kind: engine.EventFirewallDrop, Timestamp: t0.Add(time.Second), Host: "router", ClientIP: netip.MustParseAddr("198.51.100.2")},
+				{Kind: engine.EventFirewallDrop, Timestamp: t0.Add(2 * time.Second), Host: "router", ClientIP: netip.MustParseAddr("198.51.100.2")},
+				{Kind: engine.EventFirewallDrop, Timestamp: t0.Add(3 * time.Second), Host: "router", ClientIP: netip.MustParseAddr("2001:db8::1")},
+				{Kind: engine.EventFirewallDrop, Timestamp: t0.Add(4 * time.Second), Host: "router"}, // empty IP ignored
+				{Kind: engine.EventFirewallDrop, Timestamp: t0.Add(10 * time.Second), Host: "router", ClientIP: netip.MustParseAddr("198.51.100.3")},
+			}
+			if err := h.WriteBatch(ctx, events); err != nil {
+				t.Fatal(err)
+			}
+			n, cut, err := h.CountIngestedIPs(ctx, t0.Add(time.Second), t0.Add(5*time.Second), 100)
+			if err != nil || n != 2 || cut {
+				t.Fatalf("window [1s, 5s) = (%d, %v, %v), want (2, false, nil)", n, cut, err)
+			}
+			n, cut, err = h.CountIngestedIPs(ctx, time.Time{}, time.Time{}, 100)
+			if err != nil || n != 4 || cut {
+				t.Fatalf("all = (%d, %v, %v), want (4, false, nil)", n, cut, err)
+			}
+		})
 	}
 }

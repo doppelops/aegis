@@ -18,6 +18,8 @@ Generated from `internal/config.Config` and `config.Default()`. Unknown keys are
 | `server.access_log` | `bool` | `false` | Proxy mode: log one line per request to stdout (client IP, country, method, host, path without query, User-Agent, status, action, score, reason). Off by default; restart-only. |
 | `server.watch_reload` | `bool` | `false` | Poll mounted config, key, cert, and feed files (including K8s symlinks) and hot-reload on change. |
 | `server.watch_interval` | `duration` | `"5s"` | Poll interval for server.watch_reload [1s,5m] (default 5s). |
+| `server.max_connections` | `int` | `10000` | Most connections the public listener holds at once; further ones wait. 0 sets no limit (default 10000). Restart-only. |
+| `server.request_body_timeout` | `duration` | `"30s"` | Longest a client may pause while sending a request body, which must also average 500 bytes a second after this long. 0 sets no limit (default 30s). Restart-only. |
 | `server.admin` | `object` | — | Control API transport, token, mTLS, and event ring buffer settings. |
 | `server.admin.unix_socket` | `string` | `""` | Optional 0660 Unix domain socket path for admin endpoints. |
 | `server.admin.writable` | `bool` | `false` | Enable Control API writes: POST/DELETE /api/v1/decisions and PUT /api/v1/config (requires a bearer token over TCP). |
@@ -54,7 +56,7 @@ Generated from `internal/config.Config` and `config.Default()`. Unknown keys are
 | `server.forward_auth.challenge_base_url` | `string` | `""` | Public base URL (https:// or loopback http://) for forward-auth challenge redirects. |
 | `server.forward_auth.allowed_redirect_hosts` | `[]string` | `[]` | Explicit host allowlist permitted as post-challenge redirect targets (prevents open redirects). |
 | `identity` | `object` | — | Trusted proxy boundaries, client IP headers, and subnet aggregation. |
-| `identity.trusted_proxies` | `[]string` | `["127.0.0.1/32","::1/128"]` | Static CIDRs allowed to supply forwarding/metadata headers. The entry cloudflare stands for Cloudflare's published edge ranges (for orange-cloud proxied sites reaching Aegis directly, not through a tunnel). |
+| `identity.trusted_proxies` | `[]string` | `["127.0.0.1/32","::1/128"]` | Static CIDRs allowed to supply forwarding/metadata headers. The entry cloudflare stands for Cloudflare's published edge ranges (for orange-cloud proxied sites reaching Aegis directly, not through a tunnel). Those ranges are shared by all Cloudflare customers, so also set trusted_secret_header or require Authenticated Origin Pulls. |
 | `identity.trusted_secret_header` | `string` | `""` | Optional shared-secret header verified constant-time and stripped upstream. |
 | `identity.trusted_secret_env` | `string` | `""` | Env var name holding expected trusted_secret_header value. |
 | `identity.trusted_secret_file` | `string` | `""` | 0600 file path holding expected trusted_secret_header value. |
@@ -91,7 +93,7 @@ Generated from `internal/config.Config` and `config.Default()`. Unknown keys are
 | `scoring.load_backpressure.p95_latency_ms_trigger` | `int` | `500` | Origin p95 TTFB latency in milliseconds above which score offset ramps linearly. |
 | `scoring.load_backpressure.max_score_offset` | `int` | `25` | Maximum score delta added when origin p95 reaches 2x trigger [1,100]. |
 | `scoring.load_backpressure.window` | `duration` | `"30s"` | Sliding observation window for origin TTFB samples [1s,10m]. |
-| `scoring.load_backpressure.min_samples` | `int` | `20` | Minimum in-window samples required before adding load offset [1,512]. |
+| `scoring.load_backpressure.min_samples` | `int` | `20` | Minimum in-window samples required before adding load offset [1,512]. Each client network contributes at most one slow sample per window. |
 | `challenge` | `object` | — | Challenge delivery, non-browser fallback, and pass-token settings. |
 | `challenge.delivery` | `string` | `"inline"` | Challenge delivery mode: inline or redirect. |
 | `challenge.path_prefix` | `string` | `"/.well-known/aegis"` | Internal challenge verification path prefix. |
@@ -164,6 +166,7 @@ Generated from `internal/config.Config` and `config.Default()`. Unknown keys are
 | `web_bot_auth.directories[].action` | `string` | — | Action on verified signature: allow (default, short-circuit safelist) or tag (tag-only for policy rules). |
 | `web_bot_auth.directories[].refresh_interval` | `duration` | — | Background poll interval for remote url directories [1m,24h] (default 1h). |
 | `web_bot_auth.directories[].allow_insecure_http` | `bool` | — | Allow plaintext http:// directory URLs for local/LAN testing (url directories only). |
+| `web_bot_auth.hosts` | `[]string` | `[]` | Your hostnames; a bot signature must be made for one of them (default: the hostnames listed on proxy routes). |
 | `cloudflare` | `object` | — | Optional read-only Cloudflare integration (ADR-0012): Aegis only reads, it never changes the Cloudflare account. |
 | `cloudflare.enabled` | `bool` | `false` | Enable the read-only Cloudflare integration (default false). Aegis only reads from Cloudflare; it never changes the account. |
 | `cloudflare.api_base_url` | `string` | `""` | Cloudflare API v4 base URL (defaults to https://api.cloudflare.com/client/v4). |

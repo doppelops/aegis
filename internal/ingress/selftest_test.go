@@ -48,6 +48,8 @@ func TestSelfTestChallengesInEnforceModeUntilPassed(t *testing.T) {
 		{"metarefresh pass does not clear PoW", "", engine.ActionMetaRefresh, http.StatusForbidden, engine.ActionPoW},
 		{"PoW pass shows the passed page", "", engine.ActionPoW, http.StatusOK, ""},
 		{"PoW pass also clears metarefresh", "?kind=metarefresh", engine.ActionPoW, http.StatusOK, ""},
+		{"self-test pass shows the passed page", "", "self-test:pow", http.StatusOK, ""},
+		{"self-test metarefresh pass does not clear PoW", "", "self-test:metarefresh", http.StatusForbidden, engine.ActionPoW},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -71,9 +73,33 @@ func checkSelfTestOutcome(t *testing.T, body string, got engine.Decision, want e
 		if !strings.Contains(body, "<code>a.example</code> is behind Aegis") {
 			t.Fatalf("passed page = %q", body)
 		}
-	case got.Action != want || got.Mode != engine.ModeEnforce || got.Reason != "self-test":
+	case got.Action != want || got.Mode != engine.ModeEnforce || got.Reason != "self-test" || !got.SelfTest:
 		t.Fatalf("challenged decision = %+v, want %s in enforce mode", got, want)
 	case want == engine.ActionPoW && got.Difficulty != powMin:
 		t.Fatalf("difficulty = %d, want pow_difficulty.min %d", got.Difficulty, powMin)
+	}
+}
+
+func TestSelfTestPassCountsNowhereElse(t *testing.T) {
+	for tier, want := range map[engine.Action]engine.Action{engine.ActionPoW: engine.ActionPoW, "self-test:pow": ""} {
+		var meta engine.RequestMeta
+		r := httptest.NewRequest(http.MethodGet, "https://a.example/", nil)
+		ingress.CheckPass(httptest.NewRecorder(), r, &meta, selfTestChallenger{passTier: tier}, nil, telemetry.NewMetrics())
+		if meta.PassTier != want {
+			t.Errorf("pass tier %q counted as %q on a site request, want %q", tier, meta.PassTier, want)
+		}
+	}
+}
+
+// Test challenges are not recorded when issued, so solving one must not offset a real unsolved challenge.
+func TestSelfTestSolveIsNotRecorded(t *testing.T) {
+	for selfTest, want := range map[bool]int{false: 1, true: 0} {
+		rec := &countingRecorder{}
+		chal := stubVerifyChallenger{res: engine.VerifyResult{Status: http.StatusSeeOther, Solved: true, SelfTest: selfTest}}
+		r := httptest.NewRequest(http.MethodPost, "https://a.example"+chal.VerifyPath(), nil)
+		ingress.HandleVerify(httptest.NewRecorder(), r, engine.RequestMeta{}, engine.ModeEnforce, chal, rec, nil, telemetry.NewMetrics())
+		if len(rec.events) != want {
+			t.Errorf("self-test %v: recorded %d events, want %d", selfTest, len(rec.events), want)
+		}
 	}
 }

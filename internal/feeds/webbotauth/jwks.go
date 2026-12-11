@@ -29,11 +29,31 @@ func Thumbprint(pub ed25519.PublicKey) string {
 
 type jwkEntry struct {
 	Kty, Crv, X, Kid, Use string
+	Nbf, Exp              float64
+}
+
+// Key is one directory key with its optional validity window in Unix seconds (zero means unbounded).
+type Key struct {
+	Public             ed25519.PublicKey
+	NotBefore, Expires int64
+}
+
+func (k Key) validAt(now, skew int64) bool {
+	return (k.NotBefore == 0 || now >= k.NotBefore-skew) && (k.Expires == 0 || now <= k.Expires+skew)
+}
+
+// unixSeconds reads a JWK nbf/exp. Directories publish both seconds and milliseconds.
+func unixSeconds(v float64) int64 {
+	const firstMillisecondValue = 1e11 // as seconds this is the year 5138
+	if v >= firstMillisecondValue {
+		v /= 1000
+	}
+	return int64(v)
 }
 
 // ParseJWKS decodes a bounded Ed25519 JWK directory (RFC 7517 / Web Bot Auth directory) and indexes
 // public keys by both their RFC 7638 thumbprint and any explicit non-empty kid.
-func ParseJWKS(r io.Reader) (map[string][]ed25519.PublicKey, error) {
+func ParseJWKS(r io.Reader) (map[string][]Key, error) {
 	raw, err := io.ReadAll(io.LimitReader(r, maxDirectoryBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("read jwks: %w", err)
@@ -48,14 +68,14 @@ func ParseJWKS(r io.Reader) (map[string][]ed25519.PublicKey, error) {
 	if err := json.Unmarshal(raw, &doc); err != nil || doc.Keys == nil || len(doc.Keys) > maxDirectoryKeys {
 		return nil, errors.New("invalid jwks or exceeds key limit")
 	}
-	index := make(map[string][]ed25519.PublicKey, len(doc.Keys))
+	index := make(map[string][]Key, len(doc.Keys))
 	for _, k := range doc.Keys {
 		key, ok, err := decodeEd25519JWK(k)
 		if err != nil {
 			return nil, err
 		}
 		if ok {
-			addKey(index, Thumbprint(key), key)
+			addKey(index, Thumbprint(key.Public), key)
 			if k.Kid != "" {
 				addKey(index, k.Kid, key)
 			}
@@ -64,18 +84,18 @@ func ParseJWKS(r io.Reader) (map[string][]ed25519.PublicKey, error) {
 	return index, nil
 }
 
-func decodeEd25519JWK(k jwkEntry) (ed25519.PublicKey, bool, error) {
+func decodeEd25519JWK(k jwkEntry) (Key, bool, error) {
 	if k.Kty != "OKP" || k.Crv != "Ed25519" || (k.Use != "" && k.Use != "sig") {
-		return nil, false, nil
+		return Key{}, false, nil
 	}
 	if pub, err := base64.RawURLEncoding.Strict().DecodeString(k.X); err == nil && len(pub) == ed25519.PublicKeySize {
-		return ed25519.PublicKey(pub), true, nil
+		return Key{Public: pub, NotBefore: unixSeconds(k.Nbf), Expires: unixSeconds(k.Exp)}, true, nil
 	}
-	return nil, false, errors.New("jwks contains invalid Ed25519 key")
+	return Key{}, false, errors.New("jwks contains invalid Ed25519 key")
 }
 
-func addKey(index map[string][]ed25519.PublicKey, id string, key ed25519.PublicKey) {
-	if existing := index[id]; len(existing) < maxKeysPerID && !slices.ContainsFunc(existing, func(k ed25519.PublicKey) bool { return bytes.Equal(k, key) }) {
+func addKey(index map[string][]Key, id string, key Key) {
+	if existing := index[id]; len(existing) < maxKeysPerID && !slices.ContainsFunc(existing, func(k Key) bool { return bytes.Equal(k.Public, key.Public) }) {
 		index[id] = append(existing, key)
 	}
 }

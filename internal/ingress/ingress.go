@@ -84,8 +84,8 @@ func CheckPass(w http.ResponseWriter, r *http.Request, meta *engine.RequestMeta,
 		}
 		metrics.ObserveToken(outcome)
 	}
-	if status == engine.TokenValid && !replayed {
-		meta.PassTier = engine.Action(pass.ClearedTier)
+	if status == engine.TokenValid && !replayed && !strings.HasPrefix(pass.ClearedTier, engine.SelfTestTierPrefix) {
+		meta.PassTier, meta.PassDifficulty = engine.Action(pass.ClearedTier), pass.Difficulty
 	}
 	return pass, status, replayed
 }
@@ -169,7 +169,8 @@ func HandleVerify(w http.ResponseWriter, r *http.Request, meta engine.RequestMet
 	}
 	// Never penalize client buckets or emit abuse events for server-side 5xx verify faults (e.g. nonce-cache-full).
 	if res.Solved || res.Status < http.StatusInternalServerError {
-		EmitChallenge(bus, rec, kind, meta, engine.Decision{Mode: mode, Reason: res.Reason, EvaluatedAt: res.At}, res.TokenID, true)
+		// A self-test solve is not recorded, like its issuance: it must not offset real challenges left unsolved.
+		EmitChallenge(bus, rec, kind, meta, engine.Decision{Mode: mode, Reason: res.Reason, EvaluatedAt: res.At}, res.TokenID, !res.SelfTest)
 	}
 	metrics.ObserveChallenge("verify", outcome)
 	metrics.ObserveRequest("verify", res.Status)

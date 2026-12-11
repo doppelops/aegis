@@ -80,6 +80,25 @@ func (h *Handler) wrapAPI(writeOp bool, fn func(http.ResponseWriter, *http.Reque
 	}
 }
 
+// stillAllowed reports whether a long-running read would be let in again now: a reload can revoke
+// its token or its client certificate authority.
+func (h *Handler) stillAllowed(r *http.Request) bool {
+	if h.mtls != nil && r.TLS != nil && !h.mtls.VerifyPeer(r.TLS, h.clock.Now()) {
+		return false
+	}
+	return isAuthorized(r.Header.Get("Authorization"), h.loadState().digests, false, isUnixConn(r.Context()))
+}
+
+// allowedAfterReload is stillAllowed, checked only when the settings changed since *checked.
+func (h *Handler) allowedAfterReload(r *http.Request, checked **apiState) bool {
+	current := h.state.Load()
+	if current == *checked {
+		return true
+	}
+	*checked = current
+	return h.stillAllowed(r)
+}
+
 func (h *Handler) handleCapabilities(w http.ResponseWriter, _ *http.Request, st apiState) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"api_version":     "v1",

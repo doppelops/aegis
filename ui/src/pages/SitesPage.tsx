@@ -42,6 +42,7 @@ import { CatchAllNotice } from '../components/CatchAllNotice';
 import { FieldLabel } from '../components/FieldLabel';
 import { ConfigPageHeader } from '../components/PageHeader';
 import { catchAllTrafficHits, isCatchAllHosts } from '../utils/catchAll';
+import { plainHostname } from '../utils/input';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -170,7 +171,7 @@ export function SitesPage({
   };
 
   const openAdd = (prefillHost?: string, registeredDomain?: string) => {
-    const cleanHost = prefillHost?.trim().toLowerCase() ?? '';
+    const cleanHost = plainHostname(prefillHost ?? '');
     const suggestedName = cleanHost
       ? cleanHost.replace(/^www\./, '').split('.')[0].replace(/[^a-zA-Z0-9_-]/g, '') || `site-${routes.length + 1}`
       : `site-${routes.length + 1}`;

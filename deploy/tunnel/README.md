@@ -73,3 +73,7 @@ Running a branch or an unreleased commit: `git checkout <ref>`, then add
 | Prometheus | `http://AEGIS_LAN_BIND:9091` |
 | Grafana (Aegis Edge Overview) | `http://AEGIS_LAN_BIND:3000` |
 | Access log | `docker compose -f deploy/tunnel/compose.yml logs -f aegis` |
+
+Grafana dashboards need no sign-in, and signing in is off until you set `GRAFANA_ADMIN_PASSWORD` in
+`.env` (then sign in as `admin`). Prometheus has no sign-in of its own, so keep `AEGIS_LAN_BIND` on a
+network you trust.

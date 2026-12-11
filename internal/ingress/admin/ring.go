@@ -233,6 +233,7 @@ func (h *Handler) streamEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer cancel()
+	checked := h.state.Load()
 	rc := http.NewResponseController(w)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("X-Accel-Buffering", "no")
@@ -246,12 +247,12 @@ func (h *Handler) streamEvents(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():
 			return
-		case <-ticker.C:
-			if !writeSSE(w, rc, ": keepalive\n\n") {
+		case <-ticker.C: // also notices a client certificate that has expired
+			if !h.stillAllowed(r) || !writeSSE(w, rc, ": keepalive\n\n") {
 				return
 			}
 		case ev, ok := <-ch:
-			if !ok || !writeSSEEvent(w, rc, ev) {
+			if !ok || !h.allowedAfterReload(r, &checked) || !writeSSEEvent(w, rc, ev) {
 				return
 			}
 		}

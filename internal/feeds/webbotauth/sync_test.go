@@ -64,6 +64,7 @@ func TestRemoteDirectorySyncETagFailOpenAndKeyRotation(t *testing.T) {
 
 	cfg := config.WebBotAuthConfig{
 		Enabled: true, MaxClockSkew: config.Duration(time.Minute), MaxSignatureAge: config.Duration(5 * time.Minute),
+		Hosts:       []string{"app.example.com"},
 		Directories: []config.WebBotAuthDirectoryConfig{{Name: "crawler", URL: dirURL, RefreshInterval: config.Duration(time.Minute)}},
 	}
 	v, err := webbotauth.New(cfg, webbotauth.Options{
@@ -138,6 +139,7 @@ func TestRemoteDirectoryHardeningDowngrade304AndStopCancel(t *testing.T) {
 	var lastErr atomic.Pointer[string]
 	v, err := webbotauth.New(config.WebBotAuthConfig{
 		Enabled: true, MaxClockSkew: config.Duration(time.Minute), MaxSignatureAge: config.Duration(5 * time.Minute),
+		Hosts:       []string{"app.example.com"},
 		Directories: []config.WebBotAuthDirectoryConfig{{Name: "d", URL: tlsSrv.URL + "/jwks.json?token=s3cr3t", AllowInsecureHTTP: true}},
 	}, webbotauth.Options{
 		HTTPClient: tlsSrv.Client(),
@@ -162,6 +164,7 @@ func TestRemoteDirectoryHardeningDowngrade304AndStopCancel(t *testing.T) {
 	var err304 atomic.Int32
 	v304, err := webbotauth.New(config.WebBotAuthConfig{
 		Enabled: true, MaxClockSkew: config.Duration(time.Minute), MaxSignatureAge: config.Duration(5 * time.Minute),
+		Hosts:       []string{"app.example.com"},
 		Directories: []config.WebBotAuthDirectoryConfig{{Name: "u304", URL: bad304.URL, AllowInsecureHTTP: true}},
 	}, webbotauth.Options{OnRefreshErr: func(string, error) { err304.Add(1) }})
 	if err != nil {
@@ -191,6 +194,7 @@ func TestRemoteDirectoryStopCancelsInFlightFetch(t *testing.T) {
 
 	vHang, err := webbotauth.New(config.WebBotAuthConfig{
 		Enabled: true, MaxClockSkew: config.Duration(time.Minute), MaxSignatureAge: config.Duration(5 * time.Minute),
+		Hosts:       []string{"app.example.com"},
 		Directories: []config.WebBotAuthDirectoryConfig{{Name: "hang", URL: hanging.URL, AllowInsecureHTTP: true}},
 	}, webbotauth.Options{})
 	if err != nil {
@@ -235,6 +239,7 @@ func TestRemoteDirectoryEnableWakeAndOversizedETagCapped(t *testing.T) {
 	// Start disabled: zero fetches happen until PrepareReload enables web_bot_auth.
 	cfg := config.WebBotAuthConfig{
 		Enabled: false, MaxClockSkew: config.Duration(time.Minute), MaxSignatureAge: config.Duration(5 * time.Minute),
+		Hosts:       []string{"app.example.com"},
 		Directories: []config.WebBotAuthDirectoryConfig{{Name: "bot", URL: srv.URL, AllowInsecureHTTP: true, RefreshInterval: config.Duration(time.Hour)}},
 	}
 	v, err := webbotauth.New(cfg, webbotauth.Options{})

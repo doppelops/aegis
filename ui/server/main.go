@@ -464,15 +464,37 @@ func (s *server) handleAPIProxy(w http.ResponseWriter, r *http.Request) {
 	}
 	proxyReq := r.WithContext(context.WithValue(r.Context(), ctxRoleKey{}, claims.Role))
 	if s.auth.required && isEventStreamRequest(r) && claims.ID != "" {
-		streamCtx, cancel := context.WithDeadline(proxyReq.Context(), time.Unix(claims.Exp, 0))
-		seq := s.registerSSEStream(claims.Subject, claims.ID, claims.PasskeyID, cancel)
-		defer func() {
-			cancel()
-			s.unregisterSSEStream(seq)
-		}()
-		proxyReq = proxyReq.WithContext(streamCtx)
+		stream, release, ok := s.openStream(w, proxyReq, claims)
+		if !ok {
+			return
+		}
+		defer release()
+		proxyReq = stream
 	}
 	s.proxy.ServeHTTP(w, proxyReq)
+}
+
+// openStream tracks a live event stream so that logging out or removing the passkey ends it. It
+// answers the request itself when ok is false; otherwise release must be called afterwards.
+func (s *server) openStream(w http.ResponseWriter, r *http.Request, claims sessionClaims) (stream *http.Request, release func(), ok bool) {
+	ctx, cancel := context.WithDeadline(r.Context(), time.Unix(claims.Exp, 0))
+	seq, ok := s.registerSSEStream(claims.Subject, claims.ID, claims.PasskeyID, cancel)
+	if !ok {
+		cancel()
+		writeNoStoreJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many live event streams open for this account"})
+		return nil, nil, false
+	}
+	release = func() {
+		cancel()
+		s.unregisterSSEStream(seq)
+	}
+	// Check again now that a logout can find the stream: one may have happened just before.
+	if _, still := s.authenticate(r); !still {
+		release()
+		writeNoStoreJSON(w, http.StatusUnauthorized, map[string]string{"error": "authentication required"})
+		return nil, nil, false
+	}
+	return r.WithContext(ctx), release, true
 }
 
 func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {

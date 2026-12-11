@@ -6,6 +6,7 @@ import {
   Group,
   Modal,
   Paper,
+  PasswordInput,
   Stack,
   Text,
   TextInput,
@@ -26,6 +27,7 @@ export function PasskeysModal({ opened, onClose }: Props) {
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [label, setLabel] = useState('');
+  const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -52,7 +54,8 @@ export function PasskeysModal({ opened, onClose }: Props) {
     setBusy(true);
     setError(null);
     try {
-      const opts = await api.beginPasskeyRegister();
+      const opts = await api.beginPasskeyRegister(password);
+      setPassword('');
       const cred = await createPasskeyCredential(opts);
       const added = await api.finishPasskeyRegister(cred, label);
       setItems((prev) => [...prev, added]);
@@ -98,9 +101,8 @@ export function PasskeysModal({ opened, onClose }: Props) {
         )}
 
         <form onSubmit={handleRegister}>
-          <Group align="flex-end" gap="xs">
+          <Stack gap="xs">
             <TextInput
-              style={{ flex: 1 }}
               label="New passkey name"
               placeholder="e.g. Work laptop or YubiKey"
               value={label}
@@ -108,10 +110,21 @@ export function PasskeysModal({ opened, onClose }: Props) {
               maxLength={64}
               disabled={busy || !webauthnOK}
             />
-            <Button type="submit" leftSection={<IconPlus size={14} />} loading={busy} disabled={!webauthnOK}>
-              Add passkey
-            </Button>
-          </Group>
+            <Group align="flex-end" gap="xs">
+              <PasswordInput
+                style={{ flex: 1 }}
+                label="Your password"
+                description="Asked again because a passkey keeps working after you sign out."
+                autoComplete="current-password"
+                value={password}
+                onChange={(e) => setPassword(e.currentTarget.value)}
+                disabled={busy || !webauthnOK}
+              />
+              <Button type="submit" leftSection={<IconPlus size={14} />} loading={busy} disabled={!webauthnOK || !password}>
+                Add passkey
+              </Button>
+            </Group>
+          </Stack>
         </form>
 
         <Stack gap="xs">

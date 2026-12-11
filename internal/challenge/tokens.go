@@ -137,6 +137,7 @@ type tokenPayload struct {
 	EXP int64  `json:"exp"`
 	BH  string `json:"bh"`
 	CT  string `json:"ct,omitempty"`
+	D   int    `json:"d,omitempty"` // proof-of-work bits solved
 }
 
 // Issue mints a compact HS256 token bound to bindingKey using the current active key.
@@ -153,7 +154,7 @@ func (c *HS256Codec) Issue(claims engine.TokenClaims, bindingKey string) (string
 	return c.seal("", func(key []byte) any {
 		return tokenPayload{
 			JTI: claims.TokenID, IAT: claims.IssuedAt.Unix(), EXP: claims.ExpiresAt.Unix(),
-			BH: bindHash(key, bindingKey), CT: claims.ClearedTier,
+			BH: bindHash(key, bindingKey), CT: claims.ClearedTier, D: claims.Difficulty,
 		}
 	})
 }
@@ -238,7 +239,7 @@ func (c *HS256Codec) verifyPayload(payB64 string, key []byte, expectedBindingKey
 		return engine.TokenClaims{}, engine.TokenMalformed, nil
 	}
 	claims := engine.TokenClaims{
-		TokenID: p.JTI, IssuedAt: time.Unix(p.IAT, 0).UTC(), ExpiresAt: time.Unix(p.EXP, 0).UTC(), ClearedTier: p.CT,
+		TokenID: p.JTI, IssuedAt: time.Unix(p.IAT, 0).UTC(), ExpiresAt: time.Unix(p.EXP, 0).UTC(), ClearedTier: p.CT, Difficulty: p.D,
 	}
 	now := c.clock.Now().Unix()
 	if now >= p.EXP || p.IAT > now+int64(maxClockSkewAllow.Seconds()) {

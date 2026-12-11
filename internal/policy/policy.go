@@ -210,6 +210,10 @@ func (e *Evaluator) Evaluate(ctx context.Context, snap *engine.EvalSnapshot) (en
 		if !matched {
 			continue
 		}
+		if r.action != "" && r.mode == engine.ModeShadow {
+			noteTrial(&out, r)
+			continue
+		}
 		out.ScoreDelta += r.weight
 		out.SkipChallenge = out.SkipChallenge || r.skip
 		out.Audit = append(out.Audit, engine.AuditEntry{Provider: providerName, RuleID: r.id, Reason: r.reason, Delta: r.weight, Action: r.action})
@@ -220,6 +224,14 @@ func (e *Evaluator) Evaluate(ctx context.Context, snap *engine.EvalSnapshot) (en
 		}
 	}
 	return out, nil
+}
+
+// noteTrial records what a rule on trial would do; evaluation carries on as if it had not matched.
+func noteTrial(out *engine.PolicyOutcome, r *rule) {
+	out.Audit = append(out.Audit, engine.AuditEntry{Provider: providerName, RuleID: r.id, Reason: r.reason, Action: r.action})
+	if out.Trial == "" {
+		out.Trial, out.TrialReason = r.action, r.reason
+	}
 }
 
 // match checks cheap structured and regex/CIDR matchers before CEL; act is built lazily on the first CEL rule.
@@ -272,7 +284,7 @@ func activation(snap *engine.EvalSnapshot) map[string]any {
 	headers := make(map[string]string, len(m.Headers))
 	for k, v := range m.Headers {
 		if len(v) > 0 {
-			headers[k] = v[0]
+			headers[k] = strings.Join(v, ", ") // the combined form of RFC 9110 section 5.3
 		}
 	}
 	var ip, prefix string

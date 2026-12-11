@@ -28,12 +28,14 @@ const (
 
 // NonceCache records challenge nonces as spent at /verify time so a solved challenge mints at most one
 // pass. Issuance stays stateless (the nonce rides inside the HMAC-signed challenge token), so cheap GET
-// floods cannot fill the cache; only solved, authenticated submissions occupy a slot until they expire.
+// floods cannot fill the cache. The main cache holds only solved challenges and fails closed when full;
+// submissions that cost the sender nothing go to a second cache that forgets the oldest instead.
 type NonceCache struct {
-	clock  engine.Clock
-	onFull func()
-	max    int
-	mu     sync.Mutex
+	clock        engine.Clock
+	onFull       func()
+	max          int
+	forgetOldest bool // make room instead of failing when full
+	mu           sync.Mutex
 	// spent and byExpiry always hold the same entries: a spent nonce is removed only once expired, and
 	// expiry order (not spend order) drives eviction because each token carries its own issued_at.
 	spent    map[string]time.Time
@@ -54,6 +56,13 @@ func NewNonceCache(clock engine.Clock, maxEntries int, onFull func()) *NonceCach
 	return &NonceCache{clock: clock, onFull: onFull, max: maxEntries, spent: make(map[string]time.Time)}
 }
 
+// newForgettingNonceCache is for nonces whose reuse costs little: it never refuses a new one.
+func newForgettingNonceCache(clock engine.Clock) *NonceCache {
+	c := NewNonceCache(clock, DefaultNonceCacheEntries, nil)
+	c.forgetOldest = true
+	return c
+}
+
 // Spend atomically marks nonce as used until expiresAt, which must come from the authenticated
 // challenge token. It evicts expired entries before failing closed with ErrNonceCacheFull.
 func (c *NonceCache) Spend(nonce string, expiresAt time.Time) error {
@@ -72,9 +81,12 @@ func (c *NonceCache) Spend(nonce string, expiresAt time.Time) error {
 		return ErrNonceReplayed
 	}
 	if len(c.spent) >= c.max {
-		c.mu.Unlock()
-		c.onFull()
-		return ErrNonceCacheFull
+		if !c.forgetOldest {
+			c.mu.Unlock()
+			c.onFull()
+			return ErrNonceCacheFull
+		}
+		delete(c.spent, heap.Pop(&c.byExpiry).(spentNonce).nonce)
 	}
 	nonce = strings.Clone(nonce) // don't pin the request buffer the nonce was sliced from
 	c.spent[nonce] = expiresAt

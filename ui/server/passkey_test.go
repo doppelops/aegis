@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/fxamacker/cbor/v2"
@@ -162,9 +163,16 @@ func (a *softPasskey) makeAssertionWithFlags(t *testing.T, challengeB64, origin 
 	return body
 }
 
+const testPasswordBody = `{"password":"test-pass-1"}`
+
+// testPasswordHash stays the same for a whole run, like a hash in a real auth.yaml.
+var testPasswordHash = sync.OnceValues(func() ([]byte, error) {
+	return bcrypt.GenerateFromPassword([]byte("test-pass-1"), bcrypt.MinCost)
+})
+
 func buildPasskeyUsersYAML(t *testing.T, storePath string, users []struct{ name, role string }) string {
 	t.Helper()
-	h, err := bcrypt.GenerateFromPassword([]byte("test-pass-1"), bcrypt.MinCost)
+	h, err := testPasswordHash()
 	if err != nil {
 		t.Fatalf("bcrypt: %v", err)
 	}
@@ -273,7 +281,7 @@ func extractChallenge(t *testing.T, body []byte) string {
 
 func beginAndFinishRegister(t *testing.T, srv *server, sess *http.Cookie, a *softPasskey, label string, counter uint32) *httptest.ResponseRecorder {
 	t.Helper()
-	beginRec := doPasskeyReq(srv, http.MethodPost, "/auth/passkey/register/begin", []byte("{}"), sess)
+	beginRec := doPasskeyReq(srv, http.MethodPost, "/auth/passkey/register/begin", []byte(testPasswordBody), sess)
 	if beginRec.Code != http.StatusOK {
 		t.Fatalf("register/begin status=%d body=%s", beginRec.Code, beginRec.Body.String())
 	}
@@ -574,7 +582,7 @@ func assertDistributedLoginBeginIsolation(t *testing.T, srv *server, aliceSess *
 			t.Fatalf("distributed login/begin %d expected 200 (evicting oldest), got %d", i, rec.Code)
 		}
 	}
-	if rec := doPasskeyReq(srv, http.MethodPost, "/auth/passkey/register/begin", []byte("{}"), aliceSess); rec.Code != http.StatusOK {
+	if rec := doPasskeyReq(srv, http.MethodPost, "/auth/passkey/register/begin", []byte(testPasswordBody), aliceSess); rec.Code != http.StatusOK {
 		t.Fatalf("register/begin after login flood expected 200, got %d", rec.Code)
 	}
 	if rec := doPasskeyReqFrom(srv, "203.0.113.21:1003", http.MethodPost, "/auth/passkey/login/begin", []byte("{}")); rec.Code != http.StatusOK {
@@ -589,7 +597,7 @@ func TestPasskeyStoreSanitizationAndSizeLimit(t *testing.T) {
 	}))
 	bobSess := loginPasskeyTestUser(t, srv, "bob")
 
-	beginRec := doPasskeyReq(srv, http.MethodPost, "/auth/passkey/register/begin", []byte("{}"), bobSess)
+	beginRec := doPasskeyReq(srv, http.MethodPost, "/auth/passkey/register/begin", []byte(testPasswordBody), bobSess)
 	if beginRec.Code != http.StatusOK {
 		t.Fatalf("register/begin failed: %d", beginRec.Code)
 	}
@@ -635,7 +643,7 @@ func TestPasskeyPublicKeySizeCap(t *testing.T) {
 	bobSess := loginPasskeyTestUser(t, srv, "bob")
 
 	// Oversized COSE public key (> maxPasskeyPubKeyBytes) is rejected during registration and store load.
-	beginBig := doPasskeyReq(srv, http.MethodPost, "/auth/passkey/register/begin", []byte("{}"), bobSess)
+	beginBig := doPasskeyReq(srv, http.MethodPost, "/auth/passkey/register/begin", []byte(testPasswordBody), bobSess)
 	if beginBig.Code != http.StatusOK {
 		t.Fatalf("register/begin oversized key failed: %d", beginBig.Code)
 	}
@@ -673,7 +681,7 @@ func TestDeletingPasskeyInvalidatesItsSession(t *testing.T) {
 	pwSess := loginPasskeyTestUser(t, srv, "alice")
 
 	// Register a passkey and sign in with it.
-	regBegin := doPasskeyReq(srv, http.MethodPost, "/auth/passkey/register/begin", []byte("{}"), pwSess)
+	regBegin := doPasskeyReq(srv, http.MethodPost, "/auth/passkey/register/begin", []byte(testPasswordBody), pwSess)
 	regCer := findCookie(regBegin, webauthnCookieSecure)
 	key := newSoftPasskey(t, 8, userWebAuthnID("alice"))
 	att := key.makeAttestation(t, extractChallenge(t, regBegin.Body.Bytes()), testWebAuthnOrigin, 1)

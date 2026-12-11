@@ -3,8 +3,8 @@ package forwardauth
 
 import (
 	"errors"
+	"fmt"
 	"log/slog"
-	"net"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -282,14 +282,15 @@ func resolveForwardedURI(hdr http.Header) (string, error) {
 	return xou, nil
 }
 
-// CanonicalizeForwardedURI strips query/fragment and delegates path canonicalization to engine.CanonicalizePath.
+// CanonicalizeForwardedURI strips the query and delegates path canonicalization to engine.CanonicalizePath.
+// A "#" in the path is refused: browsers never send one, and cutting at it would hide the rest from rules
+// while the proxy may still forward it.
 func CanonicalizeForwardedURI(rawURI string) (string, error) {
 	if hasControlChar(rawURI) {
 		return "", engine.ErrInvalidPath
 	}
 	rawPath, _, _ := strings.Cut(rawURI, "?")
-	rawPath, _, _ = strings.Cut(rawPath, "#")
-	if rawPath == "" || rawPath[0] != '/' {
+	if rawPath == "" || rawPath[0] != '/' || strings.Contains(rawPath, "#") {
 		return "", engine.ErrInvalidPath
 	}
 	return engine.CanonicalizePath(rawPath)
@@ -306,16 +307,15 @@ func singleOptionalHeader(hdr http.Header, name string) (string, error) {
 	return strings.TrimSpace(vals[0]), nil
 }
 
+// normalizeForwardedHost spells the host the way proxy mode does, so one rule covers both.
 func normalizeForwardedHost(raw string) (string, error) {
-	if len(raw) > engine.MaxHostLen || hasControlChar(raw) || strings.ContainsAny(raw, " \t/\\@,") {
+	if hasControlChar(raw) || strings.ContainsAny(raw, " \t/\\@,") {
 		return "", errors.New("invalid forwarded host")
 	}
-	host := raw
-	if h, _, err := net.SplitHostPort(raw); err == nil {
-		host = h
+	host, err := engine.NormalizeHost(raw)
+	if err != nil {
+		return "", fmt.Errorf("invalid forwarded host: %w", err)
 	}
-	host = strings.TrimPrefix(strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), "]"), "[")
-	host = strings.TrimSuffix(host, ".")
 	if host == "" {
 		return "", errors.New("empty forwarded host")
 	}

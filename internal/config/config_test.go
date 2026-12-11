@@ -573,3 +573,16 @@ func TestDecodeRedisStoreValidationAndRestartDiff(t *testing.T) {
 		t.Fatalf("DiffRestartRequired(store.redis) = %v, want [store.redis]", diffs)
 	}
 }
+
+func TestPublicListenerLimitsRejectNegatives(t *testing.T) {
+	for name, set := range map[string]func(*config.Config){
+		"max_connections":      func(c *config.Config) { c.Server.MaxConnections = -1 },
+		"request_body_timeout": func(c *config.Config) { c.Server.RequestBodyTimeout = -1 },
+	} {
+		cfg := config.Default()
+		set(&cfg)
+		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("negative %s: err = %v", name, err)
+		}
+	}
+}

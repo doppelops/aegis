@@ -114,7 +114,10 @@ type ServerConfig struct {
 	AccessLog       bool     `yaml:"access_log" json:"access_log" doc:"Proxy mode: log one line per request to stdout (client IP, country, method, host, path without query, User-Agent, status, action, score, reason). Off by default; restart-only."`
 	WatchReload     bool     `yaml:"watch_reload" json:"watch_reload" doc:"Poll mounted config, key, cert, and feed files (including K8s symlinks) and hot-reload on change."`
 	WatchInterval   Duration `yaml:"watch_interval" json:"watch_interval" doc:"Poll interval for server.watch_reload [1s,5m] (default 5s)."`
-	Admin           struct {
+	MaxConnections  int      `yaml:"max_connections" json:"max_connections" doc:"Most connections the public listener holds at once; further ones wait. 0 sets no limit (default 10000). Restart-only."`
+	// RequestBodyTimeout is enforced by listener.LimitBodyTime.
+	RequestBodyTimeout Duration `yaml:"request_body_timeout" json:"request_body_timeout" doc:"Longest a client may pause while sending a request body, which must also average 500 bytes a second after this long. 0 sets no limit (default 30s). Restart-only."`
+	Admin              struct {
 		UnixSocket         string     `yaml:"unix_socket" json:"unix_socket" doc:"Optional 0660 Unix domain socket path for admin endpoints."`
 		Writable           bool       `yaml:"writable" json:"writable" doc:"Enable Control API writes: POST/DELETE /api/v1/decisions and PUT /api/v1/config (requires a bearer token over TCP)."`
 		TokenEnv           string     `yaml:"token_env" json:"token_env" doc:"Environment variable name holding admin bearer token."`
@@ -168,15 +171,15 @@ type RouteConfig struct {
 
 // IdentityConfig defines trusted proxy boundaries and client metadata extraction.
 type IdentityConfig struct {
-	TrustedProxies      StringList `yaml:"trusted_proxies" json:"trusted_proxies" doc:"Static CIDRs allowed to supply forwarding/metadata headers. The entry cloudflare stands for Cloudflare's published edge ranges (for orange-cloud proxied sites reaching Aegis directly, not through a tunnel)."`
-	TrustedSecretHeader string     `yaml:"trusted_secret_header" json:"trusted_secret_header" doc:"Optional shared-secret header verified constant-time and stripped upstream."`
-	TrustedSecretEnv    string     `yaml:"trusted_secret_env" json:"trusted_secret_env" doc:"Env var name holding expected trusted_secret_header value."`
-	TrustedSecretFile   string     `yaml:"trusted_secret_file" json:"trusted_secret_file" doc:"0600 file path holding expected trusted_secret_header value."`
-	ProxyProtocol       bool       `yaml:"proxy_protocol" json:"proxy_protocol" doc:"Enable PROXY protocol v2 parsing from trusted proxies."`
-	ClientIPHeaders     StringList `yaml:"client_ip_headers" json:"client_ip_headers" doc:"Ordered single-IP headers checked before X-Forwarded-For."`
-	CountryHeader       string     `yaml:"country_header" json:"country_header" doc:"Optional trusted ISO country header name."`
-	ASNHeader           string     `yaml:"asn_header" json:"asn_header" doc:"Optional trusted ASN header name."`
-	JA4Header           string     `yaml:"ja4_header" json:"ja4_header" doc:"Optional trusted JA4 header name (empty by default)."`
+	TrustedProxies      StringList  `yaml:"trusted_proxies" json:"trusted_proxies" doc:"Static CIDRs allowed to supply forwarding/metadata headers. The entry cloudflare stands for Cloudflare's published edge ranges (for orange-cloud proxied sites reaching Aegis directly, not through a tunnel). Those ranges are shared by all Cloudflare customers, so also set trusted_secret_header or require Authenticated Origin Pulls."`
+	TrustedSecretHeader string      `yaml:"trusted_secret_header" json:"trusted_secret_header" doc:"Optional shared-secret header verified constant-time and stripped upstream."`
+	TrustedSecretEnv    string      `yaml:"trusted_secret_env" json:"trusted_secret_env" doc:"Env var name holding expected trusted_secret_header value."`
+	TrustedSecretFile   string      `yaml:"trusted_secret_file" json:"trusted_secret_file" doc:"0600 file path holding expected trusted_secret_header value."`
+	ProxyProtocol       bool        `yaml:"proxy_protocol" json:"proxy_protocol" doc:"Enable PROXY protocol v2 parsing from trusted proxies."`
+	ClientIPHeaders     StringList  `yaml:"client_ip_headers" json:"client_ip_headers" doc:"Ordered single-IP headers checked before X-Forwarded-For."`
+	CountryHeader       string      `yaml:"country_header" json:"country_header" doc:"Optional trusted ISO country header name."`
+	ASNHeader           string      `yaml:"asn_header" json:"asn_header" doc:"Optional trusted ASN header name."`
+	JA4Header           string      `yaml:"ja4_header" json:"ja4_header" doc:"Optional trusted JA4 header name (empty by default)."`
 	GeoIPASNMMDB        string      `yaml:"geoip_asn_mmdb" json:"geoip_asn_mmdb" doc:"Optional local ASN MaxMind MMDB file path (server-only)."`
 	GeoIPCountryMMDB    string      `yaml:"geoip_country_mmdb" json:"geoip_country_mmdb" doc:"Optional local Country MaxMind MMDB file path (server-only)."`
 	GeoIP               GeoIPConfig `yaml:"geoip,omitempty" json:"geoip,omitzero" doc:"Optional auto-fetched remote MMDB databases held in memory (zero file management)."`
@@ -204,7 +207,7 @@ type LoadBackpressureConfig struct {
 	P95LatencyMSTrigger int      `yaml:"p95_latency_ms_trigger" json:"p95_latency_ms_trigger" doc:"Origin p95 TTFB latency in milliseconds above which score offset ramps linearly."`
 	MaxScoreOffset      int      `yaml:"max_score_offset" json:"max_score_offset" doc:"Maximum score delta added when origin p95 reaches 2x trigger [1,100]."`
 	Window              Duration `yaml:"window" json:"window" doc:"Sliding observation window for origin TTFB samples [1s,10m]."`
-	MinSamples          int      `yaml:"min_samples" json:"min_samples" doc:"Minimum in-window samples required before adding load offset [1,512]."`
+	MinSamples          int      `yaml:"min_samples" json:"min_samples" doc:"Minimum in-window samples required before adding load offset [1,512]. Each client network contributes at most one slow sample per window."`
 }
 
 // ChallengeConfig configures challenge delivery and pass tokens.
@@ -304,6 +307,7 @@ type WebBotAuthConfig struct {
 	MaxClockSkew    Duration                    `yaml:"max_clock_skew" json:"max_clock_skew" doc:"Allowed clock skew on created/expires timestamps [0s,5m] (default 60s)."`
 	MaxSignatureAge Duration                    `yaml:"max_signature_age" json:"max_signature_age" doc:"Maximum expires-created validity window [10s,1h] (default 10m)."`
 	Directories     []WebBotAuthDirectoryConfig `yaml:"directories" json:"directories" doc:"Explicitly trusted bot Ed25519 JWK directories synced off the hot path."`
+	Hosts           StringList                  `yaml:"hosts,omitempty" json:"hosts,omitempty" doc:"Your hostnames; a bot signature must be made for one of them (default: the hostnames listed on proxy routes)."`
 }
 
 // WebBotAuthDirectoryConfig defines a single trusted Web Bot Auth Ed25519 JWK directory (local file or remote HTTPS).
@@ -408,6 +412,7 @@ func Default() Config {
 	c.Server.Mode, c.Server.Enforcement, c.Server.LogFormat = "proxy", "enforce", "json"
 	c.Server.ShutdownTimeout = Duration(15 * time.Second)
 	c.Server.WatchInterval = Duration(5 * time.Second)
+	c.Server.MaxConnections, c.Server.RequestBodyTimeout = 10000, Duration(30*time.Second)
 	c.Server.Admin.MaxRecentEvents = 1000
 	c.Server.Proxy.DialTimeout, c.Server.Proxy.ResponseHeaderTimeout = Duration(5*time.Second), Duration(30*time.Second)
 	c.Server.ForwardAuth.AuthPath = "/_aegis/auth"
@@ -493,6 +498,9 @@ func DecodeRaw(r io.Reader) (Config, error) {
 var errEmptyConfig = errors.New("decode config: empty YAML document")
 
 func decodeStrict(raw []byte) (Config, error) {
+	if err := checkAliases(raw); err != nil {
+		return Config{}, err
+	}
 	cfg := Default()
 	cfg.Version = 0 // require explicit `version: 1` in YAML
 	dec := yaml.NewDecoder(bytes.NewReader(raw))
@@ -731,6 +739,8 @@ func DiffRestartRequired(prev, next Config) []string {
 		{"server.tls.enabled", prev.Server.TLS.Enabled != next.Server.TLS.Enabled},
 		{"server.log_format", prev.Server.LogFormat != next.Server.LogFormat},
 		{"server.access_log", prev.Server.AccessLog != next.Server.AccessLog},
+		{"server.max_connections", prev.Server.MaxConnections != next.Server.MaxConnections},
+		{"server.request_body_timeout", prev.Server.RequestBodyTimeout != next.Server.RequestBodyTimeout},
 		{"server.proxy.dial_timeout", prev.Server.Proxy.DialTimeout != next.Server.Proxy.DialTimeout},
 		{"server.proxy.response_header_timeout", prev.Server.Proxy.ResponseHeaderTimeout != next.Server.Proxy.ResponseHeaderTimeout},
 		{"store.backend", prev.Store.Backend != next.Store.Backend},

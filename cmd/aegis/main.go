@@ -22,6 +22,8 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/net/netutil"
+
 	"github.com/doppelops/aegis/internal/alerts"
 	"github.com/doppelops/aegis/internal/behavior"
 	"github.com/doppelops/aegis/internal/challenge"
@@ -189,6 +191,7 @@ type runtimeState struct {
 	watchSyncCh   chan struct{}
 	reloadMu      sync.Mutex
 	setIngested   func(engine.IngestedPolicy) // applies events.history.ingested on reload
+	setSiteHosts  func([]string)              // tells the history the operator's hosts on reload
 }
 
 func run(ctx context.Context, stop context.CancelFunc, cfg cliConfig, hooks runHooks) error {
@@ -222,7 +225,7 @@ func run(ctx context.Context, stop context.CancelFunc, cfg cliConfig, hooks runH
 	if err != nil {
 		return err
 	}
-	proxySrv := newHTTPServer(rt.publicHandler, logger)
+	proxySrv, proxyLn := newPublicServer(bootCfg.Server, rt.publicHandler, proxyLn, logger)
 	proxyLn, rt.ppLn, rt.tlsLn, err = wrapProxyListener(bootCfg, proxyLn, proxySrv, metrics, logger)
 	var unixLn net.Listener
 	if err == nil {
@@ -631,7 +634,7 @@ func (rt *runtimeState) prepareReload(nextCfg config.Config) (commit func(), abo
 		commitIdentity()
 		rt.proxyHandler.SetTraps(nextCfg.Traps, nextCfg.Identity.TrustedProxies)
 		commitFirewall()
-		rt.applyIngested(nextCfg)
+		rt.applyHistory(nextCfg)
 		if rt.adminHandler != nil {
 			rt.adminHandler.UpdateState(nextCfg, adminDigests)
 		}
@@ -665,7 +668,7 @@ func (rt *runtimeState) prepareSignalsReload(nextCfg config.Config) (func(), err
 	if err != nil {
 		return nil, err
 	}
-	commitWBA, err := rt.webBotAuth.PrepareReload(nextCfg.WebBotAuth)
+	commitWBA, err := rt.webBotAuth.PrepareReload(nextCfg.EffectiveWebBotAuth())
 	if err != nil {
 		return nil, err
 	}
@@ -928,13 +931,16 @@ func newBusSinks(cfg config.Config, metrics *telemetry.Metrics, logger *slog.Log
 
 func (rt *runtimeState) attachRuntime(configPath string, watcher *fileWatcher, stores *eventStores, cfClient *cloudflare.Client) {
 	rt.configPath, rt.watcher, rt.watchSyncCh, rt.alerts, rt.cloudflare = configPath, watcher, make(chan struct{}, 1), stores.alerts, cfClient
-	rt.setIngested = stores.setIngested
+	rt.setIngested, rt.setSiteHosts = stores.setIngested, stores.setSiteHosts
 }
 
-// applyIngested hands a reloaded events.history.ingested to the running history.
-func (rt *runtimeState) applyIngested(cfg config.Config) {
+// applyHistory hands the reloaded settings the running history uses to it.
+func (rt *runtimeState) applyHistory(cfg config.Config) {
 	if rt.setIngested != nil {
 		rt.setIngested(cfg.Events.History.IngestedPolicy())
+	}
+	if rt.setSiteHosts != nil {
+		rt.setSiteHosts(cfg.SiteHosts())
 	}
 }
 
@@ -967,7 +973,7 @@ func newFeedProviders(cfg config.Config, metrics *telemetry.Metrics, logger *slo
 	if err != nil {
 		return nil, nil, err
 	}
-	wba, err := webbotauth.New(cfg.WebBotAuth, webbotauth.Options{
+	wba, err := webbotauth.New(cfg.EffectiveWebBotAuth(), webbotauth.Options{
 		OnVerify: metrics.ObserveWebBotAuth,
 		OnRefreshErr: func(dir string, refreshErr error) {
 			metrics.IncWebBotAuthRefreshError(dir)
@@ -1066,7 +1072,7 @@ func buildProxy(ctx context.Context, cfg config.Config, metrics *telemetry.Metri
 		_ = st.Close()
 		return nil, err
 	}
-	px, fa, pub, err := buildPublicHandlers(cfg, eng, idExt, metrics, logger, bus, chal, beh, loadTracker.RecordLatency, snap, mon, st)
+	px, fa, pub, err := buildPublicHandlers(cfg, eng, idExt, metrics, logger, bus, chal, beh, loadTracker.RecordClientLatency, snap, mon, st)
 	if err != nil {
 		_ = idExt.Close()
 		_ = st.Close()
@@ -1082,7 +1088,7 @@ func buildProxy(ctx context.Context, cfg config.Config, metrics *telemetry.Metri
 	}, nil
 }
 
-func buildPublicHandlers(cfg config.Config, eng *engine.Engine, idExt *identity.Extractor, metrics *telemetry.Metrics, logger *slog.Logger, bus *engine.EventBus, chal engine.Challenger, rec engine.OutcomeRecorder, onLatency func(time.Duration), snap engine.RuntimeSnapshot, mon *ingress.SiteMonitor, st engine.StateStore) (*proxy.Handler, *forwardauth.Handler, http.Handler, error) {
+func buildPublicHandlers(cfg config.Config, eng *engine.Engine, idExt *identity.Extractor, metrics *telemetry.Metrics, logger *slog.Logger, bus *engine.EventBus, chal engine.Challenger, rec engine.OutcomeRecorder, onLatency func(netip.Prefix, time.Duration), snap engine.RuntimeSnapshot, mon *ingress.SiteMonitor, st engine.StateStore) (*proxy.Handler, *forwardauth.Handler, http.Handler, error) {
 	var px *proxy.Handler
 	var fa *forwardauth.Handler
 	var err error
@@ -1184,6 +1190,15 @@ func newHTTPServer(h http.Handler, logger *slog.Logger) *http.Server {
 		IdleTimeout:       60 * time.Second,
 		MaxHeaderBytes:    64 << 10,
 	}
+}
+
+// newPublicServer is newHTTPServer with the limits for a listener anyone can reach: how many
+// connections it holds and how slowly a request body may arrive.
+func newPublicServer(cfg config.ServerConfig, h http.Handler, ln net.Listener, logger *slog.Logger) (*http.Server, net.Listener) {
+	if cfg.MaxConnections > 0 {
+		ln = netutil.LimitListener(ln, cfg.MaxConnections)
+	}
+	return newHTTPServer(listener.LimitBodyTime(h, cfg.RequestBodyTimeout.Duration()), logger), ln
 }
 
 // newAdminUnixServer marks connections so the 0660 socket permissions authenticate the peer.

@@ -82,6 +82,7 @@ server:
 identity: {trusted_proxies: ["127.0.0.1/32"]}
 web_bot_auth:
   enabled: true
+  hosts: ["127.0.0.1"]
   directories: [{name: verified-bot, agent: %q, path: %q, action: allow}]
 policies:
   profiles:
@@ -168,6 +169,7 @@ server:
 identity: {trusted_proxies: ["127.0.0.1/32"]}
 web_bot_auth:
   enabled: true
+  hosts: ["127.0.0.1"]
   directories:
     - {name: remote-bot, url: %q, allow_insecure_http: true, refresh_interval: 1m}
     - {name: broken-bot, url: %q, allow_insecure_http: true, refresh_interval: 1m}

@@ -48,6 +48,9 @@ func (c Config) validateServer() error {
 	if s.DrainDelay < 0 || s.ShutdownTimeout <= 0 || s.Proxy.DialTimeout <= 0 || s.Proxy.ResponseHeaderTimeout <= 0 {
 		return errors.New("config: server timeouts must be positive (drain_delay >= 0)")
 	}
+	if s.MaxConnections < 0 || s.RequestBodyTimeout < 0 {
+		return errors.New("config: server.max_connections and server.request_body_timeout must be 0 (no limit) or more")
+	}
 	if s.WatchReload && (s.WatchInterval.Duration() < time.Second || s.WatchInterval.Duration() > 5*time.Minute) {
 		return errors.New("config: server.watch_interval must be in [1s,5m]")
 	}
@@ -562,6 +565,11 @@ func ValidateWebBotAuth(w WebBotAuthConfig) error {
 	}
 	if w.MaxSignatureAge.Duration() < 10*time.Second || w.MaxSignatureAge.Duration() > time.Hour {
 		return fmt.Errorf("config: web_bot_auth.max_signature_age must be in [10s,1h] (got %s)", w.MaxSignatureAge.Duration())
+	}
+	for _, h := range w.Hosts {
+		if h == "" || strings.Contains(h, "*") {
+			return fmt.Errorf("config: web_bot_auth.hosts: %q is not a hostname; list exact hostnames", h)
+		}
 	}
 	seen := make(map[string]struct{}, len(w.Directories))
 	for _, d := range w.Directories {

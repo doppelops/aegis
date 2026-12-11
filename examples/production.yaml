@@ -23,7 +23,10 @@ server:
 identity:
   # Replace with your reverse proxy / Cloudflare Tunnel loopback CIDRs.
   trusted_proxies: ["127.0.0.1/32", "::1/128"]
-  client_ip_headers: ["CF-Connecting-IP", "X-Real-IP"]
+  # List only a header your proxy sets or overwrites on every request; a header it passes through
+  # lets visitors choose their own IP. Cloudflare sets CF-Connecting-IP. For nginx with
+  # `proxy_set_header X-Real-IP $remote_addr;`, use ["X-Real-IP"] instead.
+  client_ip_headers: ["CF-Connecting-IP"]
 
 store:
   backend: "bbolt"

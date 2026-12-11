@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"slices"
 	"strings"
 	"sync"
@@ -35,8 +36,9 @@ var (
 	ingestedBucket = []byte("ingested_v1") // the same, for ingested events
 	countsBucket   = []byte("counts_v1")   // key: unix minute (8 bytes BE) + kind + 0x00 + lower-case host; value: uint64 BE
 
-	_ engine.ManagedHistory = (*History)(nil)
-	_ events.Writer         = (*History)(nil)
+	_ engine.ManagedHistory    = (*History)(nil)
+	_ engine.IngestedIPCounter = (*History)(nil)
+	_ events.Writer            = (*History)(nil)
 )
 
 // Options configures a History. Keep and MaxEvents must be positive.
@@ -65,6 +67,7 @@ type History struct {
 	web       int // events stored in eventsBucket
 	ingested  int // events stored in ingestedBucket
 	lastPrune time.Time
+	hosts     events.HostLimiter
 }
 
 // Open opens or creates the history database at o.Path.
@@ -160,6 +163,9 @@ func (h *History) Close() error {
 	return h.db.Close()
 }
 
+// SetSiteHosts names the operator's own hosts, which counts never fold together.
+func (h *History) SetSiteHosts(hosts []string) { h.hosts.SetSiteHosts(hosts) }
+
 // SetIngestedPolicy changes how ingested events are stored; the next write applies new limits.
 func (h *History) SetIngestedPolicy(p engine.IngestedPolicy) {
 	h.mu.Lock()
@@ -195,7 +201,9 @@ func (h *History) WriteBatch(_ context.Context, batch []engine.Event) error {
 func (h *History) put(tx *bolt.Tx, batch []engine.Event) (web, ingested int, err error) {
 	counts := make(map[string]uint64)
 	for _, ev := range batch {
-		counts[string(countKey(ev))]++
+		counted := ev
+		counted.Host = h.hosts.Host(ev.Timestamp, ev.Kind, strings.ToLower(ev.Host))
+		counts[string(countKey(counted))]++
 		bucket := h.bucketFor(ev.Kind)
 		if bucket == nil {
 			continue
@@ -466,6 +474,71 @@ func lastBefore(c *bolt.Cursor, until time.Time) (k, v []byte) {
 	return c.Prev()
 }
 
+// CountIngestedIPs counts distinct client IPs in the ingested bucket for [since, until) by scanning
+// client_ip directly out of each JSON record without allocating an Event slice.
+func (h *History) CountIngestedIPs(ctx context.Context, since, until time.Time, limit int) (int, bool, error) {
+	maxScan := clampLimit(limit)
+	ips := make(map[netip.Addr]struct{})
+	var truncated bool
+	var sinceKey []byte
+	if !since.IsZero() {
+		sinceKey = eventKey(since, 0)
+	}
+	err := h.view(func(tx *bolt.Tx) error {
+		c := tx.Bucket(ingestedBucket).Cursor()
+		for k, v, seen := firstIngested(c, until); k != nil && bytes.Compare(k, sinceKey) >= 0; k, v, seen = prevIngested(c, seen) {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if seen >= maxScan {
+				truncated = true
+				break
+			}
+			if ip, ok := extractClientIP(v); ok {
+				ips[ip] = struct{}{}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, false, fmt.Errorf("bolthistory: count ingested IPs: %w", err)
+	}
+	return len(ips), truncated, nil
+}
+
+func firstIngested(c *bolt.Cursor, until time.Time) (k, v []byte, seen int) {
+	k, v = lastBefore(c, until)
+	return k, v, 0
+}
+
+func prevIngested(c *bolt.Cursor, seen int) (k, v []byte, nextSeen int) {
+	k, v = c.Prev()
+	return k, v, seen + 1
+}
+
+var (
+	clientIPKey   = []byte(`"client_ip"`)
+	clientIPField = []byte(`"client_ip":"`)
+)
+
+// extractClientIP parses client_ip directly from a stored Event JSON blob without unmarshaling the
+// entire struct, falling back to full JSON decoding only when the field is formatted unusually.
+func extractClientIP(v []byte) (netip.Addr, bool) {
+	if i := bytes.Index(v, clientIPField); i >= 0 {
+		rest := v[i+len(clientIPField):]
+		if end := bytes.IndexByte(rest, '"'); end > 0 && bytes.IndexByte(rest[:end], '\\') < 0 {
+			var ip netip.Addr
+			if ip.UnmarshalText(rest[:end]) == nil {
+				return ip, true
+			}
+		}
+	} else if !bytes.Contains(v, clientIPKey) {
+		return netip.Addr{}, false
+	}
+	ev, ok := decodeEvent(v)
+	return ev.ClientIP, ok && ev.ClientIP.IsValid()
+}
+
 // decodeEvent skips a record from a newer or damaged version rather than failing the query.
 func decodeEvent(v []byte) (engine.Event, bool) {
 	var ev engine.Event
@@ -474,17 +547,18 @@ func decodeEvent(v []byte) (engine.Event, bool) {
 
 // QueryCounts returns per-minute counts in [since, until), oldest first.
 func (h *History) QueryCounts(ctx context.Context, since, until time.Time) ([]engine.EventCount, error) {
-	var out []engine.EventCount
-	start := since.UTC().Truncate(time.Minute)
+	out := h.hosts.Rows()
+	start := minuteKey(since.UTC().Truncate(time.Minute))
 	end := minuteKey(minuteCeil(until)) // a partial last minute (the live one) is included
 	err := h.view(func(tx *bolt.Tx) error {
 		c := tx.Bucket(countsBucket).Cursor()
-		for k, v := c.Seek(minuteKey(start)); k != nil && bytes.Compare(k, end) < 0; k, v = c.Next() {
+		// Newest first, so recent rows keep their host if the range holds too many.
+		for k, v := cursorBefore(c, end); k != nil && bytes.Compare(k, start) >= 0; k, v = c.Prev() {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
 			if ec, ok := parseCount(k, v); ok {
-				out = append(out, ec)
+				out.Add(ec)
 			}
 		}
 		return nil
@@ -492,8 +566,15 @@ func (h *History) QueryCounts(ctx context.Context, since, until time.Time) ([]en
 	if err != nil {
 		return nil, fmt.Errorf("bolthistory: counts: %w", err)
 	}
-	engine.SortEventCounts(out)
-	return out, nil
+	return out.Sorted(), nil
+}
+
+// cursorBefore moves c to the last key that sorts before end.
+func cursorBefore(c *bolt.Cursor, end []byte) (k, v []byte) {
+	if k, _ := c.Seek(end); k == nil {
+		return c.Last()
+	}
+	return c.Prev()
 }
 
 func eventKey(t time.Time, seq uint32) []byte {

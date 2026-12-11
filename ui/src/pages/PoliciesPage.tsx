@@ -34,6 +34,7 @@ import {
 import { AegisConfig, ProfileConfig, RuleConfig } from '../api/configTypes';
 import { FieldLabel } from '../components/FieldLabel';
 import { ConfigPageHeader } from '../components/PageHeader';
+import { parseASNs } from '../utils/input';
 
 interface Props {
   draft: AegisConfig | null;
@@ -89,6 +90,7 @@ export function PoliciesPage({
   const [rulePaths, setRulePaths] = useState('');
   const [ruleMethods, setRuleMethods] = useState<string[]>([]);
   const [ruleASNs, setRuleASNs] = useState('');
+  const [asnError, setAsnError] = useState('');
   const [ruleUAs, setRuleUAs] = useState('');
   const [ruleTags, setRuleTags] = useState('');
   const [ruleCel, setRuleCel] = useState('');
@@ -176,6 +178,7 @@ export function PoliciesPage({
     setRulePaths('');
     setRuleMethods([]);
     setRuleASNs('');
+    setAsnError('');
     setRuleUAs('');
     setRuleTags('');
     setRuleCel('');
@@ -192,6 +195,7 @@ export function PoliciesPage({
     setRulePaths((r.paths ?? []).join(', '));
     setRuleMethods(r.methods ?? []);
     setRuleASNs((r.asn ?? []).join(', '));
+    setAsnError('');
     setRuleUAs('');
     setRuleTags((r.tags ?? []).join(', '));
     setRuleCel(r.cel ?? '');
@@ -206,9 +210,11 @@ export function PoliciesPage({
     const r: RuleConfig = { id: ruleId.trim() };
     const paths = splitList(rulePaths);
     const tags = splitList(ruleTags);
-    const asns = splitList(ruleASNs)
-      .map((s) => parseInt(s.replace(/^AS/i, ''), 10))
-      .filter((n) => !Number.isNaN(n) && n > 0);
+    const { asns, invalid } = parseASNs(ruleASNs);
+    if (invalid.length) {
+      setAsnError(`Not a network number: ${invalid.join(', ')}`);
+      return;
+    }
     const uas = splitLines(ruleUAs);
     if (paths.length) r.paths = paths;
     if (ruleMethods.length) r.methods = ruleMethods;
@@ -616,7 +622,11 @@ export function PoliciesPage({
                 label={<FieldLabel label="ASNs" tip="Autonomous System Numbers separated by commas, with or without AS prefix." />}
                 placeholder="14061, 16276, AS24940"
                 value={ruleASNs}
-                onChange={(e) => setRuleASNs(e.currentTarget.value)}
+                onChange={(e) => {
+                  setRuleASNs(e.currentTarget.value);
+                  setAsnError('');
+                }}
+                error={asnError || undefined}
               />
             </SimpleGrid>
             <Textarea

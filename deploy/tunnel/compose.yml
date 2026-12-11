@@ -62,6 +62,9 @@ services:
         condition: service_completed_successfully
       aegis-admin-token:
         condition: service_completed_successfully
+    environment:
+      # Tighter GC target keeps RSS compact when Coraza WAF, GeoIP MMDBs, and large feeds are enabled.
+      GOGC: "${AEGIS_GOGC:-50}"
     ports:
       - "${AEGIS_LAN_BIND:-127.0.0.1}:${AEGIS_CONSOLE_PORT:-9095}:9095" # console (aegis-ui shares this netns)
       - "${AEGIS_LAN_BIND:-127.0.0.1}:${AEGIS_PROMETHEUS_PORT:-9091}:9091" # Prometheus (shares this netns)
@@ -90,7 +93,7 @@ services:
       AEGIS_UI_TRUSTED_PROXIES: "${AEGIS_UI_TRUSTED_PROXIES:-}"
       AEGIS_UI_PASSWORD: "${AEGIS_UI_PASSWORD:-}"
       AEGIS_UI_ALLOW_ANONYMOUS: "${AEGIS_UI_ALLOW_ANONYMOUS:-false}"
-      AEGIS_UI_COOKIE_SECURE: "false"
+      AEGIS_UI_COOKIE_SECURE: "${AEGIS_UI_COOKIE_SECURE:-false}" # true when you open the console over HTTPS
 
   prometheus:
     <<: *hardening
@@ -116,8 +119,25 @@ services:
     depends_on: [prometheus]
     ports:
       - "${AEGIS_LAN_BIND:-127.0.0.1}:${AEGIS_GRAFANA_PORT:-3000}:3000"
+    # Grafana's built-in admin password is public knowledge, so signing in stays off until you choose
+    # your own (GRAFANA_ADMIN_PASSWORD). Viewing the dashboards needs no sign-in.
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        if [ -n "$$GF_SECURITY_ADMIN_PASSWORD" ]; then
+          # Grafana reads the setting only on its first start, so set the password every time.
+          if printf '%s\n' "$$GF_SECURITY_ADMIN_PASSWORD" | grafana cli --homepath /usr/share/grafana admin reset-admin-password --password-from-stdin >/dev/null; then
+            export GF_AUTH_DISABLE_LOGIN_FORM=false GF_AUTH_BASIC_ENABLED=true
+          else
+            echo "Could not set the Grafana admin password, so signing in stays off." >&2
+          fi
+        fi
+        exec /run.sh
     environment:
-      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_SECURITY_ADMIN_PASSWORD: "${GRAFANA_ADMIN_PASSWORD:-}"
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_AUTH_BASIC_ENABLED: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "${GRAFANA_ANONYMOUS:-true}"
       GF_AUTH_ANONYMOUS_ORG_ROLE: "Viewer"
       GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: "/var/lib/grafana/dashboards/aegis-overview.json"
     volumes:

@@ -1,6 +1,7 @@
 package acceptance_test
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -56,6 +57,7 @@ type loadStack struct {
 	metrics *telemetry.Metrics
 	tracker *behavior.LoadTracker
 	delayNs *atomic.Int64
+	sent    *int // slow-origin requests sent so far
 }
 
 func newLoadStack(t *testing.T) loadStack {
@@ -108,7 +110,7 @@ func newLoadStack(t *testing.T) loadStack {
 	h, err := proxy.New(eng, ext, metrics, nil, proxy.Options{
 		Clock:           clk,
 		Challenger:      newTestChallenger(t, cfg, metrics),
-		OnOriginLatency: tracker.RecordLatency,
+		OnOriginLatency: tracker.RecordClientLatency,
 	})
 	if err != nil {
 		t.Fatalf("proxy.New: %v", err)
@@ -120,7 +122,7 @@ func newLoadStack(t *testing.T) loadStack {
 	t.Cleanup(srv.Close)
 	client := srv.Client()
 	client.Timeout = 5 * time.Second
-	return loadStack{srv: srv, client: client, clock: clk, metrics: metrics, tracker: tracker, delayNs: &delayNs}
+	return loadStack{srv: srv, client: client, clock: clk, metrics: metrics, tracker: tracker, delayNs: &delayNs, sent: new(int)}
 }
 
 func (s loadStack) get(t *testing.T, ip string) (int, string) {
@@ -148,7 +150,9 @@ func (s loadStack) sendOrigin(t *testing.T, count int, delay time.Duration) {
 	t.Helper()
 	s.delayNs.Store(int64(delay))
 	for range count {
-		if code, _ := s.get(t, "198.51.100.10"); code != http.StatusOK {
+		// A different network each time: one client's repeats count as a single slow sample.
+		*s.sent++
+		if code, _ := s.get(t, fmt.Sprintf("198.18.%d.10", *s.sent)); code != http.StatusOK {
 			t.Fatalf("origin request got %d, want 200", code)
 		}
 	}

@@ -283,19 +283,24 @@ func TestEnginePoWDifficultyAndPassTier(t *testing.T) {
 		name     string
 		score    int
 		pass     engine.Action
+		passBits int
 		want     engine.Action
 		wantDiff int
 	}{
-		{"pow floor maps to min", 40, "", engine.ActionPoW, 14},
-		{"pow midpoint interpolates", 65, "", engine.ActionPoW, 18},
-		{"just below deny stays under max", 89, "", engine.ActionPoW, 21},
-		{"metarefresh carries no difficulty", 25, "", engine.ActionMetaRefresh, 0},
-		{"pow pass clears pow tier", 60, engine.ActionPoW, engine.ActionAllow, 0},
-		{"pow pass clears metarefresh tier", 25, engine.ActionPoW, engine.ActionAllow, 0},
-		{"metarefresh pass clears metarefresh tier", 25, engine.ActionMetaRefresh, engine.ActionAllow, 0},
-		{"metarefresh pass does not clear pow tier", 60, engine.ActionMetaRefresh, engine.ActionPoW, 17},
-		{"pass never overrides score deny", 95, engine.ActionPoW, engine.ActionDeny, 0},
-		{"unknown pass tier is ignored", 60, engine.Action("bogus"), engine.ActionPoW, 17},
+		{"pow floor maps to min", 40, "", 0, engine.ActionPoW, 14},
+		{"pow midpoint interpolates", 65, "", 0, engine.ActionPoW, 18},
+		{"just below deny stays under max", 89, "", 0, engine.ActionPoW, 21},
+		{"metarefresh carries no difficulty", 25, "", 0, engine.ActionMetaRefresh, 0},
+		{"pow pass clears pow tier", 60, engine.ActionPoW, 17, engine.ActionAllow, 0},
+		{"pow pass clears a demand two bits harder", 60, engine.ActionPoW, 15, engine.ActionAllow, 0},
+		{"easy pow pass does not clear a much harder demand", 60, engine.ActionPoW, 14, engine.ActionPoW, 17},
+		{"pass without a difficulty counts as the easiest", 40, engine.ActionPoW, 0, engine.ActionAllow, 0},
+		{"pass without a difficulty does not clear a hard demand", 89, engine.ActionPoW, 0, engine.ActionPoW, 21},
+		{"pow pass clears metarefresh tier", 25, engine.ActionPoW, 14, engine.ActionAllow, 0},
+		{"metarefresh pass clears metarefresh tier", 25, engine.ActionMetaRefresh, 0, engine.ActionAllow, 0},
+		{"metarefresh pass does not clear pow tier", 60, engine.ActionMetaRefresh, 0, engine.ActionPoW, 17},
+		{"pass never overrides score deny", 95, engine.ActionPoW, 22, engine.ActionDeny, 0},
+		{"unknown pass tier is ignored", 60, engine.Action("bogus"), 22, engine.ActionPoW, 17},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -303,7 +308,7 @@ func TestEnginePoWDifficultyAndPassTier(t *testing.T) {
 			if err := eng.Reload(engine.RuntimeSnapshot{Scoring: sp}); err != nil {
 				t.Fatalf("Reload: %v", err)
 			}
-			dec := eng.Evaluate(context.Background(), engine.RequestMeta{PassTier: tc.pass})
+			dec := eng.Evaluate(context.Background(), engine.RequestMeta{PassTier: tc.pass, PassDifficulty: tc.passBits})
 			if dec.Action != tc.want || dec.Difficulty != tc.wantDiff {
 				t.Fatalf("decision = %+v, want action=%s difficulty=%d", dec, tc.want, tc.wantDiff)
 			}

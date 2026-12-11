@@ -56,15 +56,15 @@ docker compose -f examples/docker-compose.yml up --build
 # Proxy to a service on host port 3000
 docker run --rm --stop-timeout 20 -p 8080:8080 \
   --add-host=host.docker.internal:host-gateway \
-  ghcr.io/doppelops/aegis:0.4 --upstream http://host.docker.internal:3000
+  ghcr.io/doppelops/aegis:0.5 --upstream http://host.docker.internal:3000
 
 # Or mount a custom aegis.yaml
 docker run --rm --stop-timeout 20 -p 8080:8080 \
   -v "$PWD/aegis.yaml:/etc/aegis/aegis.yaml:ro" \
-  ghcr.io/doppelops/aegis:0.4 --config /etc/aegis/aegis.yaml
+  ghcr.io/doppelops/aegis:0.5 --config /etc/aegis/aegis.yaml
 ```
 
-The standalone Web Console container is published at `ghcr.io/doppelops/aegis-ui:0.4`. By default `aegis-ui` accepts only loopback `Host` headers (`localhost`, `127.0.0.1`, `::1`) to prevent DNS rebinding; when serving the console on a LAN IP, VPN address, or domain, set `AEGIS_UI_ALLOWED_HOSTS=<host1,host2>` (or `--allowed-hosts`) together with `AEGIS_UI_LISTEN=0.0.0.0:9095` and `AEGIS_UI_PASSWORD` / `AEGIS_UI_PASSWORD_FILE` (or `AEGIS_UI_ALLOW_ANONYMOUS=true` behind an authenticating proxy). When running behind a reverse proxy or tunnel, also set `AEGIS_UI_TRUSTED_PROXIES=<cidr1,cidr2>` (or `--trusted-proxies`) so per-IP login and passkey rate limiting isolates visitors via `X-Forwarded-For` instead of sharing the proxy's IP.
+The standalone Web Console container is published at `ghcr.io/doppelops/aegis-ui:0.5`. By default `aegis-ui` accepts only loopback `Host` headers (`localhost`, `127.0.0.1`, `::1`) to prevent DNS rebinding; when serving the console on a LAN IP, VPN address, or domain, set `AEGIS_UI_ALLOWED_HOSTS=<host1,host2>` (or `--allowed-hosts`) together with `AEGIS_UI_LISTEN=0.0.0.0:9095` and `AEGIS_UI_PASSWORD` / `AEGIS_UI_PASSWORD_FILE` (or `AEGIS_UI_ALLOW_ANONYMOUS=true` behind an authenticating proxy). When running behind a reverse proxy or tunnel, also set `AEGIS_UI_TRUSTED_PROXIES=<cidr1,cidr2>` (or `--trusted-proxies`) so per-IP login and passkey rate limiting isolates visitors via `X-Forwarded-For` instead of sharing the proxy's IP.
 
 ### 3. Static binaries or build from source
 

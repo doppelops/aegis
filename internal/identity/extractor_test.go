@@ -101,7 +101,8 @@ func TestExtractTrustedClientIPHeaders(t *testing.T) {
 		want netip.Addr
 	}{
 		{"first header wins", map[string][]string{"CF-Connecting-IPv6": {"2001:db8::7"}, "CF-Connecting-IP": {"203.0.113.7"}}, addr("2001:db8::7")},
-		{"falls through malformed", map[string][]string{"CF-Connecting-IPv6": {"not-an-ip"}, "CF-Connecting-IP": {" 203.0.113.7 "}}, addr("203.0.113.7")},
+		{"absent header falls through", map[string][]string{"CF-Connecting-IP": {" 203.0.113.7 "}}, addr("203.0.113.7")},
+		{"malformed header does not fall through", map[string][]string{"CF-Connecting-IPv6": {"not-an-ip"}, "CF-Connecting-IP": {"203.0.113.7"}}, addr("10.1.1.1")},
 		{"comma list rejected without XFF fallback", map[string][]string{"CF-Connecting-IP": {"203.0.113.7, 203.0.113.8"}, "X-Forwarded-For": {"198.51.100.99"}}, addr("10.1.1.1")},
 		{"duplicate values rejected without XFF fallback", map[string][]string{"CF-Connecting-IP": {"203.0.113.7", "203.0.113.8"}, "X-Forwarded-For": {"198.51.100.99"}}, addr("10.1.1.1")},
 		{"zoned rejected", map[string][]string{"CF-Connecting-IP": {"fe80::1%eth0"}}, addr("10.1.1.1")},

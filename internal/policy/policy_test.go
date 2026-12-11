@@ -80,7 +80,7 @@ func TestCELSurfaceAndHelpers(t *testing.T) {
 	exprs := []string{
 		`req.ip == "192.0.2.7" && req.prefix == "192.0.2.0/24" && req.asn == 64500u && req.country == "NL"`,
 		`req.ja4.startsWith("t13d") && req.host == "example.com" && req.method == "GET" && req.path == "/api/v1/users"`,
-		`"Cf-Worker" in headers && headers["Accept"] == "text/html" && "feed:datacenter" in tags && score == 15`,
+		`"Cf-Worker" in headers && headers["Accept"] == "text/html, */*" && "feed:datacenter" in tags && score == 15`,
 		`in_cidr(req.ip, "192.0.2.0/24") && in_cidr("::ffff:192.0.2.7", "192.0.2.0/24") && !in_cidr(req.ip, "2001:db8::/32") && !in_cidr("", "192.0.2.0/24")`,
 		`in_cidr(req.ip, "::ffff:192.0.2.0/120") && !in_cidr(req.ip, "::ffff:198.51.100.0/120") && in_cidr("::ffff:192.0.2.7", "::ffff:192.0.2.0/120")`,
 		`path_match(req.path, "/api/*") && path_match(req.path, "/api/*/users") && !path_match(req.path, "/admin/*")`,
@@ -143,16 +143,16 @@ func TestModePrecedence(t *testing.T) {
 	tests := []struct {
 		name, tag, wantReason string
 		want                  engine.Mode
-		wantRuleMode          bool
+		wantTrial             string
 	}{
-		{"score-based deny keeps profile mode despite shadow weight rule", "", "", engine.ModeEnforce, false},
-		{"terminal rule explicit mode overrides profile", "t", "policy:explicit", engine.ModeShadow, true},
-		{"terminal rule without mode inherits profile, not earlier rule", "u", "policy:inherit", engine.ModeEnforce, false},
+		{"score-based deny keeps profile mode despite shadow weight rule", "", "", engine.ModeEnforce, ""},
+		{"terminal rule on trial is noted without changing the mode", "t", "", engine.ModeEnforce, "policy:explicit"},
+		{"terminal rule without mode inherits profile, not earlier rule", "u", "policy:inherit", engine.ModeEnforce, ""},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			out := eval(t, ev, engine.EvalSnapshot{Meta: engine.RequestMeta{Profile: "p"}, Tags: []string{tc.tag}})
-			if out.Mode != tc.want || out.RuleMode != tc.wantRuleMode || out.Reason != tc.wantReason || out.ScoreDelta != 100 {
+			if out.Mode != tc.want || out.RuleMode || out.TrialReason != tc.wantTrial || out.Reason != tc.wantReason || out.ScoreDelta != 100 {
 				t.Fatalf("outcome = %+v, want mode %q, reason %q, delta 100", out, tc.want, tc.wantReason)
 			}
 		})
@@ -271,4 +271,14 @@ func FuzzCompileFromYAML(f *testing.F) {
 		}
 		_, _ = policy.New(cfg.Policies)
 	})
+}
+
+// The site receives every copy of a repeated header, so rules must see every copy too.
+func TestCELSeesEveryCopyOfAHeader(t *testing.T) {
+	meta := baseMeta()
+	meta.Headers = http.Header{"X-Name": {"harmless", "blocked"}}
+	ev := mustNew(t, profiles(config.RuleConfig{ID: "r", CEL: `headers["X-Name"].contains("blocked")`, Action: "deny"}))
+	if out := eval(t, ev, engine.EvalSnapshot{Meta: meta}); out.Action != engine.ActionDeny {
+		t.Errorf("outcome = %+v, want deny", out)
+	}
 }

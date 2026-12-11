@@ -21,7 +21,9 @@ func (c Config) Lint() []string {
 	var out []string
 	out = append(out, c.lintUpstreams()...)
 	out = append(out, c.lintTrustedProxies()...)
+	out = append(out, c.lintSharedCloudflare()...)
 	out = append(out, c.lintUnreachableRoutes()...)
+	out = append(out, c.lintWebBotAuth()...)
 	if c.Traps.Enabled && c.Server.Mode == "forward-auth" {
 		out = append(out, "traps are enabled but server.mode is forward-auth: trap paths only work in proxy mode")
 	}
@@ -63,6 +65,16 @@ func (c Config) lintUpstreams() []string {
 		}
 	}
 	return out
+}
+
+// lintSharedCloudflare warns that Cloudflare's ranges are shared by every Cloudflare customer.
+func (c Config) lintSharedCloudflare() []string {
+	if c.Identity.TrustedSecretHeader != "" || !slices.ContainsFunc(c.Identity.TrustedProxies, func(s string) bool {
+		return strings.EqualFold(strings.TrimSpace(s), TrustedProxyCloudflare)
+	}) {
+		return nil
+	}
+	return []string{"identity.trusted_proxies trusts all of Cloudflare, which other Cloudflare customers can also send from: set identity.trusted_secret_header, or require your zone's client certificate (Authenticated Origin Pulls) in front of Aegis"}
 }
 
 func (c Config) lintTrustedProxies() []string {

@@ -68,7 +68,7 @@ func TestAnubisRulesPrecedenceCELShimsAndEngineIntegration(t *testing.T) {
 		ClientIP: netip.MustParseAddr("::ffff:192.0.2.7"), Headers: http.Header{"X-Tag": {"ok"}},
 	}
 	shimPass := shimMeta
-	shimPass.PassTier = engine.ActionPoW
+	shimPass.PassTier, shimPass.PassDifficulty = engine.ActionPoW, 20
 	cases := []struct {
 		name       string
 		meta       engine.RequestMeta

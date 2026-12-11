@@ -165,7 +165,7 @@ var ClickHouse = Dialect{
 	},
 	countsQuery: func(p string) string {
 		return "SELECT toStartOfMinute(ts) AS minute, kind, host, toInt64(count()) AS total FROM " + p +
-			"events WHERE ts >= fromUnixTimestamp64Micro(?, 'UTC') AND ts < fromUnixTimestamp64Micro(?, 'UTC') GROUP BY minute, kind, host"
+			"events WHERE ts >= fromUnixTimestamp64Micro(?, 'UTC') AND ts < fromUnixTimestamp64Micro(?, 'UTC') GROUP BY minute, kind, host ORDER BY minute DESC"
 	},
 	afterMigrate: clickHouseTTL,
 }

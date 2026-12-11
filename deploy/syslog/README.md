@@ -27,8 +27,11 @@ Point your router or firewall's remote UDP syslog setting at `${AEGIS_LAN_BIND}:
 - `SYSLOG_WINDOW`: sliding window for `SYSLOG_BAN_THRESHOLD` (default `5m`).
 - `SYSLOG_BAN_TTL`: auto-ban duration in Aegis (default `24h`).
   These are automatic bans: your safelists outrank them and they never replace a ban you made.
-  Lines logged by other programs (for example `sshd[812]:`) are ignored; only the kernel's and
-  `ulogd`'s drop lines count.
+  Lines logged by other programs (for example `sshd[812]:` or `nginx:`) are ignored; only the
+  kernel's and `ulogd`'s drop lines count (lines with no program name count only when the firewall
+  fields or a `[prefix]` come right after the header). A ban Aegis does not accept is retried.
+- `SYSLOG_IPV6_PREFIX_BITS`: IPv6 sources are counted and banned as a range of this size (default
+  `56`). It must equal Aegis's `identity.ipv6_prefix_bits`.
 - `SYSLOG_MAX_EVENTS_PER_MIN`: most `firewall.drop` events recorded per minute (default `0`, no cap).
   Drops over the cap still count toward `SYSLOG_BAN_THRESHOLD`, and a drop that triggers a ban is
   always recorded. Set it when router drops would push web events out of event history: history
