@@ -2,6 +2,11 @@
 
 All notable changes to Aegis are documented in this file. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.5.1] - 2026-12-10
+
+### Security
+- Built with Go 1.26.12, which fixes five flaws in Go's standard library that Aegis could reach. No binaries or container images were published for 0.5.0; use 0.5.1.
+
 ## [0.5.0] - 2026-12-10
 
 A security release. Everyone on 0.4.0 or earlier should upgrade.

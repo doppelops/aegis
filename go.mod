@@ -2,6 +2,8 @@ module github.com/doppelops/aegis
 
 go 1.26.0
 
+toolchain go1.26.12
+
 require (
 	github.com/ClickHouse/clickhouse-go/v2 v2.52.0
 	github.com/DeRuina/timberjack v1.4.11
