@@ -193,6 +193,32 @@ export function BotAuthPanel({ draft, onChange }: Props) {
               }}
             />
           </SimpleGrid>
+          <Switch
+            data-testid="wba-skip-datacenter"
+            aria-label="Let verified signed agents skip datacenter challenges"
+            label="Let verified signed agents skip datacenter challenges"
+            description="Verified agents from a trusted directory (for example ChatGPT Agent, which runs in the cloud) are not sent to the proof of work by the Datacenter action. Off by default; unsigned, invalid and unknown visitors are still challenged."
+            checked={Boolean(wba.skip_datacenter_challenge)}
+            onChange={(e) => {
+              const checked = e.currentTarget.checked;
+              updateWba((w) => {
+                if (checked) w.skip_datacenter_challenge = true;
+                else delete w.skip_datacenter_challenge;
+              });
+            }}
+          />
+          <Stack gap={4} data-testid="wba-states">
+            <Text size="xs" fw={600}>
+              What a signed request can turn out to be
+            </Text>
+            <Text size="xs" c="dimmed">
+              <b>verified</b>: a trusted directory&apos;s key signed it, for your site, in time. <b>invalid</b>: it names a trusted directory (or
+              another host of yours) but is malformed, made for another site, or the signature does not check out, which can be spoofing.{' '}
+              <b>expired</b>: a genuine signature, but past its validity window (or its key&apos;s). <b>unknown</b>: well formed, but signed by a
+              directory you have not added. Only <i>verified</i> lets a bot through; the others add a label you can act on in Profiles &amp; rules
+              (<i>Bot signature</i> in the rule builder). Nothing is blocked or scored for them unless you add a rule.
+            </Text>
+          </Stack>
         </Stack>
       </Card>
 

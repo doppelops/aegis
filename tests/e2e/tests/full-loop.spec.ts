@@ -2,7 +2,7 @@
 // The tests run in order and share one running Aegis, the way an operator changes one live site.
 import { expect, test as base } from '@playwright/test';
 import { nav, openConsole, saveAndApply, statBefore, watchForErrors } from '../lib/console';
-import { adminJSON, consoleUrl, SITE, state, Visitor } from '../lib/env';
+import { adminJSON, consoleUrl, signedBot, SITE, state, Visitor } from '../lib/env';
 
 // Every test also fails on an uncaught page error, a console error or a failed /api/v1 call.
 const test = base.extend<{ problems: string[] }>({
@@ -353,4 +353,52 @@ test('13. The page is in the address: Back, Forward and Reload stay inside the C
   await page.keyboard.press('Escape');
   await page.goBack();
   await expect.poll(hash).toBe('#events');
+});
+
+test('14. A Bot signature rule built in the guided builder blocks forged signatures, and leaves genuine ones alone', async ({ page }) => {
+  const IP = '192.0.2.60';
+  const status = (headers: Record<string, string>) => Visitor.visit(IP, '/', { ...HTML, ...headers }).then((r) => r.status);
+  expect(await status(signedBot({ key: 'forged' })), 'a forged signature is only labelled until a rule acts on it').toBe(200);
+
+  await openConsole(page);
+  await nav(page, 'Profiles & rules');
+  await page.getByRole('textbox').first().click();
+  await page.getByRole('option', { name: 'mysite' }).click();
+  await page.getByRole('button', { name: 'Add rule' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Condition 1 type').click();
+  await page.getByRole('option', { name: 'Bot signature' }).click();
+  await dialog.getByLabel('Condition 1 value').click();
+  await page.getByRole('option', { name: 'Invalid signature (possible spoofing)' }).click();
+  await dialog.getByRole('radio', { name: /^Block/ }).check();
+  await expect(dialog.getByTestId('rule-summary')).toContainText('When the bot signature is invalid: Block (HTTP 403)');
+  await dialog.getByRole('button', { name: 'Save rule' }).click();
+  await saveAndApply(page);
+
+  await expect.poll(() => status(signedBot({ key: 'forged' })), { timeout: 10_000 }).toBe(403);
+  expect(await status(signedBot({ agent: 'https://wrong-directory.test' })), 'a signature from a directory nobody trusts is unknown, not invalid').toBe(200);
+  expect(await status(signedBot({ age: 600 })), 'a genuine but stale signature is expired, not invalid').toBe(200);
+  expect(await status(signedBot()), 'a genuine signature').toBe(200);
+  expect(await status({}), 'a visitor with no signature').toBe(200);
+});
+
+test('15. Verified signed agents skip the datacenter challenge only when switched on, and forged ones never do', async ({ page }) => {
+  // Scenario 1 turned the Datacenter action to Challenge on this profile.
+  const body = (headers: Record<string, string>) => Visitor.visit(DATACENTER, '/', { ...HTML, ...headers }).then((r) => r.body);
+  expect(await body(signedBot()), 'off by default: even a verified signed agent in a datacenter is challenged').not.toContain('origin ok');
+
+  await openConsole(page);
+  await nav(page, 'Protection');
+  await page.getByRole('tab', { name: /Bot signatures/ }).click();
+  await page.getByText('Let verified signed agents skip datacenter challenges', { exact: true }).click();
+  await expect(page.getByTestId('wba-skip-datacenter')).toBeChecked();
+  await saveAndApply(page);
+
+  await expect.poll(() => body(signedBot()), { timeout: 10_000 }).toContain('origin ok');
+  expect(await body(signedBot({ key: 'forged' })), 'forged signature').not.toContain('origin ok');
+  expect(await body(signedBot({ agent: 'https://wrong-directory.test' })), 'untrusted signing directory').not.toContain('origin ok');
+  expect(await body({}), 'no signature').not.toContain('origin ok');
+
+  await page.getByRole('tab', { name: /IP lists & crawlers/ }).click();
+  await expect(page.getByText(/Still allowed:.*verified signed bots from test-signed-bot/)).toBeVisible();
 });

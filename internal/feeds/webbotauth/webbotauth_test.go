@@ -6,11 +6,13 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -118,13 +120,48 @@ func TestWebBotAuthVerifyAllowTagAndThumbprint(t *testing.T) {
 	}
 }
 
+// attackCase is a request that must not verify; want is the label it gets ("" = not a Web Bot Auth attempt).
+type attackCase struct {
+	name string
+	want string
+	host string
+	hdr  http.Header
+}
+
+func assertAttackLabels(t *testing.T, v *webbotauth.Verifier, cases []attackCase, counts func() map[string]int) {
+	t.Helper()
+	wantCounts := map[string]int{}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res, err := v.Evaluate(context.Background(), &engine.EvalSnapshot{Meta: engine.RequestMeta{Host: tc.host, Method: "GET", Path: "/", Headers: tc.hdr}})
+			if err != nil || res.ShortCircuit != "" || res.ScoreDelta != 0 {
+				t.Fatalf("%s unexpectedly verified or scored: (%+v, %v)", tc.name, res, err)
+			}
+			var wantTags []string
+			if tc.want != "" {
+				wantTags = []string{"web_bot_auth:" + tc.want}
+			}
+			if !slices.Equal(res.Tags, wantTags) {
+				t.Fatalf("%s tags = %v, want %v", tc.name, res.Tags, wantTags)
+			}
+		})
+		if tc.want != "" {
+			wantCounts[tc.want]++
+		}
+	}
+	if got := counts(); !maps.Equal(got, wantCounts) {
+		t.Fatalf("metric outcomes = %v, want %v", got, wantCounts)
+	}
+}
+
 func TestWebBotAuthRejectsAttacksAndReloadRotatesKeys(t *testing.T) {
 	now := time.Unix(1750000000, 0)
 	pub, priv, jwksPath := makeTestKeyAndJWKS(t, "")
 	thumb := webbotauth.Thumbprint(pub)
 	agentURL := "https://bot.example.com/.well-known/http-message-signatures-directory"
 
-	var invalid atomic.Int32
+	var mu sync.Mutex
+	seen := map[string]int{}
 	v, err := webbotauth.New(config.WebBotAuthConfig{
 		Enabled:         true,
 		MaxClockSkew:    config.Duration(30 * time.Second),
@@ -132,50 +169,40 @@ func TestWebBotAuthRejectsAttacksAndReloadRotatesKeys(t *testing.T) {
 		Hosts:           []string{"app.example.com"},
 		Directories:     []config.WebBotAuthDirectoryConfig{{Name: "bot", Agent: agentURL, Path: jwksPath, Action: "allow"}},
 	}, webbotauth.Options{Clock: fixedClock{t: now}, OnVerify: func(r string) {
-		if r == "invalid" {
-			invalid.Add(1)
-		}
+		mu.Lock()
+		seen[r]++
+		mu.Unlock()
 	}})
 	if err != nil {
 		t.Fatalf("webbotauth.New: %v", err)
 	}
 
-	cases := []struct {
-		name string
-		host string
-		hdr  http.Header
-	}{
-		{name: "cross-host replay", host: "victim.example.com", hdr: signWebBotAuth(priv, "evil.example.com", agentURL, thumb, "web-bot-auth", "", now.Unix(), now.Unix()+60, true)},
-		{name: "expired signature", host: "app.example.com", hdr: signWebBotAuth(priv, "app.example.com", agentURL, thumb, "web-bot-auth", "", now.Unix()-200, now.Unix()-60, true)},
-		{name: "validity window exceeds max_signature_age", host: "app.example.com", hdr: signWebBotAuth(priv, "app.example.com", agentURL, thumb, "web-bot-auth", "", now.Unix(), now.Unix()+600, true)},
-		{name: "wrong tag", host: "app.example.com", hdr: signWebBotAuth(priv, "app.example.com", agentURL, thumb, "other-tag", "", now.Unix(), now.Unix()+60, true)},
-		{name: "unsupported alg", host: "app.example.com", hdr: signWebBotAuth(priv, "app.example.com", agentURL, thumb, "web-bot-auth", "rsa-pss-sha512", now.Unix(), now.Unix()+60, true)},
-		{name: "uncovered Signature-Agent", host: "app.example.com", hdr: signWebBotAuth(priv, "app.example.com", agentURL, thumb, "web-bot-auth", "", now.Unix(), now.Unix()+60, false)},
-		{name: "mismatched Signature-Agent", host: "app.example.com", hdr: signWebBotAuth(priv, "app.example.com", "https://impostor.example.com", thumb, "web-bot-auth", "", now.Unix(), now.Unix()+60, true)},
-		{name: "omitted Signature-Agent when directory pins agent", host: "app.example.com", hdr: signWebBotAuth(priv, "app.example.com", "", thumb, "web-bot-auth", "", now.Unix(), now.Unix()+60, false)},
-		{name: "empty SF Signature-Agent", host: "app.example.com", hdr: func() http.Header {
+	cases := []attackCase{
+		{name: "cross-host replay", want: "invalid", host: "victim.example.com", hdr: signWebBotAuth(priv, "evil.example.com", agentURL, thumb, "web-bot-auth", "", now.Unix(), now.Unix()+60, true)},
+		{name: "expired signature", want: "expired", host: "app.example.com", hdr: signWebBotAuth(priv, "app.example.com", agentURL, thumb, "web-bot-auth", "", now.Unix()-200, now.Unix()-60, true)},
+		{name: "validity window exceeds max_signature_age", want: "invalid", host: "app.example.com", hdr: signWebBotAuth(priv, "app.example.com", agentURL, thumb, "web-bot-auth", "", now.Unix(), now.Unix()+600, true)},
+		{name: "wrong tag", want: "", host: "app.example.com", hdr: signWebBotAuth(priv, "app.example.com", agentURL, thumb, "other-tag", "", now.Unix(), now.Unix()+60, true)},
+		{name: "unsupported alg", want: "invalid", host: "app.example.com", hdr: signWebBotAuth(priv, "app.example.com", agentURL, thumb, "web-bot-auth", "rsa-pss-sha512", now.Unix(), now.Unix()+60, true)},
+		{name: "uncovered Signature-Agent", want: "invalid", host: "app.example.com", hdr: signWebBotAuth(priv, "app.example.com", agentURL, thumb, "web-bot-auth", "", now.Unix(), now.Unix()+60, false)},
+		{name: "mismatched Signature-Agent", want: "unknown", host: "app.example.com", hdr: signWebBotAuth(priv, "app.example.com", "https://impostor.example.com", thumb, "web-bot-auth", "", now.Unix(), now.Unix()+60, true)},
+		{name: "omitted Signature-Agent when directory pins agent", want: "unknown", host: "app.example.com", hdr: signWebBotAuth(priv, "app.example.com", "", thumb, "web-bot-auth", "", now.Unix(), now.Unix()+60, false)},
+		{name: "empty SF Signature-Agent", want: "invalid", host: "app.example.com", hdr: func() http.Header {
 			h := signWebBotAuth(priv, "app.example.com", "", thumb, "web-bot-auth", "", now.Unix(), now.Unix()+60, false)
 			h["Signature-Agent"] = []string{`""`}
 			return h
 		}()},
-		{name: "multi-header Signature-Agent smuggling", host: "app.example.com", hdr: func() http.Header {
+		{name: "multi-header Signature-Agent smuggling", want: "invalid", host: "app.example.com", hdr: func() http.Header {
 			h := signWebBotAuth(priv, "app.example.com", "", thumb, "web-bot-auth", "", now.Unix(), now.Unix()+60, false)
 			h["Signature-Agent"] = []string{"", fmt.Sprintf("%q", "https://impostor.example.com")}
 			return h
 		}()},
-		{name: "int64 overflow created/expires bypass", host: "app.example.com", hdr: signWebBotAuth(priv, "app.example.com", agentURL, thumb, "web-bot-auth", "", -200, 9223372036854775707, true)},
+		{name: "int64 overflow created/expires bypass", want: "invalid", host: "app.example.com", hdr: signWebBotAuth(priv, "app.example.com", agentURL, thumb, "web-bot-auth", "", -200, 9223372036854775707, true)},
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			res, err := v.Evaluate(context.Background(), &engine.EvalSnapshot{Meta: engine.RequestMeta{Host: tc.host, Method: "GET", Path: "/", Headers: tc.hdr}})
-			if err != nil || res.ShortCircuit != "" || len(res.Tags) != 0 {
-				t.Fatalf("%s unexpectedly verified: (%+v, %v)", tc.name, res, err)
-			}
-		})
-	}
-	if int(invalid.Load()) != len(cases) {
-		t.Fatalf("invalid count = %d, want %d", invalid.Load(), len(cases))
-	}
+	assertAttackLabels(t, v, cases, func() map[string]int {
+		mu.Lock()
+		defer mu.Unlock()
+		return maps.Clone(seen)
+	})
 
 	// Multiple Signature-Input / Signature header lines (RFC 9421 / RFC 9110 §5.3) verify when valid on line 2.
 	multiHdr := signWebBotAuth(priv, "app.example.com", agentURL, thumb, "web-bot-auth", "", now.Unix(), now.Unix()+60, true)

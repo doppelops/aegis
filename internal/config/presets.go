@@ -10,11 +10,12 @@ var PresetNames = []string{"public-discovery", "link-previews", "common-probes",
 
 var builtinPresets = map[string][]RuleConfig{
 	// Visitors from hosting and cloud networks solve a proof of work: this +25 plus the datacenter
-	// feed's +15 reaches the default pow threshold. Needs a feed of kind "datacenter".
+	// feed's +15 reaches the default pow threshold. Needs a feed of kind "datacenter". Verified signed agents
+	// are left alone only when web_bot_auth.skip_datacenter_challenge is on (that adds the excluded tag).
 	"datacenter-challenge": {
 		{
 			ID:     "preset:datacenter-challenge:feeds",
-			Tags:   StringList{"feed:datacenter", "!feed:safelist"},
+			Tags:   StringList{"feed:datacenter", "!feed:safelist", "!web_bot_auth:skip_datacenter"},
 			Weight: 25,
 		},
 	},

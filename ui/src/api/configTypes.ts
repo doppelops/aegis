@@ -64,6 +64,8 @@ export interface WebBotAuthConfig {
   enabled: boolean;
   max_clock_skew: string;
   max_signature_age: string;
+  /** Verified signed agents skip the datacenter-challenge preset. */
+  skip_datacenter_challenge?: boolean;
   directories?: WebBotAuthDirectoryConfig[];
 }
 

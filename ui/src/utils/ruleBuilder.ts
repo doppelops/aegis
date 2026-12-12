@@ -5,12 +5,12 @@ import { parseASNs } from './input';
 // them back. Only rules this file would write itself are opened in the builder; anything else (a custom
 // score, raw tags, hand-written CEL) stays editable in Advanced exactly as it is in the YAML.
 
-export type CondType = 'datacenter' | 'asn' | 'country' | 'path' | 'method' | 'ua' | 'mcp_method' | 'mcp_tool';
+export type CondType = 'datacenter' | 'botsig' | 'asn' | 'country' | 'path' | 'method' | 'ua' | 'mcp_method' | 'mcp_tool';
 export type Outcome = 'challenge' | 'block' | 'allow' | 'skip';
 
 export interface Condition {
   type: CondType;
-  /** Comma-separated values (a User-Agent condition: one text per line). Unused for datacenter. */
+  /** Comma-separated values (a User-Agent condition: one text per line; Bot signature: one of BOT_SIGNATURE_STATES). Unused for datacenter. */
   value: string;
 }
 
@@ -23,8 +23,17 @@ export interface RuleDraft {
   mode: '' | 'enforce' | 'shadow';
 }
 
+/** What Web Bot Auth made of a signed request (needs Protection, Bot signatures to be on). */
+export const BOT_SIGNATURE_STATES: { value: string; label: string; words: string }[] = [
+  { value: 'verified', label: 'Verified signed bot', words: 'the bot signature is verified' },
+  { value: 'invalid', label: 'Invalid signature (possible spoofing)', words: 'the bot signature is invalid' },
+  { value: 'expired', label: 'Expired signature', words: 'the bot signature is expired' },
+  { value: 'unknown', label: 'Unknown signing directory', words: 'the bot signature comes from an unknown signing directory' },
+];
+
 export const CONDITION_OPTIONS: { value: CondType; label: string; placeholder: string; tip: string }[] = [
   { value: 'datacenter', label: 'Datacenter traffic', placeholder: '', tip: 'Addresses on a datacenter list (turn one on in Protection, IP lists & crawlers).' },
+  { value: 'botsig', label: 'Bot signature', placeholder: '', tip: 'What Web Bot Auth found on a signed request. Turn it on in Protection, Bot signatures; unsigned requests never match.' },
   { value: 'asn', label: 'Network (ASN)', placeholder: 'AS24651, 14061', tip: 'The network the visitor connects from. AS prefix optional; separate several with commas.' },
   { value: 'country', label: 'Country', placeholder: 'NL, DE', tip: 'Two-letter country codes, separated by commas.' },
   { value: 'path', label: 'Path matches', placeholder: '/deal/*, /api/admin/*', tip: 'Exact paths or /prefix/* patterns, separated by commas.' },
@@ -65,9 +74,16 @@ function values(draft: RuleDraft, type: CondType): string[] {
 /** Plain-language reason the draft cannot be saved, or '' if it can. */
 export function draftProblem(draft: RuleDraft): string {
   if (draft.conditions.length === 0) return 'Add at least one condition.';
+  if (new Set(draft.conditions.filter((c) => c.type === 'botsig').map((c) => c.value)).size > 1) {
+    return 'Bot signature: a request has only one result, so pick one.';
+  }
   for (const c of draft.conditions) {
     const label = CONDITION_OPTIONS.find((o) => o.value === c.type)?.label ?? c.type;
     if (c.type === 'datacenter') continue;
+    if (c.type === 'botsig') {
+      if (!BOT_SIGNATURE_STATES.some((st) => st.value === c.value)) return 'Bot signature: choose a result.';
+      continue;
+    }
     if (c.type === 'asn') {
       const { asns, invalid } = parseASNs(c.value);
       if (invalid.length) return `Network (ASN): "${invalid.join(', ')}" is not a network number (try AS24651).`;
@@ -100,6 +116,8 @@ export function compileDraft(draft: RuleDraft, powThreshold?: number): Omit<Rule
   if (asns.length) r.asn = Array.from(new Set(asns));
   const tags: string[] = [];
   if (draft.conditions.some((c) => c.type === 'datacenter')) tags.push('feed:datacenter');
+  const sig = draft.conditions.find((c) => c.type === 'botsig');
+  if (sig) tags.push(`web_bot_auth:${sig.value}`);
   if (draft.keepCrawlers && (draft.outcome === 'challenge' || draft.outcome === 'block')) tags.push('!feed:safelist');
   if (tags.length) r.tags = tags;
 
@@ -199,6 +217,8 @@ export function parseRule(rule: RuleConfig): RuleDraft | null {
   if (rule.asn?.length) conditions.push({ type: 'asn', value: rule.asn.map((a) => `AS${a}`).join(', ') });
   const tags = rule.tags ?? [];
   if (tags.includes('feed:datacenter')) conditions.push({ type: 'datacenter', value: '' });
+  const sigTags = tags.filter((t) => BOT_SIGNATURE_STATES.some((st) => t === `web_bot_auth:${st.value}`));
+  if (sigTags.length === 1) conditions.push({ type: 'botsig', value: sigTags[0].slice('web_bot_auth:'.length) });
   if (rule.cel) {
     const parts = splitParts(rule.cel);
     if (!parts) return null;
@@ -232,6 +252,7 @@ function withoutId(rule: RuleConfig): Omit<RuleConfig, 'id'> {
 
 const CONDITION_WORDS: Record<CondType, (v: string[]) => string> = {
   datacenter: () => 'the visitor is on a datacenter or cloud network',
+  botsig: (v) => BOT_SIGNATURE_STATES.find((st) => st.value === v[0])?.words ?? 'the bot signature is (choose a result)',
   asn: (v) => `the network is ${v.join(' or ')}`,
   country: (v) => `the country is ${v.join(' or ')}`,
   path: (v) => `the path matches ${v.join(' or ')}`,

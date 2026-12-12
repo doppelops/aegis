@@ -159,6 +159,7 @@ Generated from `internal/config.Config` and `config.Default()`. Unknown keys are
 | `web_bot_auth.enabled` | `bool` | `false` | Enable Web Bot Auth signature verification (default false). |
 | `web_bot_auth.max_clock_skew` | `duration` | `"1m0s"` | Allowed clock skew on created/expires timestamps [0s,5m] (default 60s). |
 | `web_bot_auth.max_signature_age` | `duration` | `"10m0s"` | Maximum expires-created validity window [10s,1h] (default 10m). |
+| `web_bot_auth.skip_datacenter_challenge` | `bool` | `false` | Let verified signed agents skip the datacenter-challenge preset (adds the web_bot_auth:skip_datacenter tag to verified agents). Default false. |
 | `web_bot_auth.directories` | `[]object` | `[]` | Explicitly trusted bot Ed25519 JWK directories synced off the hot path. |
 | `web_bot_auth.directories[].name` | `string` | — | Unique trusted directory identifier. |
 | `web_bot_auth.directories[].agent` | `string` | — | Optional expected Signature-Agent HTTPS URL or origin (defaults to url when url is set). |

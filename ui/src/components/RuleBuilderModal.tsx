@@ -23,6 +23,7 @@ import { IconChevronDown, IconChevronRight, IconPlus, IconTrash } from '@tabler/
 import type { RuleConfig } from '../api/configTypes';
 import { parseASNs } from '../utils/input';
 import {
+  BOT_SIGNATURE_STATES,
   CONDITION_OPTIONS,
   CondType,
   Condition,
@@ -183,12 +184,22 @@ export function RuleBuilderModal({ opened, onClose, start, profileName, takenIds
                         allowDeselect={false}
                         data={CONDITION_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
                         value={c.type}
-                        onChange={(v) => v && setCondition(i, { type: v as CondType, value: v === c.type ? c.value : '' })}
+                        onChange={(v) => v && setCondition(i, { type: v as CondType, value: v === c.type ? c.value : v === 'botsig' ? 'invalid' : '' })}
                       />
                       {c.type === 'datacenter' ? (
                         <Text size="sm" c="dimmed" pt={6} style={{ flex: 1 }}>
                           {opt?.tip}
                         </Text>
+                      ) : c.type === 'botsig' ? (
+                        <Select
+                          aria-label={`Condition ${i + 1} value`}
+                          style={{ flex: 1 }}
+                          allowDeselect={false}
+                          description={opt?.tip}
+                          data={BOT_SIGNATURE_STATES.map((st) => ({ value: st.value, label: st.label }))}
+                          value={c.value}
+                          onChange={(v) => v && setCondition(i, { value: v })}
+                        />
                       ) : c.type === 'ua' ? (
                         <Textarea
                           aria-label={`Condition ${i + 1} value`}

@@ -26,6 +26,14 @@ function profilesInUse(draft: AegisConfig): { profile: string; sites: string[] }
  * a policy preset on a profile, so it is set per profile, for the profiles the sites really use.
  */
 export function DatacenterAction({ draft, onChange, safelisted }: Props) {
+  // Verified signed bots are left alone too when Web Bot Auth is on and the operator opted in.
+  const wba = draft.web_bot_auth;
+  const signedBots = wba?.enabled && wba.skip_datacenter_challenge ? (wba.directories ?? []).map((d) => d.name) : [];
+  const stillAllowed = [
+    ...(safelisted.length > 0 ? [`addresses on your safelists (${safelisted.join(', ')})`] : []),
+    ...(signedBots.length > 0 ? [`verified signed bots from ${signedBots.join(', ')}`] : []),
+  ];
+
   const setChallenge = (profile: string, challenge: boolean) => {
     onChange((c) => {
       if (!c.policies) c.policies = { profiles: {} };
@@ -49,8 +57,8 @@ export function DatacenterAction({ draft, onChange, safelisted }: Props) {
             Protection Monitor; &quot;Challenge (PoW)&quot; adds the <Code>{PRESET}</Code> policy preset to that profile.
           </Text>
           <Text size="xs" c="dimmed">
-            {safelisted.length > 0
-              ? `Still allowed: addresses on your safelists (${safelisted.join(', ')}).`
+            {stillAllowed.length > 0
+              ? `Still allowed: ${stillAllowed.join('; ')}.`
               : 'No safelist is turned on, so a crawler hosted in a datacenter would be challenged too. Turn on Verified crawlers above to keep them allowed.'}
           </Text>
         </div>

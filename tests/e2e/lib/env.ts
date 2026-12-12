@@ -1,7 +1,8 @@
 import { APIRequestContext, APIResponse, request } from '@playwright/test';
 import fs from 'node:fs';
 import path from 'node:path';
-import { readState, State } from './harness';
+import crypto from 'node:crypto';
+import { BOT_AGENT, BOT_KEY_ID, readState, State } from './harness';
 
 export const SITE = 'mysite.test';
 
@@ -59,4 +60,19 @@ export async function adminJSON<T>(p: string): Promise<T> {
   const r = await fetch(`${adminUrl()}${p}`, { headers: { authorization: `Bearer ${token}` } });
   if (!r.ok) throw new Error(`GET ${p}: HTTP ${r.status}`);
   return (await r.json()) as T;
+}
+
+/**
+ * Web Bot Auth (RFC 9421) headers for a request to mysite.test. By default signed by the bot the proxy
+ * trusts and made now; `key: 'forged'` signs with a key nobody trusts, `agent` names another signing
+ * directory, `age` moves the signature into the past (seconds).
+ */
+export function signedBot(opts: { key?: 'trusted' | 'forged'; agent?: string; age?: number } = {}): Record<string, string> {
+  const agent = opts.agent ?? BOT_AGENT;
+  const now = Math.floor(Date.now() / 1000) - (opts.age ?? 0);
+  const params = `("@authority" "signature-agent");created=${now - 5};expires=${now + 120};keyid="${BOT_KEY_ID}";tag="web-bot-auth"`;
+  const base = `"@authority": ${SITE}\n"signature-agent": "${agent}"\n"@signature-params": ${params}`;
+  const pem = opts.key === 'forged' ? crypto.generateKeyPairSync('ed25519').privateKey : crypto.createPrivateKey(state().botKeyPem);
+  const sig = crypto.sign(null, Buffer.from(base), pem).toString('base64');
+  return { 'signature-input': `sig1=${params}`, signature: `sig1=:${sig}:`, 'signature-agent': `"${agent}"` };
 }

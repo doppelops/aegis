@@ -1255,6 +1255,10 @@
         "max_signature_age": {
           "description": "Maximum expires-created validity window [10s,1h] (default 10m).",
           "type": "string"
+        },
+        "skip_datacenter_challenge": {
+          "description": "Let verified signed agents skip the datacenter-challenge preset (adds the web_bot_auth:skip_datacenter tag to verified agents). Default false.",
+          "type": "boolean"
         }
       },
       "type": "object"

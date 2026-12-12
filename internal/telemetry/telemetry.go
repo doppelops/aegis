@@ -391,7 +391,7 @@ func (m *Metrics) SetFeedEntries(feed, kind string, count int) {
 	m.feedEntries.WithLabelValues(feed, kind).Set(float64(count))
 }
 
-// ObserveWebBotAuth increments aegis_web_bot_auth_total for bounded outcomes ("verified" or "invalid").
+// ObserveWebBotAuth increments aegis_web_bot_auth_total for bounded outcomes ("verified", "invalid", "expired" or "unknown").
 func (m *Metrics) ObserveWebBotAuth(result string) {
 	if m != nil {
 		m.webBotAuth.WithLabelValues(result).Inc()

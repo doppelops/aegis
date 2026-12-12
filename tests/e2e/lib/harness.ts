@@ -9,6 +9,7 @@ import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -23,7 +24,12 @@ export interface State {
   adminPort: number;
   uiPort: number;
   pids: number[];
+  /** Private key (PEM) of the one signing bot the proxy trusts, so tests can sign real Web Bot Auth requests. */
+  botKeyPem: string;
 }
+
+export const BOT_AGENT = 'https://signed-bot.test';
+export const BOT_KEY_ID = 'e2e-signed-bot';
 
 export function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -83,6 +89,12 @@ function aegisConfig(s: State): string {
       { name: 'test-dc', type: 'inline', kind: 'datacenter', cidrs: ['198.51.100.0/24'] },
       { name: 'test-goodbot', type: 'inline', kind: 'safelist', cidrs: ['203.0.113.0/24'] },
     ],
+    web_bot_auth: {
+      enabled: true,
+      hosts: ['mysite.test'],
+      // action "tag": a verified bot is labelled, not waved through, so policy rules still decide.
+      directories: [{ name: 'test-signed-bot', agent: BOT_AGENT, path: path.join(s.dir, 'bot-jwks.json'), action: 'tag' }],
+    },
     policies: { profiles: { mysite: { presets: ['public-discovery'], rules: [] } } },
   };
   return JSON.stringify(cfg, null, 2);
@@ -118,7 +130,10 @@ export async function start(): Promise<void> {
   }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aegis-e2e-'));
   const [originPort, proxyPort, adminPort, uiPort] = await Promise.all([freePort(), freePort(), freePort(), freePort()]);
-  const s: State = { dir, originPort, proxyPort, adminPort, uiPort, pids: [process.pid] };
+  const bot = crypto.generateKeyPairSync('ed25519');
+  const s: State = { dir, originPort, proxyPort, adminPort, uiPort, pids: [process.pid], botKeyPem: bot.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString() };
+  const x = (bot.publicKey.export({ format: 'jwk' }) as { x: string }).x;
+  fs.writeFileSync(path.join(dir, 'bot-jwks.json'), JSON.stringify({ keys: [{ kty: 'OKP', crv: 'Ed25519', x, use: 'sig', kid: BOT_KEY_ID }] }), { mode: 0o600 });
   const origin = await startOrigin(originPort);
   (globalThis as { __originServer?: http.Server }).__originServer = origin;
 

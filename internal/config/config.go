@@ -304,11 +304,12 @@ type FeedConfig struct {
 
 // WebBotAuthConfig configures RFC 9421 HTTP Message Signature verification against trusted Ed25519 JWK directories.
 type WebBotAuthConfig struct {
-	Enabled         bool                        `yaml:"enabled" json:"enabled" doc:"Enable Web Bot Auth signature verification (default false)."`
-	MaxClockSkew    Duration                    `yaml:"max_clock_skew" json:"max_clock_skew" doc:"Allowed clock skew on created/expires timestamps [0s,5m] (default 60s)."`
-	MaxSignatureAge Duration                    `yaml:"max_signature_age" json:"max_signature_age" doc:"Maximum expires-created validity window [10s,1h] (default 10m)."`
-	Directories     []WebBotAuthDirectoryConfig `yaml:"directories" json:"directories" doc:"Explicitly trusted bot Ed25519 JWK directories synced off the hot path."`
-	Hosts           StringList                  `yaml:"hosts,omitempty" json:"hosts,omitempty" doc:"Your hostnames; a bot signature must be made for one of them (default: the hostnames listed on proxy routes)."`
+	Enabled                 bool                        `yaml:"enabled" json:"enabled" doc:"Enable Web Bot Auth signature verification (default false)."`
+	MaxClockSkew            Duration                    `yaml:"max_clock_skew" json:"max_clock_skew" doc:"Allowed clock skew on created/expires timestamps [0s,5m] (default 60s)."`
+	MaxSignatureAge         Duration                    `yaml:"max_signature_age" json:"max_signature_age" doc:"Maximum expires-created validity window [10s,1h] (default 10m)."`
+	SkipDatacenterChallenge bool                        `yaml:"skip_datacenter_challenge,omitempty" json:"skip_datacenter_challenge,omitempty" doc:"Let verified signed agents skip the datacenter-challenge preset (adds the web_bot_auth:skip_datacenter tag to verified agents). Default false."`
+	Directories             []WebBotAuthDirectoryConfig `yaml:"directories" json:"directories" doc:"Explicitly trusted bot Ed25519 JWK directories synced off the hot path."`
+	Hosts                   StringList                  `yaml:"hosts,omitempty" json:"hosts,omitempty" doc:"Your hostnames; a bot signature must be made for one of them (default: the hostnames listed on proxy routes)."`
 }
 
 // WebBotAuthDirectoryConfig defines a single trusted Web Bot Auth Ed25519 JWK directory (local file or remote HTTPS).

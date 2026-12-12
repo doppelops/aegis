@@ -80,7 +80,33 @@ func New(cfg config.WebBotAuthConfig, opts Options) (*Verifier, error) {
 // Name returns the SignalProvider name recorded in decision audit trails.
 func (*Verifier) Name() string { return "web_bot_auth" }
 
-// Evaluate verifies RFC 9421 Web Bot Auth headers with zero allocations when disabled or headers are absent.
+// outcome is what became of a Web Bot Auth attempt.
+type outcome uint8
+
+// Ordered worst-to-best-known so that, with several signatures on one request, the most specific wins.
+const (
+	outcomeNone     outcome = iota // not a Web Bot Auth attempt: no tags, no metrics
+	outcomeUnknown                 // well-formed, but no trusted directory matches its Signature-Agent / keyid
+	outcomeInvalid                 // aimed at a trusted directory, or for another host, but malformed or forged
+	outcomeExpired                 // a genuine signature, outside its own or its key's validity window
+	outcomeVerified                // genuine and in its window
+)
+
+func (o outcome) String() string {
+	return [...]string{"", "unknown", "invalid", "expired", "verified"}[o]
+}
+
+// failureResults are shared and read-only: a failure adds no score and never short-circuits, so the
+// operator chooses in Rules what to do with each label, and labelling costs no allocation.
+var failureResults = [...]engine.SignalResult{
+	outcomeUnknown: {Tags: []string{"web_bot_auth:unknown"}, Reason: "web_bot_auth:unknown"},
+	outcomeInvalid: {Tags: []string{"web_bot_auth:invalid"}, Reason: "web_bot_auth:invalid"},
+	outcomeExpired: {Tags: []string{"web_bot_auth:expired"}, Reason: "web_bot_auth:expired"},
+}
+
+// Evaluate classifies Web Bot Auth attempts (RFC 9421 signatures with tag="web-bot-auth") and costs
+// nothing when the request has no signature headers. A signature with another tag, such as an API or
+// webhook signature, is not ours and is left alone.
 func (v *Verifier) Evaluate(_ context.Context, snap *engine.EvalSnapshot) (engine.SignalResult, error) {
 	s := v.snap.Load()
 	if s == nil || !s.enabled || snap == nil || snap.Meta.Headers == nil || len(s.dirs) == 0 {
@@ -90,13 +116,9 @@ func (v *Verifier) Evaluate(_ context.Context, snap *engine.EvalSnapshot) (engin
 	if len(sigInVals) == 0 || len(sigVals) == 0 {
 		return engine.SignalResult{}, nil
 	}
-	res, ok := v.verifyRequest(s, snap.Meta, sigInVals, sigVals)
-	if v.onVerify != nil {
-		if ok {
-			v.onVerify("verified")
-		} else {
-			v.onVerify("invalid")
-		}
+	res, o := v.verifyRequest(s, snap.Meta, sigInVals, sigVals)
+	if o != outcomeNone && v.onVerify != nil {
+		v.onVerify(o.String())
 	}
 	return res, nil
 }
@@ -123,63 +145,129 @@ func parseAgentHeader(h http.Header) (agentURL string, hasAgent, ok bool) {
 	return u, true, valid && u != ""
 }
 
-func (v *Verifier) verifyRequest(s *snapshot, meta engine.RequestMeta, sigInVals, sigVals []string) (engine.SignalResult, bool) {
+// verifyRequest decides the outcome of the request's Web Bot Auth attempt, if it has one. A malformed
+// Signature-Agent, or unreadable signature headers beside a Signature-Agent, count as an invalid attempt;
+// unreadable headers alone could be any signature scheme, so they are left alone. With several
+// signatures on a request the best one wins: verified, then expired, invalid, unknown.
+func (v *Verifier) verifyRequest(s *snapshot, meta engine.RequestMeta, sigInVals, sigVals []string) (engine.SignalResult, outcome) {
 	sigInRaw, ok1 := joinBoundedHeader(sigInVals)
 	sigRaw, ok2 := joinBoundedHeader(sigVals)
 	agentURL, hasAgent, ok3 := parseAgentHeader(meta.Headers)
+	if !ok3 {
+		return failureResults[outcomeInvalid], outcomeInvalid
+	}
+	var inputs []SigInput
+	var sigs map[string][]byte
+	if ok1 && ok2 {
+		var err1, err2 error
+		inputs, err1 = ParseSignatureInput(sigInRaw)
+		sigs, err2 = ParseSignature(sigRaw)
+		ok1 = err1 == nil && err2 == nil
+	}
+	if !ok1 || !ok2 {
+		if hasAgent {
+			return failureResults[outcomeInvalid], outcomeInvalid
+		}
+		return engine.SignalResult{}, outcomeNone
+	}
 	// A signature made for another site verifies against that site's Host header, so only our own
 	// hostnames count.
 	ours := s.hosts[config.AuthorityHost(cmp.Or(meta.Authority, meta.Host))]
-	if !ok1 || !ok2 || !ok3 || !ours {
-		return engine.SignalResult{}, false
-	}
-	inputs, err1 := ParseSignatureInput(sigInRaw)
-	sigs, err2 := ParseSignature(sigRaw)
-	if err1 != nil || err2 != nil {
-		return engine.SignalResult{}, false
-	}
-	now := v.clock.Now().Unix()
+	now, best := v.clock.Now().Unix(), outcomeNone
 	for _, in := range inputs {
-		if sigBytes := sigs[in.label]; len(sigBytes) == ed25519.SignatureSize && validParams(s, in, hasAgent, now) {
-			if sigBase, ok := buildSignatureBase(meta, in); ok {
-				if res, ok := matchDirectory(s, agentURL, in.keyID, sigBase, sigBytes, now); ok {
-					return res, true
-				}
-			}
+		if in.tag != "web-bot-auth" {
+			continue
 		}
+		res, o := classify(s, meta, in, sigs[in.label], agentURL, hasAgent, ours, now)
+		if o == outcomeVerified {
+			return res, o
+		}
+		best = max(best, o)
 	}
-	return engine.SignalResult{}, false
+	return failureResults[best], best
 }
 
-func validParams(s *snapshot, in SigInput, hasAgent bool, now int64) bool {
-	if in.tag != "web-bot-auth" || in.keyID == "" || !in.hasCreated || !in.hasExpires || (in.alg != "" && in.alg != "ed25519") {
+// classify applies, in this order: wrong host, no keyid (invalid); no trusted directory claimed by the
+// Signature-Agent or keyid (unknown); bad shape, bad Ed25519 signature (invalid); a genuine signature
+// outside its window or its key's window (expired). Cryptography comes before the clock, so a forged
+// stale signature is invalid, never expired.
+func classify(s *snapshot, meta engine.RequestMeta, in SigInput, sigBytes []byte, agentURL string, hasAgent, ours bool, now int64) (engine.SignalResult, outcome) {
+	if !ours || in.keyID == "" {
+		return engine.SignalResult{}, outcomeInvalid
+	}
+	normAgent, agentOrigin := normalizeAgentURL(agentURL)
+	if !anyTargeted(s.dirs, normAgent, agentOrigin, in.keyID) {
+		return engine.SignalResult{}, outcomeUnknown
+	}
+	if len(sigBytes) != ed25519.SignatureSize || !validShape(s, in, hasAgent) {
+		return engine.SignalResult{}, outcomeInvalid
+	}
+	sigBase, ok := buildSignatureBase(meta, in)
+	if !ok {
+		return engine.SignalResult{}, outcomeInvalid
+	}
+	res, o := matchDirectory(s, normAgent, agentOrigin, in.keyID, sigBase, sigBytes, now)
+	if o == outcomeVerified && !inWindow(s, in, now) {
+		return engine.SignalResult{}, outcomeExpired
+	}
+	return res, o
+}
+
+// validShape holds the structural rules of a Web Bot Auth signature, apart from the clock.
+func validShape(s *snapshot, in SigInput, hasAgent bool) bool {
+	if in.keyID == "" || !in.hasCreated || !in.hasExpires || (in.alg != "" && in.alg != "ed25519") {
 		return false
 	}
 	if !slices.Contains(in.components, "@authority") || (hasAgent && !slices.Contains(in.components, "signature-agent")) {
 		return false
 	}
-	if in.created < 0 || in.expires <= in.created || in.expires > maxSFInt || in.expires-in.created > int64(s.maxSignatureAge.Seconds()) {
-		return false
-	}
+	return in.created >= 0 && in.expires > in.created && in.expires <= maxSFInt && in.expires-in.created <= int64(s.maxSignatureAge.Seconds())
+}
+
+func inWindow(s *snapshot, in SigInput, now int64) bool {
 	skew := int64(s.maxClockSkew.Seconds())
 	return now >= in.created-skew && now <= in.expires+skew
 }
 
-func matchDirectory(s *snapshot, agentURL, keyID string, sigBase, sigBytes []byte, now int64) (engine.SignalResult, bool) {
-	normAgent, agentOrigin := normalizeAgentURL(agentURL)
+// targets reports whether a trusted directory is the one the signature claims: its pinned agent matches
+// the Signature-Agent or, with no pinned agent, it holds the keyid.
+func (d *activeDir) targets(normAgent, agentOrigin, keyID string) bool {
+	if d.agent == "" {
+		return len(d.keys[keyID]) > 0
+	}
+	return normAgent != "" && (normAgent == d.agent || (d.origin != "" && agentOrigin != "" && normAgent == d.origin))
+}
+
+func anyTargeted(dirs []activeDir, normAgent, agentOrigin, keyID string) bool {
+	for i := range dirs {
+		if dirs[i].targets(normAgent, agentOrigin, keyID) {
+			return true
+		}
+	}
+	return false
+}
+
+// matchDirectory checks the signature against the keys of every directory it targets: verified when a
+// key in its own validity window accepts it, expired when only keys past their window do, else invalid.
+func matchDirectory(s *snapshot, normAgent, agentOrigin, keyID string, sigBase, sigBytes []byte, now int64) (engine.SignalResult, outcome) {
 	skew := int64(s.maxClockSkew.Seconds())
+	out := outcomeInvalid
 	for i := range s.dirs {
 		d := &s.dirs[i]
-		if d.agent != "" && (normAgent == "" || (normAgent != d.agent && (d.origin == "" || agentOrigin == "" || normAgent != d.origin))) {
+		if !d.targets(normAgent, agentOrigin, keyID) {
 			continue
 		}
 		for _, key := range d.keys[keyID] {
-			if key.validAt(now, skew) && ed25519.Verify(key.Public, sigBase, sigBytes) {
-				return d.result, true
+			if !ed25519.Verify(key.Public, sigBase, sigBytes) {
+				continue
 			}
+			if key.validAt(now, skew) {
+				return d.result, outcomeVerified
+			}
+			out = outcomeExpired
 		}
 	}
-	return engine.SignalResult{}, false
+	return engine.SignalResult{}, out
 }
 
 // PrepareReload validates cfg, loads local JWK directory files off-thread, and stages remote HTTPS directories.
@@ -235,6 +323,9 @@ func (v *Verifier) buildSnapshotLocked() *snapshot {
 	dirs := make([]activeDir, 0, len(v.cfg.Directories))
 	for _, d := range v.cfg.Directories {
 		res := engine.SignalResult{Tags: []string{"web_bot_auth:verified", "web_bot_auth:" + d.Name}}
+		if v.cfg.SkipDatacenterChallenge {
+			res.Tags = append(res.Tags, "web_bot_auth:skip_datacenter")
+		}
 		if d.Action == "" || d.Action == "allow" {
 			res.ShortCircuit, res.Reason = engine.ActionAllow, "web_bot_auth:"+d.Name
 		}

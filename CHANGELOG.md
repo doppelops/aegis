@@ -4,6 +4,14 @@ All notable changes to Aegis are documented in this file. Format follows [Keep a
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-12
+
+### Added
+
+- Web Bot Auth: a signed request that does not verify is now labelled instead of ignored. `web_bot_auth:invalid` (it names a trusted directory or another host of yours, but is malformed or the signature does not check out), `web_bot_auth:expired` (a genuine signature outside its window, or from a key past its `nbf`/`exp`) and `web_bot_auth:unknown` (well formed, but no trusted directory matches its `Signature-Agent` or `keyid`) join `web_bot_auth:verified`, so rules can act on spoofing attempts and operators can see new bots they have not trusted yet. The labels add no score and block nothing by themselves; signatures with another `tag` (API and webhook signatures) are left alone. `aegis_web_bot_auth_total` gains the `expired` and `unknown` results.
+- Web Bot Auth: `web_bot_auth.skip_datacenter_challenge` (default off) lets verified signed agents, such as ChatGPT Agent running in a cloud, skip the `datacenter-challenge` preset. Forged, expired and unknown signatures are still challenged. The preset now excludes `web_bot_auth:skip_datacenter`, which verified agents carry only when the option is on.
+- Console: Protection, Bot signatures has a "Let verified signed agents skip datacenter challenges" switch and explains the four results; the Datacenter action names the signed bots it still lets through; the rule builder has a "Bot signature" condition (Verified signed bot, Invalid signature, Expired signature, Unknown signing directory).
+
 ## [0.7.0] - 2026-12-11
 
 ### Added
