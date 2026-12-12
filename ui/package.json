@@ -1,7 +1,7 @@
 {
   "name": "aegis-ui",
   "private": true,
-  "version": "0.6.0",
+  "version": "0.7.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -13,6 +13,8 @@
     "@mantine/hooks": "^7.17.8",
     "@mantine/notifications": "^7.17.8",
     "@tabler/icons-react": "^3.31.0",
+    "@tanstack/react-table": "8.21.3",
+    "bowser": "2.15.1",
     "echarts": "^6.1.0",
     "js-yaml": "^5.5.1",
     "react": "^19.0.0",

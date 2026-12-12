@@ -15,6 +15,8 @@ import {
   Text,
   TextInput,
 } from '@mantine/core';
+import { useEffect, useState } from 'react';
+import { api } from '../../api/client';
 import { AegisConfig } from '../../api/configTypes';
 import { FieldLabel } from '../../components/FieldLabel';
 
@@ -24,6 +26,16 @@ interface Props {
 }
 
 export function ScoringPanel({ draft, onChange }: Props) {
+  // How many challenges fired in the last 24 hours (null until known, or if the summary is unavailable).
+  const [issued, setIssued] = useState<number | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    api
+      .getEventSummary({ since: new Date(Date.now() - 24 * 3600_000).toISOString() }, controller.signal)
+      .then((s) => setIssued(s.web.challenged))
+      .catch(() => setIssued(null));
+    return () => controller.abort();
+  }, []);
   const th = draft.scoring.thresholds;
   const pow = draft.scoring.pow_difficulty;
   const lb = draft.scoring.load_backpressure;
@@ -403,6 +415,11 @@ export function ScoringPanel({ draft, onChange }: Props) {
               <Text size="xs" c="dimmed">
                 Checks proof-of-work answers for signs of stock automation tools (Playwright, Puppeteer, Selenium). Start in Observe to inspect traffic before blocking.
               </Text>
+              {issued === 0 && (
+                <Text size="xs" c="orange" mt={4} data-testid="hint-headless-scoring">
+                  Headless checks only run when a visitor solves a challenge: 0 runs so far because no challenges have fired yet (last 24 hours).
+                </Text>
+              )}
             </div>
             <div>
               <Text size="xs" fw={500} mb={4}>

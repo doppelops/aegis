@@ -53,13 +53,13 @@ import {
 } from './api/client';
 import { AegisConfig, configToYAML } from './api/configTypes';
 import { OverviewPage } from './pages/OverviewPage';
-import { EventsPage } from './pages/EventsPage';
+import { EventsPage, EventsPreset } from './pages/EventsPage';
 import { DecisionsPage } from './pages/DecisionsPage';
 import { ExplainPage } from './pages/ExplainPage';
 import { SitesPage, SiteIntent } from './pages/SitesPage';
 import { AgentsPage } from './pages/AgentsPage';
 import { DomainsPage } from './pages/DomainsPage';
-import { PoliciesPage } from './pages/PoliciesPage';
+import { PoliciesPage, RuleSeed } from './pages/PoliciesPage';
 import { ProtectionPage, ProtectionTab } from './pages/ProtectionPage';
 import { ProxyIdentityPage } from './pages/ProxyIdentityPage';
 import { IntegrationsPage, IntegrationsTab } from './pages/IntegrationsPage';
@@ -70,6 +70,9 @@ import { ThemePicker } from './components/ThemePicker';
 import { PasskeysModal } from './components/PasskeysModal';
 import { ThemeId } from './themes';
 import { isCatchAllHosts } from './utils/catchAll';
+import { profileForRoute } from './utils/ruleActions';
+import { ConsoleRoute, TabKey, formatHash, parseHash } from './utils/consoleRoute';
+import type { RuleDraft } from './utils/ruleBuilder';
 import { attentionCount, domainCount, protectedDomains } from './utils/domains';
 import { getPasskeyAssertion, passkeySupported } from './utils/webauthn';
 
@@ -77,20 +80,6 @@ interface AppProps {
   themeId: ThemeId;
   onThemeChange: (id: ThemeId) => void;
 }
-
-type TabKey =
-  | 'overview'
-  | 'events'
-  | 'decisions'
-  | 'explain'
-  | 'agents'
-  | 'sites'
-  | 'domains'
-  | 'profiles'
-  | 'protection'
-  | 'proxy'
-  | 'integrations'
-  | 'yaml';
 
 const MAX_EVENTS = 500;
 
@@ -103,7 +92,9 @@ const OIDC_ERROR_MESSAGES: Record<string, string> = {
 
 export function App({ themeId, onThemeChange }: AppProps) {
   const [opened, { toggle, close }] = useDisclosure();
-  const [tab, setTab] = useState<TabKey>('overview');
+  // The page you are on lives in the address (#events, #protection/feeds) so Back, Forward and Reload work.
+  const [initialRoute] = useState<ConsoleRoute>(() => parseHash(window.location.hash));
+  const [tab, setTab] = useState<TabKey>(initialRoute.tab);
   const [auth, setAuth] = useState<AuthState | null>(null);
   const [loginUsername, setLoginUsername] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
@@ -126,10 +117,11 @@ export function App({ themeId, onThemeChange }: AppProps) {
 
   // Cross-page drill-down state
   const [eventsRouteFilter, setEventsRouteFilter] = useState<string>('all');
-  const [eventsInitialQuery, setEventsInitialQuery] = useState<string | null>(null);
+  const [ruleSeed, setRuleSeed] = useState<RuleSeed | null>(null);
+  const [eventsPreset, setEventsPreset] = useState<EventsPreset | null>(null);
   const [selectedProfile, setSelectedProfile] = useState<string>('default');
-  const [protectionTab, setProtectionTab] = useState<ProtectionTab>('scoring');
-  const [integrationsTab, setIntegrationsTab] = useState<IntegrationsTab>('cloudflare');
+  const [protectionTab, setProtectionTab] = useState<ProtectionTab>(initialRoute.protection);
+  const [integrationsTab, setIntegrationsTab] = useState<IntegrationsTab>(initialRoute.integrations);
   const [siteIntent, setSiteIntent] = useState<SiteIntent>(null);
   const [explainPrefill, setExplainPrefill] = useState<Partial<ExplainRequest> | null>(null);
 
@@ -242,6 +234,31 @@ export function App({ themeId, onThemeChange }: AppProps) {
       setSavingCfg(false);
     }
   };
+
+  // Keep the address in step with the page. Moving to another page adds a history entry; switching tabs
+  // inside the same page (Protection > IP lists) only updates the entry, so Back leaves the page.
+  const lastPage = useRef<TabKey | null>(null);
+  useEffect(() => {
+    const want = formatHash({ tab, protection: protectionTab, integrations: integrationsTab });
+    const url = window.location.pathname + window.location.search + want;
+    const newPage = lastPage.current !== null && lastPage.current !== tab;
+    lastPage.current = tab;
+    if (window.location.hash === want) return;
+    if (newPage) window.history.pushState(null, '', url);
+    else window.history.replaceState(null, '', url);
+  }, [tab, protectionTab, integrationsTab]);
+
+  // Back and Forward (and a hand-edited address) move the Console to that page.
+  useEffect(() => {
+    const onNavigate = () => {
+      const r = parseHash(window.location.hash, { tab, protection: protectionTab, integrations: integrationsTab });
+      setTab(r.tab);
+      setProtectionTab(r.protection);
+      setIntegrationsTab(r.integrations);
+    };
+    window.addEventListener('popstate', onNavigate);
+    return () => window.removeEventListener('popstate', onNavigate);
+  }, [tab, protectionTab, integrationsTab]);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -394,6 +411,17 @@ export function App({ themeId, onThemeChange }: AppProps) {
     setTab('events');
   }, []);
 
+  // A 1-click rule action: open the rule builder, filled in, on the profile the traffic's route really uses.
+  const openRuleBuilder = useCallback(
+    (draft: RuleDraft, routeName?: string) => {
+      const profile = profileForRoute(draftCfg?.server?.proxy?.routes, routeName, !routeName);
+      setSelectedProfile(profile);
+      setRuleSeed({ profile, draft });
+      setTab('profiles');
+    },
+    [draftCfg],
+  );
+
   const openProfile = useCallback((profileName: string) => {
     setSelectedProfile(profileName);
     setTab('profiles');
@@ -489,7 +517,7 @@ export function App({ themeId, onThemeChange }: AppProps) {
                 <InstanceLabel name={auth.instance_name} env={auth.instance_env} host={window.location.host} />
               </Stack>
               <Text size="sm" c="dimmed">
-                Sign in to manage sites, rules, live events, and bans.
+                Sign in to manage routes, rules, live events, and bans.
               </Text>
               {loginErr && (
                 <Alert color="red" variant="light">
@@ -566,7 +594,7 @@ export function App({ themeId, onThemeChange }: AppProps) {
   ];
 
   const sitesNav: { key: TabKey; label: string; icon: React.ReactNode; badge?: number; warning?: string }[] = [
-    { key: 'sites', label: 'Sites', icon: <IconRoute size={18} />, badge: routeNames.length },
+    { key: 'sites', label: 'Routes', icon: <IconRoute size={18} />, badge: routeNames.length },
     {
       key: 'domains',
       label: 'Domains',
@@ -699,7 +727,7 @@ export function App({ themeId, onThemeChange }: AppProps) {
             <Divider my="xs" />
 
             <Text size="xs" fw={700} tt="uppercase" c="dimmed" px="xs" py={4}>
-              Sites
+              Domains &amp; routes
             </Text>
             {renderNav(sitesNav)}
 
@@ -733,9 +761,9 @@ export function App({ themeId, onThemeChange }: AppProps) {
                 setProtectionTab(sub);
                 setTab('protection');
               }}
-              onFilterEvents={(q) => {
+              onFilterEvents={(preset) => {
                 setEventsRouteFilter('all');
-                setEventsInitialQuery(q);
+                setEventsPreset(typeof preset === 'string' ? { query: preset } : preset);
                 setTab('events');
               }}
               onOpenSite={openSite}
@@ -751,13 +779,14 @@ export function App({ themeId, onThemeChange }: AppProps) {
               historyConfig={liveCfg?.events?.history}
               routeFilter={eventsRouteFilter}
               onRouteFilterChange={setEventsRouteFilter}
-              initialQuery={eventsInitialQuery}
-              onConsumeInitialQuery={() => setEventsInitialQuery(null)}
+              initialPreset={eventsPreset}
+              onConsumeInitialPreset={() => setEventsPreset(null)}
               paused={paused}
               onTogglePause={() => setPaused((p) => !p)}
               onClear={() => setEvents([])}
               canWrite={canWrite}
               onQuickBan={handleQuickBan}
+              onRuleAction={openRuleBuilder}
               onTestRequest={openExplainWith}
               onOpenSite={openSite}
               onAddSiteForHost={addSiteForHost}
@@ -806,6 +835,8 @@ export function App({ themeId, onThemeChange }: AppProps) {
               draft={draftCfg}
               onChange={updateDraft}
               onOpenSites={() => setTab('sites')}
+              canWrite={canWrite}
+              onRuleAction={openRuleBuilder}
               onOpenBotSignatures={() => {
                 setProtectionTab('bots');
                 setTab('protection');
@@ -834,6 +865,8 @@ export function App({ themeId, onThemeChange }: AppProps) {
               onValidate={() => void handleValidateDraft()}
               onDiscard={discardDraft}
               onOpenSite={openSite}
+              ruleSeed={ruleSeed}
+              onConsumeRuleSeed={() => setRuleSeed(null)}
             />
           )}
           {tab === 'protection' && (

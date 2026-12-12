@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -101,5 +102,56 @@ func TestEventCountsEndpoint(t *testing.T) {
 		if code, _ := getStatusBody(t, srv.URL+"/api/v1/events/counts?"+q); code != http.StatusBadRequest {
 			t.Fatalf("GET counts?%s = %d, want 400", q, code)
 		}
+	}
+}
+
+func TestEventsEndpointDatacenterAndOutcomeFilters(t *testing.T) {
+	ring, srv := newEventsServer(t)
+	at := time.Date(2026, 12, 9, 15, 0, 0, 0, time.UTC)
+	for _, ev := range []engine.Event{
+		{Kind: engine.EventRequestAllowed, Timestamp: at, Score: 1},
+		{Kind: engine.EventChallengeIssued, Timestamp: at.Add(time.Second), Score: 2, Datacenter: true},
+		{Kind: engine.EventRequestDenied, Timestamp: at.Add(2 * time.Second), Score: 3, Mode: engine.ModeEnforce, UserAgent: "Scrapy/2.11"},
+		{Kind: engine.EventRequestDenied, Timestamp: at.Add(3 * time.Second), Score: 4, Mode: engine.ModeShadow},
+	} {
+		if err := ring.Handle(context.Background(), ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	scores := func(query string) string {
+		t.Helper()
+		code, body := getStatusBody(t, srv.URL+"/api/v1/events?"+query)
+		var resp struct{ Events []engine.Event }
+		if code != http.StatusOK || json.Unmarshal([]byte(body), &resp) != nil {
+			t.Fatalf("GET events?%s = %d %s", query, code, body)
+		}
+		var out []string
+		for _, ev := range resp.Events {
+			out = append(out, strconv.Itoa(ev.Score))
+		}
+		return strings.Join(out, ",")
+	}
+	for query, want := range map[string]string{
+		"datacenter=true":                      "2",
+		"datacenter=false":                     "1,2,3,4",
+		"outcome=stopped":                      "2,3",
+		"outcome=blocked":                      "3",
+		"outcome=challenged":                   "2",
+		"outcome=allowed":                      "1",
+		"datacenter=true&outcome=stopped":      "2",
+		"outcome=stopped&kind=request.denied":  "3",
+		"outcome=blocked&kind=request.allowed": "",
+	} {
+		if got := scores(query); got != want {
+			t.Errorf("events?%s = scores [%s], want [%s]", query, got, want)
+		}
+	}
+	for _, q := range []string{"outcome=bogus", "datacenter=maybe"} {
+		if code, _ := getStatusBody(t, srv.URL+"/api/v1/events?"+q); code != http.StatusBadRequest {
+			t.Errorf("GET events?%s = %d, want 400", q, code)
+		}
+	}
+	if _, body := getStatusBody(t, srv.URL+"/api/v1/events?outcome=blocked"); !strings.Contains(body, `"user_agent":"Scrapy/2.11"`) {
+		t.Errorf("the events API leaves out the user agent: %s", body)
 	}
 }

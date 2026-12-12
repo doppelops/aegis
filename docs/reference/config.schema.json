@@ -457,7 +457,7 @@
           "type": "array"
         },
         "record_requests": {
-          "description": "Keep each request's HTTP method and path (never the query string) on events, to see which pages a rule or the firewall fired on. Off by default because paths can hold identifiers. Applies on reload.",
+          "description": "Keep each request's HTTP method, path (never the query string) and User-Agent on events, to see which pages and clients a rule or the firewall fired on. Off by default because paths and User-Agents can hold identifiers. Applies on reload.",
           "type": "boolean"
         }
       },

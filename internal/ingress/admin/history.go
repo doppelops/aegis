@@ -18,7 +18,7 @@ const (
 	maxCountsWindow     = 31 * 24 * time.Hour
 )
 
-// queryEvents serves GET /api/v1/events with since, until, kind or host (ADR-0011).
+// queryEvents serves GET /api/v1/events with since, until, kind, host, datacenter or outcome (ADR-0011).
 func (h *Handler) queryEvents(w http.ResponseWriter, r *http.Request) {
 	q, err := parseEventQuery(r)
 	if err != nil {
@@ -58,8 +58,30 @@ func parseEventQuery(r *http.Request) (engine.EventQuery, error) {
 			q.Limit = n
 		}
 	}
-	q.Kinds, err = parseKinds(v.Get("kind"))
-	return q, err
+	if q.Kinds, err = parseKinds(v.Get("kind")); err != nil {
+		return q, err
+	}
+	if q.Datacenter, err = parseDatacenter(v.Get("datacenter")); err != nil {
+		return q, err
+	}
+	if o := engine.Outcome(strings.TrimSpace(v.Get("outcome"))); o != "" {
+		if o.Kinds() == nil {
+			return q, errors.New("outcome must be one of stopped, challenged, blocked, dropped, allowed")
+		}
+		q.Outcome = o
+	}
+	return q, nil
+}
+
+// parseDatacenter reads datacenter=true (only datacenter addresses); empty or false means every address.
+func parseDatacenter(raw string) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "false":
+		return false, nil
+	case "true":
+		return true, nil
+	}
+	return false, errors.New("datacenter must be true or false")
 }
 
 // parseKinds reads a comma-separated kind filter; empty means every kind.

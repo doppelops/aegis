@@ -48,12 +48,27 @@ type Event struct {
 	Method    string       `json:"method,omitempty"` // HTTP method, at most MaxEventMethodLen bytes
 	// Path is the canonical request path, never the query string (so tokens passed as query
 	// parameters are not stored), cut at MaxEventPathLen bytes.
-	Path    string `json:"path,omitempty"`
-	Action  Action `json:"action,omitempty"`
-	Mode    Mode   `json:"mode,omitempty"`
-	Score   int    `json:"score"`
-	Reason  string `json:"reason,omitempty"`
-	TokenID string `json:"token_id,omitempty"` // pass-token jti, never the token itself
+	Path string `json:"path,omitempty"`
+	// UserAgent is the request's User-Agent with control characters removed, cut at MaxEventUserAgentLen
+	// bytes. Kept only when events.record_requests is on, like Method and Path.
+	UserAgent string `json:"user_agent,omitempty"`
+	// Referer is the page that linked to the request: scheme, host and path only (no credentials, query
+	// string or fragment), cut at MaxEventRefererLen bytes. Kept only when events.record_requests is on.
+	Referer string `json:"referer,omitempty"`
+	// What was sent back, kept only when events.record_requests is on (like Method and Path).
+	// StatusCode is the HTTP status. LatencyMs is the time from the request arriving to the response
+	// starting (for a proxied request that includes the upstream's wait). ResponseBytes is the body
+	// size Aegis passed on; 0 (omitted) for streams and upgraded connections. ContentType is the base
+	// MIME type only, cut at MaxEventContentTypeLen, without parameters such as the charset.
+	StatusCode    int    `json:"status_code,omitempty"`
+	LatencyMs     int64  `json:"latency_ms,omitempty"`
+	ResponseBytes int64  `json:"response_bytes,omitempty"`
+	ContentType   string `json:"content_type,omitempty"`
+	Action        Action `json:"action,omitempty"`
+	Mode          Mode   `json:"mode,omitempty"`
+	Score         int    `json:"score"`
+	Reason        string `json:"reason,omitempty"`
+	TokenID       string `json:"token_id,omitempty"` // pass-token jti, never the token itself
 	// Datacenter reports that a datacenter feed lists ClientIP (a hosting or cloud network).
 	Datacenter bool `json:"datacenter,omitempty"`
 	// Traffic is what kind of client the request looked like (browser, search-crawler, ai-assistant, ...).
@@ -65,6 +80,10 @@ type Event struct {
 const (
 	MaxEventMethodLen = 16
 	MaxEventPathLen   = 256
+
+	MaxEventUserAgentLen   = 256
+	MaxEventRefererLen     = 256
+	MaxEventContentTypeLen = 64
 )
 
 // EventSink consumes asynchronous lifecycle events off the request hot path.
@@ -101,7 +120,7 @@ func NewEventBus(capacity int, onDrop func(), sinks ...EventSink) *EventBus {
 	return &EventBus{queue: make(chan Event, capacity), done: make(chan struct{}), onDrop: onDrop, sinks: sinks}
 }
 
-// RecordRequests chooses whether published events keep the request method and path. It is safe to
+// RecordRequests chooses whether published events keep the request method, path, User-Agent, Referer and what was sent back. It is safe to
 // call while the bus is in use (a config reload does).
 func (b *EventBus) RecordRequests(on bool) *EventBus {
 	if b != nil {
@@ -110,13 +129,17 @@ func (b *EventBus) RecordRequests(on bool) *EventBus {
 	return b
 }
 
+// RecordsRequests reports whether events keep request details (and so the response details too).
+func (b *EventBus) RecordsRequests() bool { return b != nil && b.keepRequest.Load() }
+
 // Publish enqueues ev without blocking and reports whether it was accepted. A nil bus is a no-op.
 func (b *EventBus) Publish(ev Event) bool {
 	if b == nil {
 		return false
 	}
 	if !b.keepRequest.Load() {
-		ev.Method, ev.Path = "", ""
+		ev.Method, ev.Path, ev.UserAgent, ev.Referer = "", "", "", ""
+		ev.StatusCode, ev.LatencyMs, ev.ResponseBytes, ev.ContentType = 0, 0, 0, ""
 	}
 	if !b.stopped.Load() {
 		select {

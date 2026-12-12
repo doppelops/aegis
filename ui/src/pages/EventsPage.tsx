@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  ActionIcon,
   Alert,
   Badge,
   Button,
   Card,
+  Chip,
   Code,
   Divider,
   Drawer,
@@ -16,7 +16,6 @@ import {
   Select,
   SimpleGrid,
   Stack,
-  Table,
   Text,
   TextInput,
   Tooltip,
@@ -43,7 +42,14 @@ import {
   actionColor,
   api,
   eventKindColor,
+  formatBytes,
 } from '../api/client';
+import { DataTable } from '../components/DataTable';
+import { RuleActionsMenu } from '../components/RuleActionsMenu';
+import type { RuleDraft } from '../utils/ruleBuilder';
+import { OUTCOME_OPTIONS, OutcomeFilter, matchesOutcome } from '../utils/outcome';
+import { parseUserAgent } from '../utils/userAgent';
+import { buildEventColumns, reasonBadge } from './eventsColumns';
 import {
   EventHistoryConfig,
   effectiveAllowedSamplePercent,
@@ -53,6 +59,15 @@ import { EventCountsChart } from '../components/EventCountsChart';
 import { PageHeader } from '../components/PageHeader';
 import { trafficMeta } from '../utils/traffic';
 
+/** A filter the Overview cards open the Events page with. */
+export interface EventsPreset {
+  /** Open on this saved-history window instead of the live buffer. */
+  range?: Exclude<RangePreset, 'live' | 'custom'>;
+  query?: string;
+  outcome?: OutcomeFilter;
+  datacenter?: boolean;
+}
+
 interface Props {
   events: AegisEvent[];
   routeNames: string[];
@@ -61,13 +76,14 @@ interface Props {
   historyConfig?: EventHistoryConfig;
   routeFilter: string;
   onRouteFilterChange: (route: string) => void;
-  initialQuery?: string | null;
-  onConsumeInitialQuery?: () => void;
+  initialPreset?: EventsPreset | null;
+  onConsumeInitialPreset?: () => void;
   paused: boolean;
   onTogglePause: () => void;
   onClear: () => void;
   canWrite: boolean;
   onQuickBan: (ip: string) => void;
+  onRuleAction: (draft: RuleDraft, route?: string) => void;
   onTestRequest: (prefill: Partial<ExplainRequest>) => void;
   onOpenSite: (routeName: string) => void;
   onAddSiteForHost: (host: string) => void;
@@ -106,86 +122,6 @@ function eventDedupKey(ev: AegisEvent): string {
   return `${ev.timestamp}|${ev.kind}|${ev.client_ip ?? ''}|${ev.route ?? ''}|${ev.host ?? ''}|${ev.method ?? ''}|${ev.path ?? ''}|${ev.score}`;
 }
 
-function formatEventTime(iso: string, showDate: boolean): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  if (showDate) {
-    return d.toLocaleString(undefined, {
-      month: 'short',
-      day: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-      hour12: false,
-    });
-  }
-  return d.toLocaleTimeString(undefined, {
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hour12: false,
-  });
-}
-
-function reasonBadge(reason?: string, mode?: string): { color: string; label: string; detail: string } | null {
-  if (!reason) return null;
-  if (reason.startsWith('automation-observed:')) {
-    return { color: 'yellow', label: 'auto (observed)', detail: reason.slice('automation-observed:'.length) };
-  }
-  if (reason.startsWith('automation:')) {
-    return { color: 'red', label: 'auto (blocked)', detail: reason.slice('automation:'.length) };
-  }
-  if (reason.startsWith('waf:')) {
-    return {
-      color: mode === 'shadow' ? 'yellow' : 'red',
-      label: mode === 'shadow' ? 'waf (observed)' : 'waf (blocked)',
-      detail: reason.slice('waf:'.length),
-    };
-  }
-  if (reason.startsWith('trap:')) {
-    return { color: 'grape', label: 'trap', detail: reason.slice('trap:'.length) };
-  }
-  if (reason.startsWith('honeypot:')) {
-    return { color: 'grape', label: 'honeypot', detail: reason.slice('honeypot:'.length).trim() };
-  }
-  return null;
-}
-
-function renderEventReason(reason?: string, mode?: string) {
-  const tag = reasonBadge(reason, mode);
-  if (tag) {
-    const content = (
-      <Group gap={6} wrap="wrap" maw={300}>
-        <Badge size="xs" variant="light" color={tag.color} style={{ flexShrink: 0 }}>
-          {tag.label}
-        </Badge>
-        <Text size="xs" c="dimmed" style={{ overflowWrap: 'anywhere' }}>
-          {tag.detail || '-'}
-        </Text>
-      </Group>
-    );
-    return reason ? (
-      <Tooltip label={reason} withArrow>
-        <span>{content}</span>
-      </Tooltip>
-    ) : (
-      content
-    );
-  }
-  const text = (
-    <Text size="xs" c="dimmed" truncate="end" maw={220}>
-      {reason || '-'}
-    </Text>
-  );
-  return reason ? (
-    <Tooltip label={reason} withArrow>
-      <span>{text}</span>
-    </Tooltip>
-  ) : (
-    text
-  );
-}
-
 export function EventsPage({
   events,
   routeNames,
@@ -194,13 +130,14 @@ export function EventsPage({
   historyConfig,
   routeFilter,
   onRouteFilterChange,
-  initialQuery,
-  onConsumeInitialQuery,
+  initialPreset,
+  onConsumeInitialPreset,
   paused,
   onTogglePause,
   onClear,
   canWrite,
   onQuickBan,
+  onRuleAction,
   onTestRequest,
   onOpenSite,
   onAddSiteForHost,
@@ -217,17 +154,27 @@ export function EventsPage({
   const [query, setQuery] = useState('');
   const [selectedEvent, setSelectedEvent] = useState<AegisEvent | null>(null);
 
+  const [outcomeFilter, setOutcomeFilter] = useState<OutcomeFilter>('all');
+  const [datacenterOnly, setDatacenterOnly] = useState(false);
+
   useEffect(() => {
-    if (!initialQuery) return;
-    if (initialQuery === 'firewall.drop') {
+    if (!initialPreset) return;
+    const { query: q, outcome, datacenter, range } = initialPreset;
+    if (range) {
+      setRangePreset(range);
+      setCustomRangeError(null);
+    }
+    if (q === 'firewall.drop') {
       setKindFilters(['firewall.drop']);
       setQuery('');
     } else {
       setKindFilters([]);
-      setQuery(initialQuery);
+      setQuery(q ?? '');
     }
-    onConsumeInitialQuery?.();
-  }, [initialQuery, onConsumeInitialQuery]);
+    setOutcomeFilter(outcome ?? 'all');
+    setDatacenterOnly(Boolean(datacenter));
+    onConsumeInitialPreset?.();
+  }, [initialPreset, onConsumeInitialPreset]);
 
   // History query state
   const [historyEvents, setHistoryEvents] = useState<AegisEvent[]>([]);
@@ -332,9 +279,13 @@ export function EventsPage({
       host: hostFilter || undefined,
       kinds: kindFilters.length ? kindFilters : undefined,
     };
+    const serverFilters = {
+      outcome: outcomeFilter === 'all' ? undefined : outcomeFilter,
+      datacenter: datacenterOnly || undefined,
+    };
 
     Promise.allSettled([
-      api.queryEvents({ ...commonParams, limit: PAGE_SIZE }, controller.signal),
+      api.queryEvents({ ...commonParams, ...serverFilters, limit: PAGE_SIZE }, controller.signal),
       api.getEventCounts(commonParams, controller.signal),
     ]).then(([evRes, cntRes]) => {
       if (!active) return;
@@ -366,7 +317,7 @@ export function EventsPage({
       active = false;
       controller.abort();
     };
-  }, [isLive, rangePreset, appliedCustom, hostFilter, kindFilters, refreshTick]);
+  }, [isLive, rangePreset, appliedCustom, hostFilter, kindFilters, outcomeFilter, datacenterOnly, refreshTick]);
 
   const handleRangeChange = (next: RangePreset) => {
     setRangePreset(next);
@@ -421,6 +372,8 @@ export function EventsPage({
         until: oldest.timestamp,
         host: hostFilter || undefined,
         kinds: kindFilters.length ? kindFilters : undefined,
+        outcome: outcomeFilter === 'all' ? undefined : outcomeFilter,
+        datacenter: datacenterOnly || undefined,
         limit: PAGE_SIZE,
       });
       const olderBatch = (res.events ?? []).slice().reverse();
@@ -456,7 +409,7 @@ export function EventsPage({
       if (ev.route) names.add(ev.route);
     }
     return [
-      { value: 'all', label: 'All sites' },
+      { value: 'all', label: 'All routes' },
       ...Array.from(names)
         .sort()
         .map((n) => ({ value: n, label: n })),
@@ -489,6 +442,8 @@ export function EventsPage({
       if (routeFilter !== 'all' && ev.route !== routeFilter) return false;
       if (isLive && targetHost && (ev.host ?? '').toLowerCase() !== targetHost) return false;
       if (isLive && kindSet && !kindSet.has(ev.kind)) return false;
+      if (isLive && datacenterOnly && !ev.datacenter) return false;
+      if (isLive && !matchesOutcome(ev, outcomeFilter)) return false;
       if (!q) return true;
       if (q.startsWith('country:')) {
         const want = q.slice('country:'.length).trim();
@@ -503,7 +458,9 @@ export function EventsPage({
         (ev.route ?? '').toLowerCase().includes(q) ||
         (ev.reason ?? '').toLowerCase().includes(q) ||
         (ev.path ?? '').toLowerCase().includes(q) ||
+        (q.length >= 3 && ((ev.content_type ?? '').toLowerCase().includes(q) || (ev.user_agent ?? '').toLowerCase().includes(q) || (ev.referer ?? '').toLowerCase().includes(q))) ||
         (q.length >= 3 && trafficMeta(ev.traffic ?? '').label.toLowerCase().includes(q)) ||
+        (q.length >= 3 && `${parseUserAgent(ev.user_agent).browser} ${parseUserAgent(ev.user_agent).platform}`.toLowerCase().includes(q)) ||
         (ev.ja4 ?? '').toLowerCase().includes(q) ||
         (ev.country ?? '').toLowerCase() === q ||
         (ev.asn ? `as${ev.asn}` : '').includes(q) ||
@@ -511,14 +468,16 @@ export function EventsPage({
         (q.length >= 4 && ev.kind.toLowerCase().includes(q))
       );
     });
-  }, [sourceEvents, routeFilter, isLive, hostFilter, kindFilters, query]);
+  }, [sourceEvents, routeFilter, isLive, hostFilter, kindFilters, datacenterOnly, outcomeFilter, query]);
 
-  const hasActiveFilters = Boolean(query.trim() || hostFilter || routeFilter !== 'all' || kindFilters.length > 0);
+  const hasActiveFilters = Boolean(query.trim() || hostFilter || routeFilter !== 'all' || kindFilters.length > 0 || outcomeFilter !== 'all' || datacenterOnly);
   const clearAllFilters = () => {
     setQuery('');
     setHostFilter(null);
     onRouteFilterChange('all');
     setKindFilters([]);
+    setOutcomeFilter('all');
+    setDatacenterOnly(false);
   };
 
   const showDateInTable = useMemo(() => {
@@ -528,6 +487,10 @@ export function EventsPage({
   }, [isLive, rangePreset, filtered]);
 
   const visibleRows = isLive ? filtered.slice(0, 200) : filtered;
+  const columns = useMemo(
+    () => buildEventColumns({ showDate: showDateInTable, catchAllRoutes, canWrite, onQuickBan, onRule: onRuleAction }),
+    [showDateInTable, catchAllRoutes, canWrite, onQuickBan, onRuleAction],
+  );
 
   return (
     <Stack gap="md">
@@ -624,10 +587,25 @@ export function EventsPage({
       />
 
       <Card withBorder padding="sm">
+        <Group gap="sm" wrap="wrap" align="center" mb="xs">
+          <SegmentedControl
+            size="xs"
+            aria-label="Outcome"
+            value={outcomeFilter}
+            onChange={(v) => setOutcomeFilter(v as OutcomeFilter)}
+            data={OUTCOME_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
+          />
+          <Chip size="xs" variant="light" checked={datacenterOnly} onChange={setDatacenterOnly} color="violet">
+            Datacenter only
+          </Chip>
+          <Text size="xs" c="dimmed">
+            {OUTCOME_OPTIONS.find((o) => o.value === outcomeFilter)?.tip}
+          </Text>
+        </Group>
         <Group gap="sm" wrap="wrap" align="center">
           <TextInput
             style={{ flex: 1, minWidth: 200 }}
-            placeholder="Search IP, ASN, org, client type, datacenter, JA4, country, or reason..."
+            placeholder="Search IP, ASN, org, client type, User-Agent, datacenter, JA4, country, or reason..."
             leftSection={<IconSearch size={16} />}
             value={query}
             onChange={(e) => setQuery(e.currentTarget.value)}
@@ -695,144 +673,13 @@ export function EventsPage({
           </Text>
         ) : (
           <Stack gap="sm">
-            <Table.ScrollContainer minWidth={960}>
-              <Table striped highlightOnHover verticalSpacing="xs" horizontalSpacing="xs">
-                <Table.Thead>
-                  <Table.Tr>
-                    <Table.Th>Time</Table.Th>
-                    <Table.Th>Event</Table.Th>
-                    <Table.Th>Domain</Table.Th>
-                    <Table.Th>Client IP</Table.Th>
-                    <Table.Th>ASN / Geo</Table.Th>
-                    <Table.Th>Site</Table.Th>
-                    <Table.Th>Action</Table.Th>
-                    <Table.Th>Score</Table.Th>
-                    <Table.Th>Reason</Table.Th>
-                    <Table.Th w={60}>Ban</Table.Th>
-                  </Table.Tr>
-                </Table.Thead>
-                <Table.Tbody>
-                  {visibleRows.map((ev, idx) => {
-                    const isCatchAll = Boolean(ev.route && catchAllRoutes.includes(ev.route));
-                    return (
-                      <Table.Tr
-                        key={ev._seq ?? `${eventDedupKey(ev)}-${idx}`}
-                        style={{ cursor: 'pointer' }}
-                        onClick={() => setSelectedEvent(ev)}
-                      >
-                        <Table.Td style={{ whiteSpace: 'nowrap' }}>
-                          <Tooltip label={new Date(ev.timestamp).toLocaleString()} withArrow>
-                            <Text size="xs" ff="monospace" c="dimmed">
-                              {formatEventTime(ev.timestamp, showDateInTable)}
-                            </Text>
-                          </Tooltip>
-                        </Table.Td>
-                        <Table.Td>
-                          <Badge size="xs" color={eventKindColor(ev.kind)} variant="light" style={{ minWidth: 'max-content' }}>
-                            {ev.kind}
-                          </Badge>
-                        </Table.Td>
-                        <Table.Td>
-                          {ev.host ? <Code>{ev.host}</Code> : <Text size="xs" c="dimmed">-</Text>}
-                          {ev.path && (
-                            <Tooltip label={`${ev.method ?? ''} ${ev.path}`.trim()} withArrow>
-                              <Text size="xs" c="dimmed" ff="monospace" truncate="end" maw={220}>
-                                {ev.method ? `${ev.method} ` : ''}
-                                {ev.path}
-                              </Text>
-                            </Tooltip>
-                          )}
-                        </Table.Td>
-                        <Table.Td style={{ whiteSpace: 'nowrap' }}>
-                          <Code>{ev.client_ip || '-'}</Code>
-                        </Table.Td>
-                        <Table.Td style={{ whiteSpace: 'nowrap' }}>
-                          <Group gap={5} wrap="nowrap">
-                            <Text size="xs" c="dimmed" ff="monospace">
-                              {ev.asn ? `AS${ev.asn}` : '-'}
-                            </Text>
-                            {ev.asn_org && (
-                              <Tooltip label={ev.asn_org} withArrow>
-                                <Text size="xs" c="dimmed" truncate="end" maw={120}>
-                                  {ev.asn_org}
-                                </Text>
-                              </Tooltip>
-                            )}
-                            {ev.datacenter && (
-                              <Badge size="xs" variant="light" color="violet" style={{ flexShrink: 0 }}>
-                                DC
-                              </Badge>
-                            )}
-                            {ev.traffic && ev.traffic !== 'unknown' && (
-                              <Tooltip label={trafficMeta(ev.traffic).tip} withArrow multiline w={240}>
-                                <Badge size="xs" variant="light" color={trafficMeta(ev.traffic).color} style={{ flexShrink: 0 }}>
-                                  {trafficMeta(ev.traffic).label}
-                                </Badge>
-                              </Tooltip>
-                            )}
-                            {ev.country && (
-                              <Text size="xs" c="dimmed">
-                                {ev.country}
-                              </Text>
-                            )}
-                          </Group>
-                        </Table.Td>
-                        <Table.Td style={{ whiteSpace: 'nowrap' }}>
-                          <Group gap={4} wrap="nowrap">
-                            <Text size="xs">{ev.route || '-'}</Text>
-                            {isCatchAll && (
-                              <Badge size="xs" color="orange" variant="light" style={{ minWidth: 'max-content' }}>
-                                catch-all
-                              </Badge>
-                            )}
-                          </Group>
-                        </Table.Td>
-                        <Table.Td>
-                          {ev.action ? (
-                            <Badge size="xs" color={actionColor(ev.action)} variant="outline" style={{ minWidth: 'max-content' }}>
-                              {ev.action}
-                            </Badge>
-                          ) : (
-                            <Text size="xs" c="dimmed">-</Text>
-                          )}
-                          {ev.mode === 'shadow' && ev.kind === 'request.denied' && (
-                            <Tooltip label="Watch only: this request was let through. It is also listed as allowed." withArrow>
-                              <Badge size="xs" color="yellow" variant="light" ml={4} style={{ minWidth: 'max-content' }}>
-                                watch only
-                              </Badge>
-                            </Tooltip>
-                          )}
-                        </Table.Td>
-                        <Table.Td>
-                          <Text size="xs" fw={600}>
-                            {ev.score}
-                          </Text>
-                        </Table.Td>
-                        <Table.Td>{renderEventReason(ev.reason, ev.mode)}</Table.Td>
-                        <Table.Td onClick={(e) => e.stopPropagation()}>
-                          {ev.client_ip && (
-                            <Tooltip label={canWrite ? `Ban ${ev.client_ip} for 1h` : 'Read-only mode'} withArrow>
-                              <span>
-                                <ActionIcon
-                                  size="sm"
-                                  variant="subtle"
-                                  color="red"
-                                  disabled={!canWrite}
-                                  onClick={() => onQuickBan(ev.client_ip!)}
-                                  aria-label={`Ban ${ev.client_ip}`}
-                                >
-                                  <IconBan size={15} />
-                                </ActionIcon>
-                              </span>
-                            </Tooltip>
-                          )}
-                        </Table.Td>
-                      </Table.Tr>
-                    );
-                  })}
-                </Table.Tbody>
-              </Table>
-            </Table.ScrollContainer>
+            <DataTable
+              id="events"
+              data={visibleRows}
+              columns={columns}
+              getRowId={(ev, idx) => `${ev._seq ?? eventDedupKey(ev)}-${idx}`}
+              onRowClick={setSelectedEvent}
+            />
 
             {!isLive && (
               <Group justify="space-between" align="center" pt="xs">
@@ -913,8 +760,35 @@ export function EventsPage({
                     </Code>
                   </div>
                 )}
+                {selectedEvent.user_agent && (
+                  <div style={{ gridColumn: '1 / -1' }}>
+                    <Text size="xs" c="dimmed">User-Agent</Text>
+                    <Code style={{ overflowWrap: 'anywhere' }}>{selectedEvent.user_agent}</Code>
+                  </div>
+                )}
+                {selectedEvent.status_code ? (
+                  <div style={{ gridColumn: '1 / -1' }}>
+                    <Text size="xs" c="dimmed">Response</Text>
+                    <Code style={{ overflowWrap: 'anywhere' }}>
+                      {[
+                        String(selectedEvent.status_code),
+                        selectedEvent.content_type,
+                        selectedEvent.response_bytes ? formatBytes(selectedEvent.response_bytes) : undefined,
+                        selectedEvent.latency_ms !== undefined ? `${selectedEvent.latency_ms} ms to first byte` : undefined,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </Code>
+                  </div>
+                ) : null}
+                {selectedEvent.referer && (
+                  <div style={{ gridColumn: '1 / -1' }}>
+                    <Text size="xs" c="dimmed">Referer</Text>
+                    <Code style={{ overflowWrap: 'anywhere' }}>{selectedEvent.referer}</Code>
+                  </div>
+                )}
                 <div>
-                  <Text size="xs" c="dimmed">Site</Text>
+                  <Text size="xs" c="dimmed">Route</Text>
                   <Group gap={4}>
                     <Text size="xs">{selectedEvent.route || '-'}</Text>
                     {selectedEvent.route && catchAllRoutes.includes(selectedEvent.route) && (
@@ -1046,6 +920,18 @@ export function EventsPage({
                   Test in simulator
                 </Button>
               )}
+              <RuleActionsMenu
+                asButton
+                asn={selectedEvent.asn}
+                userAgent={selectedEvent.user_agent}
+                path={selectedEvent.path}
+                disabled={!canWrite}
+                onRule={(d) => {
+                  const route = selectedEvent.route;
+                  setSelectedEvent(null);
+                  onRuleAction(d, route);
+                }}
+              />
               {selectedEvent.host && selectedEvent.route && catchAllRoutes.includes(selectedEvent.route) && (
                 <Button
                   size="xs"

@@ -100,7 +100,13 @@ func (h *Handler) handleSiteCheck(w http.ResponseWriter, r *http.Request, st api
 		writeJSONError(w, http.StatusServiceUnavailable, "site check unavailable")
 		return
 	}
-	res := SiteCheckResult{Host: host, Route: route, URL: h.checkURL(host, st.cfg.Challenge.PathPrefix+"/check") + "?n=" + nonce, Problems: []string{}}
+	// The check request goes to the challenge path, so the route that should answer is the one that serves
+	// that path, not necessarily the first route listing the host (a path-scoped /mcp/* route may come first).
+	checkPath := st.cfg.Challenge.PathPrefix + "/check"
+	if serving, ok := st.cfg.RouteForRequest(host, checkPath); ok {
+		route = serving
+	}
+	res := SiteCheckResult{Host: host, Route: route, URL: h.checkURL(host, checkPath) + "?n=" + nonce, Problems: []string{}}
 	ctx, cancel := context.WithTimeout(r.Context(), siteCheckTimeout)
 	defer cancel()
 	h.fetchCheck(ctx, &res, nonce)

@@ -16,21 +16,37 @@ type crawlerRule struct {
 	score  int
 	reason string
 	tags   []string // precomputed 1-element static slice for 0-alloc SignalResult
+	// impersonate: a request claiming this crawler's User-Agent from outside its ranges is scored.
+	// Without it the rule only recognizes the real crawler.
+	impersonate bool
+	// verified holds, for each feed kind mask that includes the safelist, the result for a request that
+	// claims this crawler's User-Agent from inside its ranges: the mask's own tags plus the crawler_verified tag.
+	verified *[16]engine.SignalResult
 }
 
-func newCrawlerRule(preset, uaToken string, prefixes []netip.Prefix, score int) crawlerRule {
+func newCrawlerRule(preset, uaToken string, prefixes []netip.Prefix, score int, impersonate bool) crawlerRule {
 	rs := make([]ipRange, len(prefixes))
 	for i, p := range prefixes {
 		rs[i] = prefixRange(p)
 	}
 	reason := "crawler_impersonation:" + preset
+	verified := new([16]engine.SignalResult)
+	for m := KindMask(1); m < 16; m++ {
+		if m&KindSafelist != 0 {
+			r := resultsByMask[m]
+			r.Tags = append(slices.Clone(r.Tags), engine.CrawlerVerifiedTagPrefix+preset)
+			verified[m] = r
+		}
+	}
 	return crawlerRule{
-		preset: preset,
-		ua:     uaToken,
-		ranges: mergeRanges(rs),
-		score:  score,
-		reason: reason,
-		tags:   []string{reason},
+		preset:      preset,
+		ua:          uaToken,
+		ranges:      mergeRanges(rs),
+		score:       score,
+		reason:      reason,
+		tags:        []string{reason},
+		impersonate: impersonate,
+		verified:    verified,
 	}
 }
 
@@ -61,7 +77,7 @@ func (t *Table) checkImpersonation(ip netip.Addr, ua string) (crawlerRule, bool)
 	var found bool
 	for i := range t.crawlers {
 		c := &t.crawlers[i]
-		if !containsFoldASCII(ua, c.ua) || containsIP(c.ranges, u) {
+		if !c.impersonate || !containsFoldASCII(ua, c.ua) || containsIP(c.ranges, u) {
 			continue
 		}
 		if !found || c.score > best.score {
@@ -69,6 +85,18 @@ func (t *Table) checkImpersonation(ip netip.Addr, ua string) (crawlerRule, bool)
 		}
 	}
 	return best, found
+}
+
+// verifiedCrawler returns the crawler whose User-Agent token ua claims and whose published ranges hold
+// ip: a request from the real crawler.
+func (t *Table) verifiedCrawler(ip netip.Addr, ua string) (*crawlerRule, bool) {
+	u := ip.Unmap()
+	for i := range t.crawlers {
+		if c := &t.crawlers[i]; containsFoldASCII(ua, c.ua) && containsIP(c.ranges, u) {
+			return c, true
+		}
+	}
+	return nil, false
 }
 
 func mergeImpersonation(base engine.SignalResult, imp crawlerRule) engine.SignalResult {
@@ -93,14 +121,14 @@ func mergeImpersonation(base engine.SignalResult, imp crawlerRule) engine.Signal
 func buildCrawlerRules(remotes map[string]*remoteFeed) []crawlerRule {
 	var rules []crawlerRule
 	for _, rf := range remotes {
-		if rf.preset == "" || rf.cfg.ImpersonationCheck != "score" || rf.cfg.ImpersonationScore <= 0 || len(rf.prefixes) == 0 {
+		if rf.preset == "" || len(rf.prefixes) == 0 {
 			continue
 		}
 		uaMatch, ok := config.FeedPresetUAMatch(rf.preset)
 		if !ok {
 			continue
 		}
-		rules = append(rules, newCrawlerRule(rf.preset, uaMatch, rf.prefixes, rf.cfg.ImpersonationScore))
+		rules = append(rules, newCrawlerRule(rf.preset, uaMatch, rf.prefixes, rf.cfg.ImpersonationScore, rf.cfg.ImpersonationCheck == "score" && rf.cfg.ImpersonationScore > 0))
 	}
 	slices.SortFunc(rules, func(a, b crawlerRule) int { return cmp.Compare(a.preset, b.preset) })
 	return rules

@@ -1,6 +1,7 @@
 package feeds_test
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/netip"
@@ -39,7 +40,9 @@ type crawlerImpersonationCase struct {
 }
 
 var crawlerImpersonationCases = []crawlerImpersonationCase{
-	{"real Googlebot IP from feed is safelisted", "66.249.66.1", "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)", engine.ActionAllow, 0, "feed:safelist", []string{"feed:safelist"}},
+	{"real Googlebot IP from feed is safelisted", "66.249.66.1", "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)", engine.ActionAllow, 0, "feed:safelist", []string{"feed:safelist", "crawler_verified:googlebot"}},
+	{"real Applebot IP and UA is verified as applebot", "17.58.1.1", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_5) AppleWebKit/605.1.15 (Applebot/0.1)", engine.ActionAllow, 0, "feed:safelist", []string{"feed:safelist", "crawler_verified:applebot"}},
+	{"a browser UA from a crawler IP is safelisted but not verified", "66.249.66.1", "Mozilla/5.0 (X11; Linux x86_64) Chrome/131.0.0.0 Safari/537.36", engine.ActionAllow, 0, "feed:safelist", []string{"feed:safelist"}},
 	{"fake Googlebot UA from residential IP reaches PoW", "198.51.100.99", "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)", engine.ActionPoW, config.DefaultCrawlerImpersonationScore, "crawler_impersonation:googlebot", []string{"crawler_impersonation:googlebot"}},
 	{"case-insensitive fake Bingbot UA reaches PoW", "198.51.100.99", "Mozilla/5.0 (compatible; BingBot/2.0; +http://www.bing.com/bingbot.htm)", engine.ActionPoW, config.DefaultCrawlerImpersonationScore, "crawler_impersonation:bingbot", []string{"crawler_impersonation:bingbot"}},
 	{"fake Applebot UA reaches PoW", "198.51.100.99", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_5) AppleWebKit/605.1.15 (Applebot/0.1)", engine.ActionPoW, config.DefaultCrawlerImpersonationScore, "crawler_impersonation:applebot", []string{"crawler_impersonation:applebot"}},
@@ -210,5 +213,48 @@ func TestCrawlerImpersonationZeroAllocs(t *testing.T) {
 		if allocs != 0 {
 			t.Errorf("case %d (%s, %q): allocs = %.1f, want 0", i, snap.Meta.ClientIP, snap.Meta.UserAgent, allocs)
 		}
+	}
+}
+
+// The verified tag does not depend on scoring impersonation: with the check off, the real crawler is
+// still recognized and a fake one is not penalized.
+func TestVerifiedCrawlerWithImpersonationCheckOff(t *testing.T) {
+	client := mockPresetHTTPClient(map[string]string{
+		"https://developers.google.com/static/search/apis/ipranges/googlebot.json": `{"prefixes":[{"ipv4Prefix":"66.249.64.0/19"}]}`,
+	}, nil)
+	st, err := feeds.NewWithOptions([]config.FeedConfig{{Preset: "googlebot", ImpersonationCheck: "off"}}, feeds.Options{HTTPClient: client})
+	if err != nil {
+		t.Fatalf("feeds.NewWithOptions: %v", err)
+	}
+	st.SyncOnce(t.Context())
+	eval := func(ip string) engine.SignalResult {
+		t.Helper()
+		res, err := st.Evaluate(t.Context(), &engine.EvalSnapshot{Meta: engine.RequestMeta{ClientIP: netip.MustParseAddr(ip), UserAgent: "Googlebot/2.1"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	if got := eval("66.249.66.1").Tags; !slices.Equal(got, []string{"feed:safelist", "crawler_verified:googlebot"}) {
+		t.Errorf("real Googlebot tags = %v", got)
+	}
+	if res := eval("198.51.100.99"); res.ScoreDelta != 0 || len(res.Tags) != 0 {
+		t.Errorf("fake Googlebot with the check off = %+v, want no signal", res)
+	}
+}
+
+// Evaluating a verified crawler allocates nothing (the results are built when the feeds load).
+func TestVerifiedCrawlerEvaluateDoesNotAllocate(t *testing.T) {
+	client := mockPresetHTTPClient(map[string]string{
+		"https://developers.google.com/static/search/apis/ipranges/googlebot.json": `{"prefixes":[{"ipv4Prefix":"66.249.64.0/19"}]}`,
+	}, nil)
+	st, err := feeds.NewWithOptions([]config.FeedConfig{{Preset: "googlebot"}}, feeds.Options{HTTPClient: client})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.SyncOnce(t.Context())
+	snap := &engine.EvalSnapshot{Meta: engine.RequestMeta{ClientIP: netip.MustParseAddr("66.249.66.1"), UserAgent: "Mozilla/5.0 (compatible; Googlebot/2.1)"}}
+	if n := testing.AllocsPerRun(100, func() { _, _ = st.Evaluate(context.Background(), snap) }); n != 0 {
+		t.Errorf("allocations = %v, want 0", n)
 	}
 }

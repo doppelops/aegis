@@ -398,11 +398,20 @@ func (h *History) view(f func(tx *bolt.Tx) error) error {
 
 // QueryEvents returns the newest events matching q, oldest first.
 func (h *History) QueryEvents(ctx context.Context, q engine.EventQuery) ([]engine.Event, error) {
+	kinds, none := q.KindFilter()
+	if none {
+		return nil, nil
+	}
+	return h.scanEvents(ctx, q, kinds)
+}
+
+// scanEvents reads the newest events of the given kinds that match q.
+func (h *History) scanEvents(ctx context.Context, q engine.EventQuery, kinds []engine.EventKind) ([]engine.Event, error) {
 	limit := clampLimit(q.Limit)
 	var out []engine.Event
 	err := h.view(func(tx *bolt.Tx) error {
-		web := newStream(tx.Bucket(eventsBucket), wants(q.Kinds, false), q.Until)
-		ingested := newStream(tx.Bucket(ingestedBucket), wants(q.Kinds, true), q.Until)
+		web := newStream(tx.Bucket(eventsBucket), wants(kinds, false), q.Until)
+		ingested := newStream(tx.Bucket(ingestedBucket), wants(kinds, true), q.Until)
 		since := eventKey(q.Since, 0)
 		for k, v := newest(web, ingested); k != nil && len(out) < limit; k, v = newest(web, ingested) {
 			if !q.Since.IsZero() && bytes.Compare(k, since) < 0 {

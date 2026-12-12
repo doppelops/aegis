@@ -348,14 +348,15 @@ export function EventHistoryPanel({ draft, canPrune = false, onChange, onEventsP
       <Card withBorder padding="md">
         <Group justify="space-between" align="flex-start" wrap="wrap" gap="sm">
           <div>
-            <Text fw={600}>Request method &amp; path</Text>
+            <Text fw={600}>Request details</Text>
             <Text size="xs" c="dimmed">
-              Show which page each event was for, for example <Code>GET /checkout</Code>. The query string (everything after <Code>?</Code>) is
-              never kept. Off by default because a path can contain names or other identifiers. Applies immediately on Save &amp; Apply.
+              Show which page and which client each event was for: the method and path (for example <Code>GET /checkout</Code>), the
+              User-Agent and the page that linked to it (the referrer). The query string (everything after <Code>?</Code>) is never kept.
+              Off by default because these can contain names or other identifiers. Applies immediately on Save &amp; Apply.
             </Text>
           </div>
           <Switch
-            label="Record request method & path"
+            label="Record request details (method, path, User-Agent, referrer)"
             checked={Boolean(draft.events?.record_requests)}
             onChange={(e) => {
               const v = e.currentTarget.checked;

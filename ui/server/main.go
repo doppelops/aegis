@@ -751,12 +751,18 @@ func (s *server) serveStatic(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	clean := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
-	if clean != "" {
+	if clean != "" && clean != "index.html" {
 		if info, err := s.staticRoot.Stat(clean); err == nil && info.Mode().IsRegular() {
+			// Vite names everything under assets/ by its content hash, so it never changes.
+			if strings.HasPrefix(clean, "assets/") {
+				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			}
 			http.ServeFileFS(w, r, s.staticRoot.FS(), clean)
 			return
 		}
 	}
+	// The page itself must be re-checked every time: after an upgrade a cached copy would load old assets.
+	w.Header().Set("Cache-Control", "no-cache")
 	http.ServeFileFS(w, r, s.staticRoot.FS(), "index.html")
 }
 

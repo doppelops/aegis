@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/doppelops/aegis/internal/ingress"
 	"github.com/doppelops/aegis/internal/telemetry"
@@ -112,5 +113,53 @@ func TestNewEventKeepsMethodAndPathWithoutQuery(t *testing.T) {
 		if ev.Method != tt.wantMethod || ev.Path != tt.wantPath {
 			t.Errorf("%s: method=%q path=%q, want %q and %q", tt.name, ev.Method, ev.Path, tt.wantMethod, tt.wantPath)
 		}
+	}
+}
+
+func TestNewEventKeepsCleanUserAgentAndReferer(t *testing.T) {
+	long := strings.Repeat("é", 300) // two bytes each: the cut must not split a character
+	for _, tc := range []struct {
+		name, ua, ref, wantUA, wantRef string
+	}{
+		{"plain", "curl/8.5", "https://example.net/a/b", "curl/8.5", "https://example.net/a/b"},
+		{"control characters are removed", "evil\r\nUA\x1b[31m", "", "evilUA[31m", ""},
+		{"query, fragment and credentials are never kept", "x", "https://user:pw@example.net/p?token=abc#frag", "x", "https://example.net/p"},
+		{"a referer that is not an http URL is dropped", "x", "javascript:alert(1)", "x", ""},
+		{"a relative referer is dropped", "x", "/just/a/path?q=1", "x", ""},
+		{"an unparsable referer is dropped", "x", "https://exa mple.net/%zz", "x", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			meta := engine.RequestMeta{UserAgent: tc.ua, Headers: http.Header{}}
+			if tc.ref != "" {
+				meta.Headers.Set("Referer", tc.ref)
+			}
+			ev := ingress.NewEvent(engine.EventRequestAllowed, meta, engine.Decision{}, "")
+			if ev.UserAgent != tc.wantUA || ev.Referer != tc.wantRef {
+				t.Errorf("user agent %q, referer %q; want %q, %q", ev.UserAgent, ev.Referer, tc.wantUA, tc.wantRef)
+			}
+		})
+	}
+	ev := ingress.NewEvent(engine.EventRequestAllowed, engine.RequestMeta{UserAgent: long}, engine.Decision{}, "")
+	if len(ev.UserAgent) > engine.MaxEventUserAgentLen || !utf8.ValidString(ev.UserAgent) || ev.UserAgent == "" {
+		t.Errorf("a long User-Agent became %d bytes (valid UTF-8: %v), want a valid cut of at most %d", len(ev.UserAgent), utf8.ValidString(ev.UserAgent), engine.MaxEventUserAgentLen)
+	}
+}
+
+func TestWithResponseKeepsOnlyTheBaseContentType(t *testing.T) {
+	for in, want := range map[string]string{
+		"text/html; charset=utf-8":      "text/html",
+		"  Application/JSON ":           "application/json",
+		"":                              "",
+		"text/plain\r\nSet-Cookie: x=1": "text/plainset-cookie: x=1", // control characters removed, never a header
+		strings.Repeat("a", 200):        strings.Repeat("a", engine.MaxEventContentTypeLen),
+	} {
+		got := ingress.WithResponse(engine.Event{}, ingress.Response{Status: 200, ContentType: in}).ContentType
+		if got != want {
+			t.Errorf("content type %q became %q, want %q", in, got, want)
+		}
+	}
+	ev := ingress.WithResponse(engine.Event{}, ingress.Response{Status: 404, Latency: 1500 * time.Microsecond, Bytes: -5})
+	if ev.StatusCode != 404 || ev.LatencyMs != 1 || ev.ResponseBytes != 0 {
+		t.Errorf("event = %+v, want 404, 1ms and no negative size", ev)
 	}
 }

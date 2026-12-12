@@ -41,6 +41,8 @@ GitHub Actions (`.github/workflows/ci.yml`) runs three parallel jobs on every pu
    - CI runs `-fuzztime=3s` per target on pushes to `main`.
 5. **Docs drift and link checks:**
    - `make docs-drift` runs `go generate ./...` and fails if `docs/` differs, keeping [config.md](reference/config.md), [config.schema.json](reference/config.schema.json), [cli.md](reference/cli.md), [metrics.md](reference/metrics.md), and [openapi.yaml](reference/openapi.yaml) in sync with code.
+   - `make parity-check` (`go run ./tests/parity`, also run by `go test ./...`) compares the engine's policy presets, feed presets, trap presets, top-level config sections and Control API routes with the Console source (`ui/src`) and fails when one has no Console control. Something deliberately YAML-only or CLI-only gets a one-line reason in `tests/parity/allowlist.json`. It also flags Console code that writes `profiles.default`, because a site can use any profile.
+   - `make test-e2e` (`tests/e2e`, Playwright with its own `package.json`) starts the real `aegis` and `aegis-ui` plus a local origin on free localhost ports, using a non-default profile (`mysite`), and drives the Console in headless Chromium: Datacenter action, solving a real proof of work, a deny rule, MCP calls, Watch only vs Enforce, and an errors-free pass over every page. It checks the whole loop (Console click, API save, real proxy decision, Console numbers), not just that the page builds. It needs no internet. In CI it runs as the `e2e` job.
    - `lychee --offline` checks internal markdown links across `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `CHANGELOG.md`, and `docs/`.
 6. **Security, packaging, and cross-build checks:**
    - `govulncheck ./...` fails on reachable vulnerabilities.

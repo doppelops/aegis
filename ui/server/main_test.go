@@ -492,3 +492,39 @@ func TestReadOnlyConsoleCanReadAgentsSummary(t *testing.T) {
 		t.Fatal("a read-only console session must not write")
 	}
 }
+
+func TestStaticCacheHeaders(t *testing.T) {
+	staticDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(staticDir, "assets"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{"index.html": "<html>aegis-ui</html>", "assets/app-abc123.js": "console.log(1)", "favicon.svg": "<svg/>"} {
+		if err := os.WriteFile(filepath.Join(staticDir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	srv, err := newServer(config{listen: "127.0.0.1:9095", aegisAddr: "http://127.0.0.1:9090", staticDir: staticDir, password: "op-pass-123"}, nil)
+	if err != nil {
+		t.Fatalf("newServer: %v", err)
+	}
+	defer func() { _ = srv.Close() }()
+
+	cases := []struct{ name, path, wantCache string }{
+		{"root page", "/", "no-cache"},
+		{"single-page fallback", "/some/console/route", "no-cache"},
+		{"hashed asset", "/assets/app-abc123.js", "public, max-age=31536000, immutable"},
+		{"other static file", "/favicon.svg", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:9095"+tc.path, nil))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("GET %s = %d, want 200", tc.path, rec.Code)
+			}
+			if got := rec.Header().Get("Cache-Control"); got != tc.wantCache {
+				t.Fatalf("GET %s Cache-Control = %q, want %q", tc.path, got, tc.wantCache)
+			}
+		})
+	}
+}

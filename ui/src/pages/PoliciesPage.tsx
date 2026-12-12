@@ -6,11 +6,8 @@ import {
   Button,
   Card,
   Code,
-  Divider,
   Group,
   Modal,
-  MultiSelect,
-  NumberInput,
   Paper,
   SegmentedControl,
   Select,
@@ -19,7 +16,6 @@ import {
   Switch,
   Table,
   Text,
-  Textarea,
   TextInput,
   Tooltip,
 } from '@mantine/core';
@@ -33,8 +29,9 @@ import {
 } from '@tabler/icons-react';
 import { AegisConfig, ProfileConfig, RuleConfig } from '../api/configTypes';
 import { FieldLabel } from '../components/FieldLabel';
+import { RuleBuilderModal, RuleModalStart } from '../components/RuleBuilderModal';
+import type { RuleDraft } from '../utils/ruleBuilder';
 import { ConfigPageHeader } from '../components/PageHeader';
-import { parseASNs } from '../utils/input';
 
 interface Props {
   draft: AegisConfig | null;
@@ -49,6 +46,14 @@ interface Props {
   onValidate: () => void;
   onDiscard: () => void;
   onOpenSite: (routeName: string) => void;
+  ruleSeed?: RuleSeed | null;
+  onConsumeRuleSeed?: () => void;
+}
+
+/** A rule the Console proposes (from a 1-click action): the profile to add it to and the builder's starting point. */
+export interface RuleSeed {
+  profile: string;
+  draft: RuleDraft;
 }
 
 const STARTER_PRESETS = [
@@ -78,24 +83,13 @@ export function PoliciesPage({
   onValidate,
   onDiscard,
   onOpenSite,
+  ruleSeed,
+  onConsumeRuleSeed,
 }: Props) {
-  const [modalOpen, { open, close }] = useDisclosure(false);
   const [newProfileOpen, { open: openNewProfile, close: closeNewProfile }] = useDisclosure(false);
   const [newProfileName, setNewProfileName] = useState('');
   const [newProfileErr, setNewProfileErr] = useState<string | null>(null);
-  const [editIdx, setEditIdx] = useState<number | null>(null);
-
-  const [ruleId, setRuleId] = useState('');
-  const [ruleAction, setRuleAction] = useState('deny');
-  const [ruleMode, setRuleMode] = useState('');
-  const [ruleWeight, setRuleWeight] = useState<number>(60);
-  const [rulePaths, setRulePaths] = useState('');
-  const [ruleMethods, setRuleMethods] = useState<string[]>([]);
-  const [ruleASNs, setRuleASNs] = useState('');
-  const [asnError, setAsnError] = useState('');
-  const [ruleUAs, setRuleUAs] = useState('');
-  const [ruleTags, setRuleTags] = useState('');
-  const [ruleCel, setRuleCel] = useState('');
+  const [ruleModal, setRuleModal] = useState<{ start: RuleModalStart; key: number } | null>(null);
 
   const profiles = draft?.policies?.profiles ?? {};
   const profileNames = Array.from(new Set(['default', ...Object.keys(profiles)]));
@@ -105,6 +99,13 @@ export function PoliciesPage({
       onSelectProfile(profileNames[0] ?? 'default');
     }
   }, [draft, profileNames, selectedProfile, onSelectProfile]);
+
+  // A 1-click rule action elsewhere in the Console opens the builder here, filled in, on the profile it chose.
+  useEffect(() => {
+    if (!ruleSeed || !draft || ruleSeed.profile !== selectedProfile) return;
+    setRuleModal({ start: { draft: ruleSeed.draft }, key: Date.now() });
+    onConsumeRuleSeed?.();
+  }, [ruleSeed, draft, selectedProfile, onConsumeRuleSeed]);
 
   if (!draft) return <Text c="dimmed">Loading profiles and rules...</Text>;
 
@@ -171,77 +172,15 @@ export function PoliciesPage({
     onSelectProfile('default');
   };
 
-  const openAdd = () => {
-    setEditIdx(null);
-    setRuleId(`rule-${rules.length + 1}`);
-    setRuleAction('deny');
-    setRuleMode('');
-    setRuleWeight(60);
-    setRulePaths('');
-    setRuleMethods([]);
-    setRuleASNs('');
-    setAsnError('');
-    setRuleUAs('');
-    setRuleTags('');
-    setRuleCel('');
-    open();
-  };
-
-  const openEdit = (idx: number) => {
-    const r = rules[idx];
-    setEditIdx(idx);
-    setRuleId(r.id);
-    setRuleAction(r.action || 'weight');
-    setRuleMode(r.mode ?? '');
-    setRuleWeight(r.weight ?? 60);
-    setRulePaths((r.paths ?? []).join(', '));
-    setRuleMethods(r.methods ?? []);
-    setRuleASNs((r.asn ?? []).join(', '));
-    setAsnError('');
-    setRuleUAs('');
-    setRuleTags((r.tags ?? []).join(', '));
-    setRuleCel(r.cel ?? '');
-    open();
-  };
-
-  const splitList = (s: string) => s.split(',').map((x) => x.trim()).filter(Boolean);
-  const splitLines = (s: string) => s.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
-
-  const saveRule = (e: React.FormEvent) => {
-    e.preventDefault();
-    const r: RuleConfig = { id: ruleId.trim() };
-    const paths = splitList(rulePaths);
-    const tags = splitList(ruleTags);
-    const { asns, invalid } = parseASNs(ruleASNs);
-    if (invalid.length) {
-      setAsnError(`Not a network number: ${invalid.join(', ')}`);
-      return;
-    }
-    const uas = splitLines(ruleUAs);
-    if (paths.length) r.paths = paths;
-    if (ruleMethods.length) r.methods = ruleMethods;
-    if (asns.length) r.asn = asns;
-    if (tags.length) r.tags = tags;
-    const uaCel = uas.map((u) => `req.ua.contains(${JSON.stringify(u)})`).join(' || ');
-    const cel = ruleCel.trim();
-    const combinedCel = uaCel && cel ? `(${uaCel}) && (${cel})` : uaCel || cel;
-    if (combinedCel) r.cel = combinedCel;
-    if (ruleAction === 'weight') {
-      r.weight = ruleWeight;
-    } else {
-      r.action = ruleAction;
-      if ((ruleAction === 'allow' || ruleAction === 'deny') && ruleMode) {
-        r.mode = ruleMode;
-      }
-      if (ruleAction === 'skip_challenge' && editIdx !== null && rules[editIdx]?.weight) {
-        r.weight = rules[editIdx].weight;
-      }
-    }
+  const openAdd = () => setRuleModal({ start: {}, key: Date.now() });
+  const openEdit = (idx: number) => setRuleModal({ start: { rule: rules[idx], index: idx }, key: Date.now() });
+  const saveRule = (rule: RuleConfig) => {
+    const idx = ruleModal?.start.index;
     updateProfile((p) => {
-      if (editIdx === null) p.rules.push(r);
-      else p.rules[editIdx] = r;
+      if (idx === undefined) p.rules.push(rule);
+      else p.rules[idx] = rule;
     });
-    close();
+    setRuleModal(null);
   };
 
   const moveRule = (idx: number, delta: number) => {
@@ -348,7 +287,7 @@ export function PoliciesPage({
               </Text>
               {sitesUsingProfile.length === 0 ? (
                 <Text size="xs" c="dimmed">
-                  None yet. Assign this profile on the Sites page.
+                  None yet. Assign this profile on the Routes page.
                 </Text>
               ) : (
                 sitesUsingProfile.map((s) => (
@@ -558,127 +497,18 @@ export function PoliciesPage({
         </form>
       </Modal>
 
-      <Modal opened={modalOpen} onClose={close} title={editIdx === null ? 'Add rule' : 'Edit rule'} size="lg">
-        <form onSubmit={saveRule}>
-          <Stack gap="sm">
-            <TextInput
-              label={<FieldLabel label="Rule ID" tip="Unique name shown in logs and the request simulator." />}
-              value={ruleId}
-              onChange={(e) => setRuleId(e.currentTarget.value)}
-              required
-            />
-            <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm">
-              <Select
-                label={<FieldLabel label="Effect" tip="What happens when all matchers below match a request." />}
-                data={[
-                  { value: 'weight', label: 'Add score weight' },
-                  { value: 'allow', label: 'Allow immediately' },
-                  { value: 'deny', label: 'Deny (HTTP 403)' },
-                  { value: 'skip_challenge', label: 'Skip challenges (keep deny rules)' },
-                ]}
-                value={ruleAction}
-                allowDeselect={false}
-                onChange={(v) => v && setRuleAction(v)}
-              />
-              {ruleAction === 'weight' && (
-                <NumberInput
-                  label={<FieldLabel label="Score delta" tip="Points added to the request risk score. Negative values lower risk." />}
-                  min={-100}
-                  max={200}
-                  value={ruleWeight}
-                  onChange={(v) => typeof v === 'number' && setRuleWeight(v)}
-                />
-              )}
-              {(ruleAction === 'allow' || ruleAction === 'deny') && (
-                <Select
-                  label={<FieldLabel label="Mode" tip="Optional mode override for this rule alone." />}
-                  data={[
-                    { value: '', label: 'Inherit' },
-                    { value: 'enforce', label: 'Enforce' },
-                    { value: 'shadow', label: 'Watch only' },
-                  ]}
-                  value={ruleMode}
-                  allowDeselect={false}
-                  onChange={(v) => setRuleMode(v ?? '')}
-                />
-              )}
-            </SimpleGrid>
-
-            <Divider label="Matchers (all filled fields must match)" labelPosition="left" mt="xs" />
-
-            <TextInput
-              label={<FieldLabel label="Paths" tip="Exact paths or /prefix/* globs separated by commas." />}
-              placeholder="/.env, /wp-login.php, /api/admin/*"
-              value={rulePaths}
-              onChange={(e) => setRulePaths(e.currentTarget.value)}
-            />
-            <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm">
-              <MultiSelect
-                label={<FieldLabel label="HTTP methods" tip="Leave empty to match any method." />}
-                placeholder="Any method"
-                data={['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'HEAD', 'OPTIONS']}
-                value={ruleMethods}
-                onChange={setRuleMethods}
-              />
-              <TextInput
-                label={<FieldLabel label="ASNs" tip="Autonomous System Numbers separated by commas, with or without AS prefix." />}
-                placeholder="14061, 16276, AS24940"
-                value={ruleASNs}
-                onChange={(e) => {
-                  setRuleASNs(e.currentTarget.value);
-                  setAsnError('');
-                }}
-                error={asnError || undefined}
-              />
-            </SimpleGrid>
-            <Textarea
-              label={
-                <FieldLabel
-                  label="User-Agent contains"
-                  tip="One substring per line. Matches if User-Agent contains any line (compiled into CEL)."
-                />
-              }
-              placeholder={'GPTBot\nScrapy\npython-requests'}
-              minRows={2}
-              autosize
-              value={ruleUAs}
-              onChange={(e) => setRuleUAs(e.currentTarget.value)}
-            />
-            <TextInput
-              label={
-                <FieldLabel
-                  label="Signal tags"
-                  tip="All listed tags must match. Prefix a tag with ! to require its absence, separated by commas."
-                />
-              }
-              placeholder="feed:datacenter, !feed:safelist"
-              value={ruleTags}
-              onChange={(e) => setRuleTags(e.currentTarget.value)}
-            />
-
-            <Divider label="Advanced" labelPosition="left" mt="xs" />
-
-            <TextInput
-              label={
-                <FieldLabel
-                  label="CEL expression"
-                  tip="Optional Common Expression Language predicate with req.*, headers, tags, and score."
-                />
-              }
-              placeholder='req.ua.contains("Scrapy") || "X-Api-Key" in headers'
-              styles={{ input: { fontFamily: 'var(--mantine-font-family-monospace)' } }}
-              value={ruleCel}
-              onChange={(e) => setRuleCel(e.currentTarget.value)}
-            />
-            <Group justify="flex-end" mt="sm">
-              <Button variant="default" onClick={close}>
-                Cancel
-              </Button>
-              <Button type="submit">Save rule</Button>
-            </Group>
-          </Stack>
-        </form>
-      </Modal>
+      {ruleModal && (
+        <RuleBuilderModal
+          key={ruleModal.key}
+          opened
+          onClose={() => setRuleModal(null)}
+          start={ruleModal.start}
+          profileName={profileName}
+          takenIds={rules.filter((_, i) => i !== ruleModal.start.index).map((r) => r.id)}
+          powThreshold={draft.scoring?.thresholds?.pow}
+          onSave={saveRule}
+        />
+      )}
     </Stack>
   );
 }

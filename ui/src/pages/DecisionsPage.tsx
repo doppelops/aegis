@@ -11,7 +11,6 @@ import {
   SegmentedControl,
   Select,
   Stack,
-  Table,
   Text,
   TextInput,
   Tooltip,
@@ -20,6 +19,7 @@ import { useDisclosure } from '@mantine/hooks';
 import { notifications } from '@mantine/notifications';
 import { IconCloud, IconPlus, IconRefresh, IconSearch, IconTrash } from '@tabler/icons-react';
 import { api, StoredDecision } from '../api/client';
+import { DataTable, dataCol } from '../components/DataTable';
 import { FieldLabel } from '../components/FieldLabel';
 import { PageHeader } from '../components/PageHeader';
 
@@ -87,6 +87,27 @@ export function DecisionsPage({ decisions, writable, scopes, onRefresh, onExport
     }
   };
 
+  const dc = dataCol<StoredDecision>;
+  const dash = <Text size="xs" c="dimmed">-</Text>;
+  const columns = [
+    dc('scope', 'Scope', (d) => d.scope, (d) => <Badge size="xs" variant="light" color="indigo">{d.scope}</Badge>, { defaultVisible: true, width: 90 }),
+    dc('key', 'Target', (d) => d.key, (d) => <Code>{d.key}</Code>, { defaultVisible: true, width: 200, title: (d) => d.key }),
+    dc('source', 'Source', (d) => (d.automated ? 'Auto' : 'Manual'), (d) => <Badge size="xs" color={d.automated ? 'orange' : 'red'} variant="outline">{d.automated ? 'Auto' : 'Manual'}</Badge>, { defaultVisible: true, width: 90 }),
+    dc('reason', 'Reason', (d) => d.reason ?? '', (d) => <Text size="xs" c="dimmed" truncate="end">{d.reason || '-'}</Text>, { defaultVisible: true, width: 220, title: (d) => d.reason }),
+    dc('created_at', 'Created', (d) => d.created_at, (d) => <Text size="xs" ff="monospace" c="dimmed">{new Date(d.created_at).toLocaleString()}</Text>, { defaultVisible: true, width: 160 }),
+    dc('expires_at', 'Expires', (d) => d.expires_at ?? '9999', (d) => <Text size="xs" ff="monospace" c="dimmed">{d.expires_at ? new Date(d.expires_at).toLocaleString() : 'Never'}</Text>, { defaultVisible: true, width: 160 }),
+    dc('action', 'Action', (d) => d.action, (d) => (d.action ? <Badge size="xs" variant="outline" color="red">{d.action === 'deny' ? 'Ban' : d.action}</Badge> : dash), { width: 90 }),
+    dc('remove', 'Remove', () => '', (d) => (
+      <Tooltip label={writable ? 'Unban' : 'Read-only mode'} withArrow>
+        <span>
+          <ActionIcon size="sm" variant="subtle" color="red" disabled={!writable} onClick={() => handleDelete(d)} aria-label={`Unban ${d.key}`}>
+            <IconTrash size={15} />
+          </ActionIcon>
+        </span>
+      </Tooltip>
+    ), { defaultVisible: true, width: 56, fixed: true }),
+  ];
+
   return (
     <Stack gap="md">
       <PageHeader
@@ -153,71 +174,7 @@ export function DecisionsPage({ decisions, writable, scopes, onRefresh, onExport
             {decisions.length === 0 ? 'No active bans.' : 'No bans match the current filter.'}
           </Text>
         ) : (
-          <Table.ScrollContainer minWidth={720}>
-            <Table striped highlightOnHover verticalSpacing="xs">
-              <Table.Thead>
-                <Table.Tr>
-                  <Table.Th>Scope</Table.Th>
-                  <Table.Th>Target</Table.Th>
-                  <Table.Th>Source</Table.Th>
-                  <Table.Th>Reason</Table.Th>
-                  <Table.Th>Created</Table.Th>
-                  <Table.Th>Expires</Table.Th>
-                  <Table.Th w={70}>Remove</Table.Th>
-                </Table.Tr>
-              </Table.Thead>
-              <Table.Tbody>
-                {filtered.map((d) => (
-                  <Table.Tr key={`${d.scope}:${d.key}`}>
-                    <Table.Td>
-                      <Badge size="xs" variant="light" color="indigo">
-                        {d.scope}
-                      </Badge>
-                    </Table.Td>
-                    <Table.Td>
-                      <Code>{d.key}</Code>
-                    </Table.Td>
-                    <Table.Td>
-                      <Badge size="xs" color={d.automated ? 'orange' : 'red'} variant="outline">
-                        {d.automated ? 'Auto' : 'Manual'}
-                      </Badge>
-                    </Table.Td>
-                    <Table.Td>
-                      <Text size="xs" c="dimmed">
-                        {d.reason || '-'}
-                      </Text>
-                    </Table.Td>
-                    <Table.Td>
-                      <Text size="xs" ff="monospace" c="dimmed">
-                        {new Date(d.created_at).toLocaleString()}
-                      </Text>
-                    </Table.Td>
-                    <Table.Td>
-                      <Text size="xs" ff="monospace" c="dimmed">
-                        {d.expires_at ? new Date(d.expires_at).toLocaleString() : 'Never'}
-                      </Text>
-                    </Table.Td>
-                    <Table.Td>
-                      <Tooltip label={writable ? 'Unban' : 'Read-only mode'} withArrow>
-                        <span>
-                          <ActionIcon
-                            size="sm"
-                            variant="subtle"
-                            color="red"
-                            disabled={!writable}
-                            onClick={() => handleDelete(d)}
-                            aria-label={`Unban ${d.key}`}
-                          >
-                            <IconTrash size={15} />
-                          </ActionIcon>
-                        </span>
-                      </Tooltip>
-                    </Table.Td>
-                  </Table.Tr>
-                ))}
-              </Table.Tbody>
-            </Table>
-          </Table.ScrollContainer>
+          <DataTable id="decisions" data={filtered} columns={columns} getRowId={(d) => `${d.scope}:${d.key}`} />
         )}
       </Card>
 

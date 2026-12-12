@@ -88,7 +88,7 @@ func safelisted(dec engine.Decision) bool {
 
 // springTrap handles a request for a trap path and reports whether it wrote the response. On a
 // watch-only route the hit is recorded and the request carries on.
-func (h *Handler) springTrap(w http.ResponseWriter, r *http.Request, meta engine.RequestMeta, dec engine.Decision, e *accessEntry) bool {
+func (h *Handler) springTrap(w http.ResponseWriter, r *http.Request, meta engine.RequestMeta, dec engine.Decision, e *accessEntry, start time.Time) bool {
 	t := h.traps.Load()
 	if t == nil {
 		return false
@@ -105,8 +105,8 @@ func (h *Handler) springTrap(w http.ResponseWriter, r *http.Request, meta engine
 	if watch {
 		hit.Mode = engine.ModeShadow
 	}
-	ingress.PublishEvent(h.bus, engine.EventRequestDenied, meta, hit, "")
 	if watch {
+		ingress.PublishEvent(h.bus, engine.EventRequestDenied, meta, hit, "")
 		h.logger.Info("shadow decision", "route", meta.Route, "profile", meta.Profile, "action", hit.Action, "score", hit.Score, "reason", hit.Reason)
 		return false
 	}
@@ -117,8 +117,10 @@ func (h *Handler) springTrap(w http.ResponseWriter, r *http.Request, meta engine
 		scope, key := t.banTarget(meta)
 		h.banTrapped(r.Context(), scope, key, t.ttl, hit.Reason)
 	}
-	w.Header().Set("Cache-Control", "no-store, private")
-	http.Error(w, http.StatusText(t.status), t.status)
+	out := h.localReply(w, start)
+	out.Header().Set("Cache-Control", "no-store, private")
+	http.Error(out, http.StatusText(t.status), t.status)
+	ingress.PublishEventWithResponse(h.bus, engine.EventRequestDenied, meta, hit, out.response())
 	h.metrics.ObserveRouteRequest(meta.Route, string(hit.Action), t.status)
 	return true
 }

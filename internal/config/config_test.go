@@ -586,3 +586,39 @@ func TestPublicListenerLimitsRejectNegatives(t *testing.T) {
 		}
 	}
 }
+
+func TestMatchPathAndRouteForRequest(t *testing.T) {
+	for _, tc := range []struct {
+		patterns []string
+		path     string
+		want     bool
+	}{
+		{nil, "/anything", true},
+		{[]string{"/*"}, "/a/b", true},
+		{[]string{"/mcp", "/mcp/*"}, "/mcp", true},
+		{[]string{"/mcp/*"}, "/mcp/search", true},
+		{[]string{"/mcp/*"}, "/mcpx", false},
+		{[]string{"/mcp/*"}, "/__aegis/check", false},
+		{[]string{"/exact"}, "/exact", true},
+		{[]string{"/exact"}, "/exact/more", false},
+	} {
+		if got := config.MatchPath(tc.patterns, tc.path); got != tc.want {
+			t.Errorf("MatchPath(%v, %q) = %v, want %v", tc.patterns, tc.path, got, tc.want)
+		}
+	}
+	cfg := config.Default()
+	cfg.Server.Proxy.Routes = []config.RouteConfig{
+		{Name: "agent", Hosts: config.StringList{"Site.example"}, Paths: config.StringList{"/mcp/*"}, Upstream: "http://127.0.0.1:1"},
+		{Name: "web", Hosts: config.StringList{"site.example"}, Upstream: "http://127.0.0.1:1"},
+		{Name: "any", Hosts: config.StringList{"*"}, Upstream: "http://127.0.0.1:1"},
+	}
+	for _, tc := range []struct{ host, path, want string }{
+		{"site.example.", "/mcp/search", "agent"},
+		{"site.example", "/", "web"},
+		{"other.example", "/", "any"},
+	} {
+		if got, ok := cfg.RouteForRequest(tc.host, tc.path); !ok || got != tc.want {
+			t.Errorf("RouteForRequest(%q, %q) = %q, %v, want %q", tc.host, tc.path, got, ok, tc.want)
+		}
+	}
+}

@@ -122,6 +122,11 @@ type EvalSnapshot struct {
 	Enforcement Mode // active global enforcement mode (ModeEnforce or ModeShadow)
 }
 
+// CrawlerVerifiedTagPrefix starts the tag a request gets when it claims a built-in crawler's User-Agent
+// from an address that crawler publishes (for example "crawler_verified:applebot"). Feed tags name only
+// the kind ("feed:safelist"), so this is how the console knows which crawler it was.
+const CrawlerVerifiedTagPrefix = "crawler_verified:"
+
 // SignalResult is a single SignalProvider's contribution to request evaluation.
 type SignalResult struct {
 	Tags         []string // read-only; may point to static slices shared across requests

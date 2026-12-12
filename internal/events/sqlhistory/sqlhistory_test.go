@@ -442,3 +442,82 @@ func TestSubSecondPaging(t *testing.T) {
 		})
 	}
 }
+
+// Datacenter and outcome filters run in the database, so they must agree with EventQuery.Matches on every backend.
+func TestDatacenterAndOutcomeFilters(t *testing.T) {
+	events := []engine.Event{
+		{Kind: engine.EventRequestAllowed, Timestamp: t0, Host: "a.example", Reason: "allowed"},
+		{Kind: engine.EventRequestAllowed, Timestamp: t0.Add(time.Second), Host: "a.example", Reason: "allowed dc", Datacenter: true},
+		{Kind: engine.EventRequestDenied, Timestamp: t0.Add(2 * time.Second), Host: "a.example", Reason: "denied", Mode: engine.ModeEnforce},
+		{Kind: engine.EventRequestDenied, Timestamp: t0.Add(3 * time.Second), Host: "a.example", Reason: "denied watched", Mode: engine.ModeShadow},
+		{Kind: engine.EventChallengeIssued, Timestamp: t0.Add(4 * time.Second), Host: "a.example", Reason: "challenge dc", Datacenter: true},
+		{Kind: engine.EventChallengeSolved, Timestamp: t0.Add(5 * time.Second), Host: "a.example", Reason: "solved"},
+		{Kind: engine.EventFirewallDrop, Timestamp: t0.Add(6 * time.Second), Reason: "drop"},
+	}
+	for name, o := range backends(t) {
+		t.Run(name, func(t *testing.T) {
+			if name == "sqlite" {
+				o.MaxEvents = 100 // the shared sqlite settings keep only 5
+			}
+			h := open(t, o, &clock{now: t0})
+			if err := h.WriteBatch(context.Background(), events); err != nil {
+				t.Fatal(err)
+			}
+			for _, q := range filterQueries {
+				checkFilter(t, h, events, q)
+			}
+		})
+	}
+}
+
+var filterQueries = []engine.EventQuery{
+	{},
+	{Datacenter: true},
+	{Outcome: engine.OutcomeStopped},
+	{Outcome: engine.OutcomeBlocked},
+	{Outcome: engine.OutcomeChallenged},
+	{Outcome: engine.OutcomeDropped},
+	{Outcome: engine.OutcomeAllowed},
+	{Datacenter: true, Outcome: engine.OutcomeStopped},
+	{Outcome: engine.OutcomeStopped, Kinds: []engine.EventKind{engine.EventRequestDenied}},
+	{Outcome: engine.OutcomeBlocked, Kinds: []engine.EventKind{engine.EventRequestAllowed}},
+}
+
+// checkFilter compares what the database returns for q with what EventQuery.Matches says.
+func checkFilter(t *testing.T, h *sqlhistory.History, events []engine.Event, q engine.EventQuery) {
+	t.Helper()
+	var want []string
+	for _, ev := range events {
+		if q.Matches(ev) {
+			want = append(want, ev.Reason)
+		}
+	}
+	got, err := h.QueryEvents(context.Background(), q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reasons []string
+	for _, ev := range got {
+		reasons = append(reasons, ev.Reason)
+	}
+	if !slices.Equal(reasons, want) {
+		t.Errorf("%+v: database returned %v, Matches says %v", q, reasons, want)
+	}
+}
+
+// The whole event is stored as JSON, so the User-Agent and Referer need no new column.
+func TestUserAgentAndRefererRoundTrip(t *testing.T) {
+	for name, o := range backends(t) {
+		t.Run(name, func(t *testing.T) {
+			h := open(t, o, &clock{now: t0})
+			ev := engine.Event{Kind: engine.EventRequestDenied, Timestamp: t0, Host: "a.example", Method: "GET", Path: "/x", UserAgent: "Scrapy/2.11", Referer: "https://example.net/p", StatusCode: 403, LatencyMs: 12, ResponseBytes: 10, ContentType: "text/plain"}
+			if err := h.WriteBatch(context.Background(), []engine.Event{ev}); err != nil {
+				t.Fatal(err)
+			}
+			got, err := h.QueryEvents(context.Background(), engine.EventQuery{})
+			if err != nil || len(got) != 1 || got[0].UserAgent != ev.UserAgent || got[0].Referer != ev.Referer || got[0].StatusCode != 403 || got[0].LatencyMs != 12 || got[0].ResponseBytes != 10 || got[0].ContentType != "text/plain" {
+				t.Fatalf("round trip = %+v, %v; want the request and response details back", got, err)
+			}
+		})
+	}
+}

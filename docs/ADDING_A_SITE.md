@@ -62,7 +62,7 @@ flush command if needed.
 aegisctl check shop.example www.shop.example
 ```
 
-Or press the check button on the site in the console's Sites page. Aegis fetches
+Or press the check button on the route in the console's Routes page. Aegis fetches
 `https://<host>/.well-known/aegis/check` from outside and reports:
 
 - **behind Aegis: yes**: the request went through the tunnel back to this Aegis, matched the expected

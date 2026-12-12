@@ -242,7 +242,7 @@ Generated from `internal/config.Config` and `config.Default()`. Unknown keys are
 | `events.history.ingested.enabled` | `bool` | — | Save them in history. Not set: saved when record.kinds lists firewall.drop. Off, they still show live, count in charts, raise alerts and ban. |
 | `events.history.ingested.keep` | `duration` | `"0s"` | How long to keep them [1h,8760h]. Not set: the same as history.keep. Not for backend clickhouse. |
 | `events.history.ingested.max_events` | `int` | `0` | Most of them backend file or sqlite keeps, apart from other events [100,1000000]. Not set: they share history.max_events. |
-| `events.record_requests` | `bool` | `false` | Keep each request's HTTP method and path (never the query string) on events, to see which pages a rule or the firewall fired on. Off by default because paths can hold identifiers. Applies on reload. |
+| `events.record_requests` | `bool` | `false` | Keep each request's HTTP method, path (never the query string) and User-Agent on events, to see which pages and clients a rule or the firewall fired on. Off by default because paths and User-Agents can hold identifiers. Applies on reload. |
 | `events.outputs` | `[]object` | `[]` | Optional extra copies of every event as JSON lines, for a log shipper (Vector, Fluent Bit, Grafana Alloy, a cloud agent) to send anywhere. |
 | `events.outputs[].type` | `string` | — | stdout or file. |
 | `events.outputs[].path` | `string` | — | File to append to (type file). |

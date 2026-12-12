@@ -115,7 +115,7 @@ export function ExplainPage({ routeNames, profileNames, prefill, onConsumePrefil
             <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm">
               <TextInput label="User-Agent" value={userAgent} onChange={(e) => setUserAgent(e.currentTarget.value)} />
               <TextInput
-                label={<FieldLabel label="Host" tip="Optional Host header used to match a site if Site is left blank." />}
+                label={<FieldLabel label="Host" tip="Optional Host header used to match a route if Route is left blank." />}
                 placeholder="example.com"
                 value={host}
                 onChange={(e) => setHost(e.currentTarget.value)}
@@ -126,7 +126,7 @@ export function ExplainPage({ routeNames, profileNames, prefill, onConsumePrefil
 
             <SimpleGrid cols={{ base: 1, sm: 5 }} spacing="sm">
               <Select
-                label={<FieldLabel label="Site" tip="Force evaluation against a specific configured site." />}
+                label={<FieldLabel label="Route" tip="Force evaluation against a specific configured route." />}
                 placeholder="Auto"
                 clearable
                 data={routeNames}

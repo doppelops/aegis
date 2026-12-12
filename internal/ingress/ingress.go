@@ -6,9 +6,11 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/doppelops/aegis/internal/telemetry"
 	"github.com/doppelops/aegis/pkg/engine"
@@ -53,7 +55,7 @@ func NewEvent(kind engine.EventKind, meta engine.RequestMeta, dec engine.Decisio
 	class, _ := Classify(meta, dec)
 	return engine.Event{Traffic: class.String(),
 		Kind: kind, Timestamp: dec.EvaluatedAt, ClientIP: meta.ClientIP, Prefix: meta.Prefix, ASN: meta.ASN, ASNOrg: meta.ASNOrg, Country: meta.Country,
-		JA4: meta.JA4, Route: meta.Route, Host: eventHost(meta.Host), Method: eventText(meta.Method, engine.MaxEventMethodLen), Path: eventPath(meta.Path), Action: dec.Action, Mode: dec.Mode, Score: dec.Score, Reason: dec.Reason, TokenID: tokenID,
+		JA4: meta.JA4, Route: meta.Route, Host: eventHost(meta.Host), Method: eventText(meta.Method, engine.MaxEventMethodLen), Path: eventPath(meta.Path), UserAgent: eventLine(meta.UserAgent), Referer: eventReferer(meta.Headers.Get("Referer")), Action: dec.Action, Mode: dec.Mode, Score: dec.Score, Reason: dec.Reason, TokenID: tokenID,
 		Datacenter: slices.ContainsFunc(dec.Audit, func(a engine.AuditEntry) bool { return slices.Contains(a.Tags, datacenterTag) }),
 	}
 }
@@ -70,6 +72,36 @@ func eventText(s string, limit int) string {
 		s = strings.ToValidUTF8(s[:limit], "")
 	}
 	return strings.Clone(s)
+}
+
+// eventLine cleans text that comes from a request header for an event: control characters (line breaks,
+// escapes) removed so it cannot forge a log line or a console row, and cut at the bound. Anyone can send
+// any value, so it is only ever shown as text.
+func eventLine(s string) string {
+	if strings.IndexFunc(s, unicode.IsControl) >= 0 {
+		s = strings.Map(func(r rune) rune {
+			if unicode.IsControl(r) {
+				return -1
+			}
+			return r
+		}, s)
+	}
+	return eventText(s, engine.MaxEventUserAgentLen)
+}
+
+// eventReferer keeps where a request came from without anything that could identify the visitor: the
+// scheme, host and path of the Referer, never credentials, a query string or a fragment (links often
+// carry tokens there). A value that is not an absolute http(s) URL is dropped.
+func eventReferer(ref string) string {
+	if ref == "" || len(ref) > 4*engine.MaxEventRefererLen {
+		return ""
+	}
+	u, err := url.Parse(ref)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return ""
+	}
+	clean := url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path}
+	return eventLine(clean.String()) // the same text clean-up and bound
 }
 
 // eventPath keeps the path of a request without any query string or fragment.
@@ -123,9 +155,35 @@ func ObserveChallengeIssuance(metrics *telemetry.Metrics, action engine.Action, 
 	metrics.ObserveChallenge(string(action), outcome)
 }
 
+// Response describes what was sent back to the client, for the event that records it. Only kept
+// when events.record_requests is on.
+type Response struct {
+	Status      int
+	Latency     time.Duration
+	Bytes       int64
+	ContentType string
+}
+
+// WithResponse returns ev with the response details filled in, the content type cut to its base MIME type.
+func WithResponse(ev engine.Event, resp Response) engine.Event {
+	ev.StatusCode, ev.LatencyMs, ev.ResponseBytes = resp.Status, resp.Latency.Milliseconds(), max(resp.Bytes, 0)
+	ct, _, _ := strings.Cut(resp.ContentType, ";")
+	ev.ContentType = eventText(strings.ToLower(strings.TrimSpace(eventLine(ct))), engine.MaxEventContentTypeLen)
+	return ev
+}
+
+// PublishEventWithResponse is PublishEvent for an event that also records the response.
+func PublishEventWithResponse(bus *engine.EventBus, kind engine.EventKind, meta engine.RequestMeta, dec engine.Decision, resp Response) {
+	bus.Publish(WithResponse(NewEvent(kind, meta, dec, ""), resp))
+}
+
 // EmitChallenge records solvable challenge outcomes inline so a saturated EventBus cannot blind buckets (ADR-0001).
 func EmitChallenge(bus *engine.EventBus, rec engine.OutcomeRecorder, kind engine.EventKind, meta engine.RequestMeta, dec engine.Decision, tokenID string, record bool) {
-	ev := NewEvent(kind, meta, dec, tokenID)
+	EmitChallengeEvent(bus, rec, NewEvent(kind, meta, dec, tokenID), record)
+}
+
+// EmitChallengeEvent is EmitChallenge for an event that is already built.
+func EmitChallengeEvent(bus *engine.EventBus, rec engine.OutcomeRecorder, ev engine.Event, record bool) {
 	if record && rec != nil {
 		rec.RecordEvent(ev)
 	}

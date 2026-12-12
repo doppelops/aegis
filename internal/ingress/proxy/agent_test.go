@@ -420,7 +420,7 @@ func TestDeeplyNestedBodyIsHandledSafely(t *testing.T) {
 }
 
 func TestEveryRequestIsLabelledByTrafficClass(t *testing.T) {
-	env := newAgentEnv(t, "web", "", scriptedPolicy{action: engine.ActionAllow, tags: []string{"feed:googlebot"}})
+	env := newAgentEnv(t, "web", "", scriptedPolicy{action: engine.ActionAllow, tags: []string{"feed:safelist", "crawler_verified:googlebot"}})
 	for _, ua := range []string{"Mozilla/5.0 Chrome/131.0", "GPTBot/1.2", "curl/8.5"} {
 		req := httptest.NewRequest(http.MethodGet, "http://site.example/deals", nil)
 		req.Header.Set("User-Agent", ua)

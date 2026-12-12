@@ -144,3 +144,33 @@ func TestStatusListsRouteActivity(t *testing.T) {
 		t.Fatalf("unmatched = %+v", st.Unmatched)
 	}
 }
+
+// A route for /mcp/* listed before the site's catch-all route is not "an earlier route catching the
+// host": the check request goes to the challenge path, which the catch-all route serves.
+func TestSiteCheckPathScopedRouteBeforeCatchAll(t *testing.T) {
+	cfg := siteCheckConfig()
+	cfg.Server.Proxy.Routes = []config.RouteConfig{
+		{Name: "agent", Hosts: config.StringList{"c.example"}, Paths: config.StringList{"/mcp", "/mcp/*"}, Upstream: "http://127.0.0.1:1", Protocol: "mcp"},
+		{Name: "web", Hosts: config.StringList{"c.example"}, Paths: config.StringList{"/*"}, Upstream: "http://127.0.0.1:1"},
+	}
+	check := func(answeredBy string) admin.SiteCheckResult {
+		mon := ingress.NewSiteMonitor(nil)
+		public := httptest.NewServer(aegisAnswer(mon, answeredBy, true))
+		t.Cleanup(public.Close)
+		h := admin.New(telemetry.NewMetrics(), admin.Options{
+			Config: cfg, Monitor: mon, CheckClient: public.Client(),
+			CheckURL: func(_, path string) string { return public.URL + path },
+		})
+		code, res := runSiteCheck(t, h, "c.example")
+		if code != http.StatusOK {
+			t.Fatalf("check = %d", code)
+		}
+		return res
+	}
+	if res := check("web"); res.Route != "web" || len(res.Problems) != 0 || !res.BehindAegis {
+		t.Errorf("the catch-all route answered: %+v, want route web and no problems", res)
+	}
+	if res := check("agent"); len(res.Problems) == 0 {
+		t.Errorf("the /mcp route answering the check path must still be reported: %+v", res)
+	}
+}

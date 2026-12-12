@@ -1,7 +1,7 @@
 GOPATH_BIN := $(shell go env GOPATH)/bin
 export PATH := $(GOPATH_BIN):$(PATH)
 
-.PHONY: check test test-db lint vuln docs-drift mod-tidy-check build cross-build wasm-build wasm-check loc clean
+.PHONY: check test test-db test-e2e lint parity-check vuln docs-drift mod-tidy-check build cross-build wasm-build wasm-check loc clean
 
 check: test lint vuln docs-drift mod-tidy-check wasm-check build
 
@@ -10,6 +10,23 @@ test:
 
 lint:
 	golangci-lint run ./...
+
+# Live end-to-end: the real aegis and aegis-ui plus a local origin, driven by headless Chromium
+# (tests/e2e). Offline; builds what it needs. Set E2E_INSTALL_BROWSER=1 to fetch Playwright's
+# Chromium (CI does), or E2E_BROWSER_CHANNEL=chrome to use an installed Google Chrome instead.
+test-e2e:
+	CGO_ENABLED=0 go build -o bin/aegis ./cmd/aegis
+	CGO_ENABLED=0 go build -C ui/server -o ../../bin/aegis-ui .
+	test -d ui/node_modules || npm --prefix ui ci --ignore-scripts --no-audit --no-fund
+	npm --prefix ui run build
+	test -d tests/e2e/node_modules || npm --prefix tests/e2e ci --no-audit --no-fund
+	$(if $(E2E_INSTALL_BROWSER),cd tests/e2e && npx playwright install --with-deps chromium)
+	npm --prefix tests/e2e test
+
+# Every engine preset, config section and Control API route needs a Console control (or a reason in
+# tests/parity/allowlist.json); the Console must not write profiles.default.
+parity-check:
+	go run ./tests/parity
 
 vuln:
 	govulncheck ./...

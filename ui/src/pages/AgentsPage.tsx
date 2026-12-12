@@ -2,7 +2,10 @@ import { useCallback, useEffect, useState } from 'react';
 import { Alert, Badge, Button, Card, Code, Group, Loader, SimpleGrid, Stack, Table, Text, Tooltip } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
 import { IconRefresh, IconRobot, IconRoute, IconShieldCheck } from '@tabler/icons-react';
-import { AgentProtocol, AgentSummary, SignatureAgentRow, api, formatAge } from '../api/client';
+import { AgentCallerRow, AgentMethodRow, AgentProtocol, AgentSummary, SignatureAgentRow, api, formatAge } from '../api/client';
+import { DataTable, dataCol } from '../components/DataTable';
+import { RuleActionsMenu } from '../components/RuleActionsMenu';
+import type { RuleDraft } from '../utils/ruleBuilder';
 import { AegisConfig, WebBotAuthDirectoryConfig } from '../api/configTypes';
 import { PageHeader } from '../components/PageHeader';
 import { TRAFFIC_CLASSES, trafficMeta } from '../utils/traffic';
@@ -13,6 +16,8 @@ interface Props {
   draft: AegisConfig | null;
   onChange: (fn: (c: AegisConfig) => void) => void;
   onOpenSites: () => void;
+  canWrite?: boolean;
+  onRuleAction?: (draft: RuleDraft) => void;
   onOpenBotSignatures: () => void;
 }
 
@@ -51,7 +56,39 @@ function when(iso: string): string {
   return formatAge(iso);
 }
 
-export function AgentsPage({ isAdmin = true, draft, onChange, onOpenSites, onOpenBotSignatures }: Props) {
+const dash = <Text size="xs" c="dimmed">-</Text>;
+const mc = dataCol<AgentMethodRow>;
+const methodColumns = [
+  mc('protocol', 'Protocol', (m) => m.protocol, (m) => <Badge size="xs" variant="light" color={protocolMeta(m.protocol).color}>{protocolMeta(m.protocol).label}</Badge>, { defaultVisible: true, width: 90 }),
+  mc('method', 'Method', (m) => m.method, (m) => <Code>{m.method}</Code>, { defaultVisible: true, width: 170, title: (m) => m.method }),
+  mc('tool', 'Tool', (m) => m.tool ?? '', (m) => (m.tool ? <Code>{m.tool}</Code> : dash), { defaultVisible: true, width: 150, title: (m) => m.tool }),
+  mc('requests', 'Requests', (m) => m.requests, (m) => <Text size="xs">{m.requests.toLocaleString()}</Text>, { defaultVisible: true, width: 80, align: 'right' }),
+  mc('errors', 'Errors (5xx)', (m) => m.errors, (m) => <Text size="xs" c={m.errors > 0 ? 'red' : 'dimmed'}>{m.errors.toLocaleString()}</Text>, { defaultVisible: true, width: 90, align: 'right' }),
+  mc('denied', 'Refused (403/429)', (m) => m.denied, (m) => <Text size="xs" c={m.denied > 0 ? 'orange' : 'dimmed'}>{m.denied.toLocaleString()}</Text>, { defaultVisible: true, width: 120, align: 'right' }),
+  mc('avg_ms', 'Avg ms', (m) => m.avg_ms, (m) => <Text size="xs">{m.avg_ms}</Text>, { defaultVisible: true, width: 70, align: 'right' }),
+  mc('last_seen', 'Last seen', (m) => m.last_seen, (m) => <Text size="xs" c="dimmed">{when(m.last_seen)}</Text>, { defaultVisible: true, width: 100 }),
+];
+
+const cc = dataCol<AgentCallerRow>;
+const callerColumns = (canWrite: boolean, onRule?: (draft: RuleDraft) => void) => [
+  cc('name', 'Caller', (c) => c.name, (c) => (
+    <Group gap={6} wrap="nowrap">
+      <Code>{c.name}</Code>
+      {c.verified && <Badge size="xs" color="teal" variant="light" leftSection={<IconShieldCheck size={11} />} style={{ flexShrink: 0 }}>Verified</Badge>}
+    </Group>
+  ), { defaultVisible: true, width: 190, title: (c) => c.name }),
+  cc('network', 'Network', (c) => (c.asn ? `AS${c.asn} ${c.asn_org ?? ''}`.trim() : ''), (c) => <Text size="xs">{c.asn ? `AS${c.asn} ${c.asn_org ?? ''}`.trim() : '-'}</Text>, { defaultVisible: true, width: 190, title: (c) => (c.asn ? `AS${c.asn} ${c.asn_org ?? ''}`.trim() : undefined) }),
+  cc('signature_agent', 'Signature-Agent', (c) => c.signature_agent ?? '', (c) => (c.signature_agent ? <Code>{c.signature_agent}</Code> : dash), { defaultVisible: true, width: 180, title: (c) => c.signature_agent }),
+  cc('requests', 'Requests', (c) => c.requests, (c) => <Text size="xs">{c.requests.toLocaleString()}</Text>, { defaultVisible: true, width: 80, align: 'right' }),
+  cc('denied', 'Refused', (c) => c.denied, (c) => <Text size="xs" c={c.denied > 0 ? 'orange' : 'dimmed'}>{c.denied.toLocaleString()}</Text>, { defaultVisible: true, width: 80, align: 'right' }),
+  cc('last_seen', 'Last seen', (c) => c.last_seen, (c) => <Text size="xs" c="dimmed">{when(c.last_seen)}</Text>, { defaultVisible: true, width: 100 }),
+  cc('rule', 'Rule', () => '', (c) => (onRule ? <RuleActionsMenu asn={c.asn} disabled={!canWrite} onRule={onRule} /> : null), { defaultVisible: true, width: 44, fixed: true }),
+  cc('verified', 'Verified', (c) => c.verified, (c) => (c.verified ? <Badge size="xs" color="teal" variant="light">Yes</Badge> : dash), { width: 80 }),
+  cc('asn', 'ASN', (c) => c.asn, (c) => <Text size="xs" ff="monospace">{c.asn ? `AS${c.asn}` : '-'}</Text>, { width: 90 }),
+  cc('asn_org', 'ASN org', (c) => c.asn_org ?? '', (c) => <Text size="xs">{c.asn_org || '-'}</Text>, { width: 160, title: (c) => c.asn_org }),
+];
+
+export function AgentsPage({ isAdmin = true, draft, onChange, onOpenSites, onOpenBotSignatures, canWrite = true, onRuleAction }: Props) {
   const [summary, setSummary] = useState<AgentSummary | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -209,53 +246,16 @@ export function AgentsPage({ isAdmin = true, draft, onChange, onOpenSites, onOpe
           <Alert color="blue" variant="light" icon={<IconRoute size={16} />}>
             <Group justify="space-between" wrap="wrap" gap="xs">
               <Text size="sm">
-                Nothing yet. On the Sites page, open your MCP or A2A site and set <strong>Endpoint type</strong>. Aegis then lists each method
+                Nothing yet. On the Routes page, open your MCP or A2A route and set <strong>Endpoint type</strong>. Aegis then lists each method
                 and tool here.
               </Text>
               <Button size="compact-sm" variant="light" onClick={onOpenSites}>
-                Open Sites
+                Open Routes
               </Button>
             </Group>
           </Alert>
         ) : (
-          <Table.ScrollContainer minWidth={720}>
-            <Table verticalSpacing="xs" highlightOnHover>
-              <Table.Thead>
-                <Table.Tr>
-                  <Table.Th>Protocol</Table.Th>
-                  <Table.Th>Method</Table.Th>
-                  <Table.Th>Tool</Table.Th>
-                  <Table.Th ta="right">Requests</Table.Th>
-                  <Table.Th ta="right">Errors (5xx)</Table.Th>
-                  <Table.Th ta="right">Refused (403/429)</Table.Th>
-                  <Table.Th ta="right">Avg ms</Table.Th>
-                  <Table.Th>Last seen</Table.Th>
-                </Table.Tr>
-              </Table.Thead>
-              <Table.Tbody>
-                {methods.map((m) => (
-                  <Table.Tr key={`${m.protocol}|${m.method}|${m.tool ?? ''}`}>
-                    <Table.Td>
-                      <Badge size="sm" variant="light" color={protocolMeta(m.protocol).color}>
-                        {protocolMeta(m.protocol).label}
-                      </Badge>
-                    </Table.Td>
-                    <Table.Td>
-                      <Code>{m.method}</Code>
-                    </Table.Td>
-                    <Table.Td>{m.tool ? <Code>{m.tool}</Code> : <Text c="dimmed" size="sm">-</Text>}</Table.Td>
-                    <Table.Td ta="right">{m.requests.toLocaleString()}</Table.Td>
-                    <Table.Td ta="right" c={m.errors > 0 ? 'red' : 'dimmed'}>{m.errors.toLocaleString()}</Table.Td>
-                    <Table.Td ta="right" c={m.denied > 0 ? 'orange' : 'dimmed'}>{m.denied.toLocaleString()}</Table.Td>
-                    <Table.Td ta="right">{m.avg_ms}</Table.Td>
-                    <Table.Td>
-                      <Text size="sm" c="dimmed">{when(m.last_seen)}</Text>
-                    </Table.Td>
-                  </Table.Tr>
-                ))}
-              </Table.Tbody>
-            </Table>
-          </Table.ScrollContainer>
+          <DataTable id="agent-methods" data={methods} columns={methodColumns} getRowId={(m) => `${m.protocol}|${m.method}|${m.tool ?? ''}`} />
         )}
       </Card>
 
@@ -268,45 +268,7 @@ export function AgentsPage({ isAdmin = true, draft, onChange, onOpenSites, onOpe
             No agent callers seen yet.
           </Text>
         ) : (
-          <Table.ScrollContainer minWidth={720}>
-            <Table verticalSpacing="xs" highlightOnHover>
-              <Table.Thead>
-                <Table.Tr>
-                  <Table.Th>Caller</Table.Th>
-                  <Table.Th>Network</Table.Th>
-                  <Table.Th>Signature-Agent</Table.Th>
-                  <Table.Th ta="right">Requests</Table.Th>
-                  <Table.Th ta="right">Refused</Table.Th>
-                  <Table.Th>Last seen</Table.Th>
-                </Table.Tr>
-              </Table.Thead>
-              <Table.Tbody>
-                {callers.map((c) => (
-                  <Table.Tr key={`${c.name}|${c.asn}`}>
-                    <Table.Td>
-                      <Group gap={6} wrap="nowrap">
-                        <Code>{c.name}</Code>
-                        {c.verified && (
-                          <Badge size="xs" color="teal" variant="light" leftSection={<IconShieldCheck size={11} />}>
-                            Verified
-                          </Badge>
-                        )}
-                      </Group>
-                    </Table.Td>
-                    <Table.Td>
-                      <Text size="sm">{c.asn ? `AS${c.asn} ${c.asn_org ?? ''}`.trim() : '-'}</Text>
-                    </Table.Td>
-                    <Table.Td>{c.signature_agent ? <Code>{c.signature_agent}</Code> : <Text c="dimmed" size="sm">-</Text>}</Table.Td>
-                    <Table.Td ta="right">{c.requests.toLocaleString()}</Table.Td>
-                    <Table.Td ta="right" c={c.denied > 0 ? 'orange' : 'dimmed'}>{c.denied.toLocaleString()}</Table.Td>
-                    <Table.Td>
-                      <Text size="sm" c="dimmed">{when(c.last_seen)}</Text>
-                    </Table.Td>
-                  </Table.Tr>
-                ))}
-              </Table.Tbody>
-            </Table>
-          </Table.ScrollContainer>
+          <DataTable id="agent-callers" data={callers} columns={callerColumns(canWrite, onRuleAction)} getRowId={(c) => `${c.name}|${c.asn}`} />
         )}
       </Card>
 

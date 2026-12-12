@@ -29,6 +29,16 @@ var trapPresets = map[string][]string{
 	"dotfiles":  {"/.env", "/.git/*", "/.svn/*", "/.htaccess", "/.DS_Store"},
 }
 
+// TrapPresetNames lists the built-in trap sets in alphabetical order.
+func TrapPresetNames() []string {
+	names := make([]string, 0, len(trapPresets))
+	for name := range trapPresets {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return names
+}
+
 func defaultTraps() TrapsConfig {
 	return TrapsConfig{Action: "ban", BanTTL: Duration(24 * time.Hour), StatusCode: 404}
 }

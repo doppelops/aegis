@@ -467,13 +467,8 @@ func (h *History) deleteOnce(ctx context.Context, stmt string, arg any) (int, er
 	return int(n), err
 }
 
-// QueryEvents returns the newest events matching q, oldest first.
-func (h *History) QueryEvents(ctx context.Context, q engine.EventQuery) ([]engine.Event, error) {
-	if err := h.ensure(ctx); err != nil {
-		return nil, err
-	}
-	var where []string
-	var args []any
+// eventFilter builds the WHERE conditions and their arguments for q, with kinds already narrowed to the outcome.
+func (h *History) eventFilter(q engine.EventQuery, kinds []engine.EventKind) (where []string, args []any) {
 	add := func(cond string, v any) {
 		args = append(args, v)
 		where = append(where, strings.ReplaceAll(cond, "?", h.d.Bind(len(args))))
@@ -492,14 +487,33 @@ func (h *History) QueryEvents(ctx context.Context, q engine.EventQuery) ([]engin
 	if q.Host != "" {
 		add("host = ?", hostKey(q.Host))
 	}
-	if len(q.Kinds) > 0 {
-		marks := make([]string, len(q.Kinds))
-		for i, k := range q.Kinds {
+	if q.Datacenter {
+		add("datacenter = ?", true)
+	}
+	if len(kinds) > 0 {
+		marks := make([]string, len(kinds))
+		for i, k := range kinds {
 			args = append(args, string(k))
 			marks[i] = h.d.Bind(len(args))
 		}
 		where = append(where, "kind IN ("+strings.Join(marks, ", ")+")")
 	}
+	if q.Outcome.ExcludesWatched() { // a watch-only deny was let through
+		where = append(where, "NOT (kind = '"+string(engine.EventRequestDenied)+"' AND mode = '"+string(engine.ModeShadow)+"')")
+	}
+	return where, args
+}
+
+// QueryEvents returns the newest events matching q, oldest first.
+func (h *History) QueryEvents(ctx context.Context, q engine.EventQuery) ([]engine.Event, error) {
+	if err := h.ensure(ctx); err != nil {
+		return nil, err
+	}
+	kinds, none := q.KindFilter()
+	if none {
+		return nil, nil
+	}
+	where, args := h.eventFilter(q, kinds)
 	// The filter adds only fixed column names and the dialect's placeholders; every value is an argument.
 	query := h.q.selectEvents
 	if len(where) > 0 {

@@ -3,6 +3,7 @@ package bolthistory_test
 import (
 	"context"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -168,5 +169,60 @@ func TestOpenRejectsBadOptionsAndLockedFile(t *testing.T) {
 	defer func() { _ = h.Close() }()
 	if _, err := bolthistory.Open(bolthistory.Options{Path: path, Keep: time.Hour, MaxEvents: 1000}); err == nil {
 		t.Fatal("second open of a locked file should fail")
+	}
+}
+
+func TestDatacenterAndOutcomeFilters(t *testing.T) {
+	h, err := bolthistory.Open(bolthistory.Options{
+		Path: filepath.Join(t.TempDir(), "events.db"), Keep: time.Hour, MaxEvents: 1000, Clock: &clock{t0}, AllowedSamplePercent: 100,
+		Kinds: engine.AllEventKinds(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = h.Close() }()
+	events := []engine.Event{
+		{Kind: engine.EventRequestAllowed, Timestamp: t0, Reason: "allowed", UserAgent: "curl/8.5"},
+		{Kind: engine.EventRequestAllowed, Timestamp: t0.Add(time.Second), Reason: "allowed dc", Datacenter: true},
+		{Kind: engine.EventRequestDenied, Timestamp: t0.Add(2 * time.Second), Reason: "denied", Mode: engine.ModeEnforce},
+		{Kind: engine.EventRequestDenied, Timestamp: t0.Add(3 * time.Second), Reason: "denied watched", Mode: engine.ModeShadow},
+		{Kind: engine.EventChallengeIssued, Timestamp: t0.Add(4 * time.Second), Reason: "challenge dc", Datacenter: true},
+		{Kind: engine.EventFirewallDrop, Timestamp: t0.Add(5 * time.Second), Reason: "drop"},
+	}
+	if err := h.WriteBatch(context.Background(), events); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []engine.EventQuery{
+		{}, {Datacenter: true}, {Outcome: engine.OutcomeStopped}, {Outcome: engine.OutcomeBlocked},
+		{Outcome: engine.OutcomeDropped}, {Datacenter: true, Outcome: engine.OutcomeStopped},
+		{Outcome: engine.OutcomeBlocked, Kinds: []engine.EventKind{engine.EventRequestAllowed}},
+	} {
+		checkFilter(t, h, events, q)
+	}
+	got, _ := h.QueryEvents(context.Background(), engine.EventQuery{Outcome: engine.OutcomeAllowed})
+	if len(got) == 0 || got[0].UserAgent != "curl/8.5" {
+		t.Errorf("the User-Agent did not survive the history: %+v", got)
+	}
+}
+
+// checkFilter compares what the history returns for q with what EventQuery.Matches says.
+func checkFilter(t *testing.T, h *bolthistory.History, events []engine.Event, q engine.EventQuery) {
+	t.Helper()
+	var want []string
+	for _, ev := range events {
+		if q.Matches(ev) {
+			want = append(want, ev.Reason)
+		}
+	}
+	got, err := h.QueryEvents(context.Background(), q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reasons []string
+	for _, ev := range got {
+		reasons = append(reasons, ev.Reason)
+	}
+	if !slices.Equal(reasons, want) {
+		t.Errorf("%+v: returned %v, Matches says %v", q, reasons, want)
 	}
 }

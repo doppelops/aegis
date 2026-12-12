@@ -49,11 +49,11 @@ func TestClassifyByUserAgent(t *testing.T) {
 }
 
 func TestClassifyPrefersWhatBacksTheLabel(t *testing.T) {
-	got, verified := ingress.Classify(engine.RequestMeta{UserAgent: "curl/8.5"}, decisionWithTags("feed:googlebot"))
+	got, verified := ingress.Classify(engine.RequestMeta{UserAgent: "curl/8.5"}, decisionWithTags("feed:safelist", "crawler_verified:googlebot"))
 	if got.String() != "search-crawler" || !verified {
 		t.Errorf("an address on Googlebot's list = %s, %v; want search-crawler, true", got, verified)
 	}
-	got, verified = ingress.Classify(engine.RequestMeta{UserAgent: "x"}, decisionWithTags("feed:openai-chatgpt-user"))
+	got, verified = ingress.Classify(engine.RequestMeta{UserAgent: "x"}, decisionWithTags("feed:safelist", "crawler_verified:openai-chatgpt-user"))
 	if got.String() != "ai-assistant" || !verified {
 		t.Errorf("ChatGPT-User's list = %s, %v", got, verified)
 	}
@@ -67,6 +67,11 @@ func TestClassifyPrefersWhatBacksTheLabel(t *testing.T) {
 	}
 	if got, verified = ingress.Classify(engine.RequestMeta{UserAgent: "GPTBot"}, decisionWithTags("feed:spamhaus-drop")); got.String() != "ai-training" || verified {
 		t.Errorf("a blocklist tag must not label or verify: %s, %v", got, verified)
+	}
+	// A safelist match alone (an address you listed, or a crawler's address with another User-Agent)
+	// says nothing about which crawler it is, so the User-Agent label stays unverified.
+	if got, verified = ingress.Classify(engine.RequestMeta{UserAgent: "Mozilla/5.0 (compatible; Applebot/0.1)"}, decisionWithTags("feed:safelist")); got.String() != "search-crawler" || verified {
+		t.Errorf("feed:safelist alone = %s, %v; want search-crawler, false", got, verified)
 	}
 }
 

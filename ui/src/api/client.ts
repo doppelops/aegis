@@ -237,6 +237,14 @@ export interface AegisEvent {
   host?: string;
   method?: string;
   path?: string;
+  /** Only when events.record_requests is on, like method and path. */
+  user_agent?: string;
+  referer?: string;
+  /** What was sent back; only when events.record_requests is on. */
+  status_code?: number;
+  latency_ms?: number;
+  response_bytes?: number;
+  content_type?: string;
   action?: string;
   mode?: string;
   score: number;
@@ -331,6 +339,9 @@ export interface EventQueryParams {
   until?: string;
   kinds?: string[];
   host?: string;
+  /** stopped, challenged, blocked, dropped or allowed (see utils/outcome.ts). */
+  outcome?: string;
+  datacenter?: boolean;
   limit?: number;
 }
 
@@ -523,6 +534,8 @@ export const api = {
     if (params.until) qs.set('until', params.until);
     if (params.kinds && params.kinds.length > 0) qs.set('kind', params.kinds.join(','));
     if (params.host) qs.set('host', params.host);
+    if (params.outcome) qs.set('outcome', params.outcome);
+    if (params.datacenter) qs.set('datacenter', 'true');
     if (params.limit !== undefined) qs.set('limit', String(params.limit));
     const suffix = qs.toString();
     return reqJSON<{ events: AegisEvent[] }>(`/api/v1/events${suffix ? `?${suffix}` : ''}`, { signal });

@@ -14,7 +14,67 @@ type EventQuery struct {
 	Until time.Time
 	Kinds []EventKind // empty = every kind
 	Host  string      // exact domain, case-insensitive; empty = every domain
-	Limit int
+	// Datacenter keeps only events whose address a datacenter feed lists (false: all).
+	Datacenter bool
+	// Outcome keeps only events with that outcome, counted as the console counts them (empty: all).
+	Outcome Outcome
+	Limit   int
+}
+
+// Outcome groups event kinds by what happened to the visitor.
+type Outcome string
+
+// The outcomes EventQuery can filter on. They add up the way the Overview page does, so a count there
+// and the list behind it agree.
+const (
+	OutcomeStopped    Outcome = "stopped"    // blocked or challenged: the Overview's web threats stopped
+	OutcomeChallenged Outcome = "challenged" // a challenge was issued
+	OutcomeBlocked    Outcome = "blocked"    // request.denied that was enforced
+	OutcomeDropped    Outcome = "dropped"    // firewall.drop ingested from a router or firewall
+	OutcomeAllowed    Outcome = "allowed"    // request.allowed
+)
+
+// Kinds returns the event kinds that can have this outcome (nil for an unknown outcome).
+func (o Outcome) Kinds() []EventKind {
+	switch o {
+	case OutcomeStopped:
+		return []EventKind{EventRequestDenied, EventChallengeIssued}
+	case OutcomeChallenged:
+		return []EventKind{EventChallengeIssued}
+	case OutcomeBlocked:
+		return []EventKind{EventRequestDenied}
+	case OutcomeDropped:
+		return []EventKind{EventFirewallDrop}
+	case OutcomeAllowed:
+		return []EventKind{EventRequestAllowed}
+	}
+	return nil
+}
+
+// ExcludesWatched reports whether a deny recorded in watch-only mode does not count: it was let
+// through, so it is not blocked.
+func (o Outcome) ExcludesWatched() bool { return o == OutcomeStopped || o == OutcomeBlocked }
+
+// matches reports whether ev has this outcome.
+func (o Outcome) matches(ev Event) bool {
+	if !slices.Contains(o.Kinds(), ev.Kind) {
+		return false
+	}
+	return !o.ExcludesWatched() || ev.Kind != EventRequestDenied || ev.Mode != ModeShadow
+}
+
+// KindFilter returns the kinds an event may have to match q: q.Kinds narrowed to q.Outcome's kinds.
+// none is true when no kind can match (both are set and share none).
+func (q EventQuery) KindFilter() (kinds []EventKind, none bool) {
+	if q.Outcome == "" {
+		return q.Kinds, false
+	}
+	want := q.Outcome.Kinds()
+	if len(q.Kinds) == 0 {
+		return want, len(want) == 0
+	}
+	kinds = slices.DeleteFunc(slices.Clone(q.Kinds), func(k EventKind) bool { return !slices.Contains(want, k) })
+	return kinds, len(kinds) == 0
 }
 
 // Matches reports whether ev falls inside q's time range and filters.
@@ -26,6 +86,12 @@ func (q EventQuery) Matches(ev Event) bool {
 		return false
 	}
 	if len(q.Kinds) > 0 && !slices.Contains(q.Kinds, ev.Kind) {
+		return false
+	}
+	if q.Datacenter && !ev.Datacenter {
+		return false
+	}
+	if q.Outcome != "" && !q.Outcome.matches(ev) {
 		return false
 	}
 	return q.Host == "" || strings.EqualFold(q.Host, ev.Host)

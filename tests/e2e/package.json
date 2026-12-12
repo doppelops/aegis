@@ -1,0 +1,13 @@
+{
+  "name": "aegis-e2e",
+  "private": true,
+  "description": "Live end-to-end tests: real aegis + aegis-ui + a local origin, driven by headless Chromium. Offline.",
+  "type": "module",
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.0",
+    "@types/node": "^22.0.0"
+  }
+}

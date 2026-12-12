@@ -328,6 +328,9 @@ func (s *Store) Evaluate(_ context.Context, snap *engine.EvalSnapshot) (engine.S
 		if imp, ok := tbl.checkImpersonation(snap.Meta.ClientIP, snap.Meta.UserAgent); ok {
 			return mergeImpersonation(resultsByMask[mask&^KindSafelist], imp), nil
 		}
+		if c, ok := tbl.verifiedCrawler(snap.Meta.ClientIP, snap.Meta.UserAgent); ok {
+			return c.verified[mask], nil
+		}
 		return res, nil
 	}
 	if mask&KindBlocklist != 0 {

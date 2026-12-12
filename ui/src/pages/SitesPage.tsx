@@ -17,7 +17,6 @@ import {
   SimpleGrid,
   Stack,
   Switch,
-  Table,
   Tabs,
   Text,
   TextInput,
@@ -41,6 +40,7 @@ import {
 import { AegisConfig, RouteConfig } from '../api/configTypes';
 import { AegisEvent, NodeStatus, SiteCheck, api, formatAge } from '../api/client';
 import { CatchAllNotice } from '../components/CatchAllNotice';
+import { DataTable, dataCol } from '../components/DataTable';
 import { FieldLabel } from '../components/FieldLabel';
 import { ConfigPageHeader } from '../components/PageHeader';
 import { catchAllTrafficHits, isCatchAllHosts } from '../utils/catchAll';
@@ -343,11 +343,107 @@ export function SitesPage({
     : [];
   const catchAllHits = catchAllTrafficHits(status, events, routes);
 
+  type RouteRow = { r: RouteConfig; idx: number };
+  const rc = dataCol<RouteRow>;
+  const routeColumns = [
+    rc('order', '#', ({ idx }) => idx, ({ idx }) => <Text size="xs" c="dimmed" ff="monospace">{idx + 1}</Text>, { defaultVisible: true, width: 44, fixed: true }),
+    rc('name', 'Route', ({ r }) => r.name, ({ r }) => (
+      <Group gap={6} wrap="nowrap">
+        <Text size="sm" fw={600} truncate="end">{r.name}</Text>
+        {isAgentProtocol(r.protocol) && (
+          <Tooltip label={PROTOCOL_LABELS[r.protocol]} withArrow>
+            <Badge size="xs" variant="light" color="grape">{r.protocol.toUpperCase()}</Badge>
+          </Tooltip>
+        )}
+      </Group>
+    ), { defaultVisible: true, width: 150, title: ({ r }) => r.display_name || r.name }),
+    rc('hosts', 'Hosts', ({ r }) => (r.hosts?.length ? r.hosts.join(', ') : '*'), ({ r }) => {
+      const act = activityFor(r.name);
+      return (
+        <Group gap={4} wrap="nowrap">
+          <Code>{r.hosts?.length ? r.hosts.join(', ') : '*'}</Code>
+          {isCatchAllHosts(r.hosts) && (act?.requests ?? 0) > 0 && <Badge size="xs" variant="light" color="gray" style={{ flexShrink: 0 }}>catch-all traffic</Badge>}
+        </Group>
+      );
+    }, { defaultVisible: true, width: 190, title: ({ r }) => (r.hosts?.length ? r.hosts.join(', ') : '*') }),
+    rc('paths', 'Paths', ({ r }) => (r.paths?.length ? r.paths.join(', ') : '/*'), ({ r }) => <Code>{r.paths?.length ? r.paths.join(', ') : '/*'}</Code>, { defaultVisible: true, width: 100 }),
+    rc('upstream', 'Upstream', ({ r }) => r.upstream, ({ r }) => <Code>{r.upstream}</Code>, { defaultVisible: true, width: 190, title: ({ r }) => r.upstream }),
+    rc('profile', 'Profile', ({ r }) => r.profile || 'default', ({ r }) => <Badge size="xs" variant="light" color="indigo">{r.profile || 'default'}</Badge>, { defaultVisible: true, width: 100 }),
+    rc('mode', 'Mode', ({ r }) => activityFor(r.name)?.mode ?? 'pending', ({ r }) => {
+      const act = activityFor(r.name);
+      return act ? (
+        <Badge size="xs" variant="light" color={act.mode === 'shadow' ? 'yellow' : 'teal'}>{act.mode === 'shadow' ? 'Watch' : 'Enforce'}</Badge>
+      ) : (
+        <Badge size="xs" variant="outline" color="yellow">Pending</Badge>
+      );
+    }, { defaultVisible: true, width: 90 }),
+    rc('last', 'Last request', ({ r }) => activityFor(r.name)?.last_request_at ?? '', ({ r }) => {
+      const act = activityFor(r.name);
+      if (!act) return <Text size="xs" c="dimmed">not live yet</Text>;
+      return (
+        <Text size="xs" c={isQuiet(r.name) ? 'orange' : undefined}>
+          {act.last_request_at ? formatAge(act.last_request_at) : 'none since start'}
+          {isQuiet(r.name) ? ' · quiet 24h' : ''}
+        </Text>
+      );
+    }, { defaultVisible: true, width: 130, title: ({ r }) => `${activityFor(r.name)?.requests ?? 0} requests since start` }),
+    rc('actions', 'Actions', () => '', ({ r, idx }) => {
+      const act = activityFor(r.name);
+      const canCheck = isAdmin && checkableHosts(r).length > 0 && Boolean(act);
+      const checkTip = !isAdmin
+        ? 'Read-only session: live route checks require admin role.'
+        : !act
+          ? 'Save and apply this route before checking.'
+          : checkableHosts(r).length === 0
+            ? 'Add a specific hostname to run a live check.'
+            : 'Check that this route reaches Aegis.';
+      return (
+        <Group gap={2} wrap="nowrap" onClick={(e) => e.stopPropagation()}>
+          <Tooltip label={checkTip} withArrow>
+            <span>
+              <ActionIcon aria-label="Check route" size="sm" variant="subtle" color="teal" disabled={!canCheck} loading={checking === r.name} onClick={() => void runCheck(r)}>
+                <IconWorldCheck size={14} />
+              </ActionIcon>
+            </span>
+          </Tooltip>
+          <Tooltip label="Move up" withArrow>
+            <span>
+              <ActionIcon aria-label="Move up" size="sm" variant="subtle" disabled={idx === 0 || Boolean(query.trim())} onClick={() => moveRoute(idx, -1)}>
+                <IconArrowUp size={14} />
+              </ActionIcon>
+            </span>
+          </Tooltip>
+          <Tooltip label="Move down" withArrow>
+            <span>
+              <ActionIcon aria-label="Move down" size="sm" variant="subtle" disabled={idx === routes.length - 1 || Boolean(query.trim())} onClick={() => moveRoute(idx, 1)}>
+                <IconArrowDown size={14} />
+              </ActionIcon>
+            </span>
+          </Tooltip>
+          <Tooltip label="Edit route" withArrow>
+            <ActionIcon aria-label="Edit route" size="sm" variant="subtle" onClick={() => openEdit(idx)}>
+              <IconEdit size={14} />
+            </ActionIcon>
+          </Tooltip>
+          <Tooltip label="Delete route" withArrow>
+            <ActionIcon aria-label="Delete route" size="sm" variant="subtle" color="red" onClick={() => deleteRoute(idx)}>
+              <IconTrash size={14} />
+            </ActionIcon>
+          </Tooltip>
+        </Group>
+      );
+    }, { defaultVisible: true, width: 150, fixed: true }),
+    rc('display_name', 'Display name', ({ r }) => r.display_name ?? '', ({ r }) => <Text size="xs">{r.display_name || '-'}</Text>, { width: 140 }),
+    rc('protocol', 'Endpoint type', ({ r }) => r.protocol || 'web', ({ r }) => <Text size="xs">{r.protocol || 'web'}</Text>, { width: 110 }),
+    rc('requests', 'Requests', ({ r }) => activityFor(r.name)?.requests ?? 0, ({ r }) => <Text size="xs">{(activityFor(r.name)?.requests ?? 0).toLocaleString()}</Text>, { width: 90, align: 'right' }),
+    rc('rewrite_host', 'Host rewrite', ({ r }) => Boolean(r.rewrite_host), ({ r }) => (r.rewrite_host ? <Badge size="xs" variant="dot" color="gray">host rewrite</Badge> : <Text size="xs" c="dimmed">-</Text>), { width: 110 }),
+  ];
+
   return (
     <Stack gap="md">
       <ConfigPageHeader
-        title="Sites"
-        description="A site is a website Aegis protects. It can answer to several domains. Click any site to configure routing, protection, and headers."
+        title="Routes"
+        description="A route is a website or path Aegis protects, and the upstream it forwards to. It can answer to several domains. Click any route to configure routing, protection, and headers."
         dirty={dirty}
         canApply={canApply}
         canValidate={isAdmin}
@@ -396,213 +492,16 @@ export function SitesPage({
           )
         ) : filteredRoutes.length === 0 ? (
           <Text size="sm" c="dimmed">
-            No sites match &quot;{query}&quot;.
+            No routes match &quot;{query}&quot;.
           </Text>
         ) : (
-          <Table.ScrollContainer minWidth={780}>
-            <Table striped highlightOnHover verticalSpacing="xs" horizontalSpacing="xs">
-              <Table.Thead>
-                <Table.Tr>
-                  <Table.Th w={36}>#</Table.Th>
-                  <Table.Th>Site</Table.Th>
-                  <Table.Th>Hosts</Table.Th>
-                  <Table.Th>Paths</Table.Th>
-                  <Table.Th>
-                    <FieldLabel label="Upstream" tip="Origin server URL that receives matched requests." />
-                  </Table.Th>
-                  <Table.Th>
-                    <FieldLabel label="Profile" tip="Policy profile used to score and filter requests on this site." />
-                  </Table.Th>
-                  <Table.Th>
-                    <FieldLabel label="Mode" tip="Enforce challenges and blocks traffic. Watch only logs decisions without blocking." />
-                  </Table.Th>
-                  <Table.Th>Last request</Table.Th>
-                  <Table.Th>Actions</Table.Th>
-                </Table.Tr>
-              </Table.Thead>
-              <Table.Tbody>
-                {filteredRoutes.map(({ r, idx }) => {
-                  const act = activityFor(r.name);
-                  const canCheck = isAdmin && checkableHosts(r).length > 0 && Boolean(act);
-                  const checkTip = !isAdmin
-                    ? 'Read-only session: live site checks require admin role.'
-                    : !act
-                      ? 'Save and apply this site before checking.'
-                      : checkableHosts(r).length === 0
-                        ? 'Add a specific hostname to run a live check.'
-                        : 'Check that this site reaches Aegis.';
-                  return (
-                    <Table.Tr
-                      key={`${r.name}-${idx}`}
-                      onClick={() => openEdit(idx)}
-                      style={{ cursor: 'pointer' }}
-                    >
-                      <Table.Td>
-                        <Text size="xs" c="dimmed" ff="monospace">
-                          {idx + 1}
-                        </Text>
-                      </Table.Td>
-                      <Table.Td>
-                        <Stack gap={2}>
-                          <Group gap={6} wrap="nowrap">
-                            <Text size="sm" fw={600}>
-                              {r.name}
-                            </Text>
-                            {isAgentProtocol(r.protocol) && (
-                              <Tooltip label={PROTOCOL_LABELS[r.protocol]} withArrow>
-                                <Badge size="xs" variant="light" color="grape">
-                                  {r.protocol.toUpperCase()}
-                                </Badge>
-                              </Tooltip>
-                            )}
-                          </Group>
-                          {r.display_name && (
-                            <Text size="xs" c="dimmed">
-                              {r.display_name}
-                            </Text>
-                          )}
-                        </Stack>
-                      </Table.Td>
-                      <Table.Td>
-                        <Stack gap={2} align="flex-start">
-                          {(r.hosts?.length ? r.hosts : ['*']).map((h) => (
-                            <Code key={h}>{h}</Code>
-                          ))}
-                          {isCatchAllHosts(r.hosts) && (act?.requests ?? 0) > 0 && (
-                            <Badge size="xs" variant="light" color="gray">
-                              catch-all traffic
-                            </Badge>
-                          )}
-                        </Stack>
-                      </Table.Td>
-                      <Table.Td>
-                        <Code>{r.paths?.length ? r.paths.join(', ') : '/*'}</Code>
-                      </Table.Td>
-                      <Table.Td>
-                        <Stack gap={2} align="flex-start">
-                          <Tooltip label={r.upstream} withArrow openDelay={300}>
-                            <Code
-                              style={{
-                                display: 'inline-block',
-                                maxWidth: 240,
-                                overflow: 'hidden',
-                                textOverflow: 'ellipsis',
-                                whiteSpace: 'nowrap',
-                              }}
-                            >
-                              {r.upstream}
-                            </Code>
-                          </Tooltip>
-                          {r.rewrite_host && (
-                            <Badge size="xs" variant="dot" color="gray">
-                              host rewrite
-                            </Badge>
-                          )}
-                        </Stack>
-                      </Table.Td>
-                      <Table.Td>
-                        <Badge size="xs" variant="light" color="indigo" style={{ minWidth: 'max-content' }}>
-                          {r.profile || 'default'}
-                        </Badge>
-                      </Table.Td>
-                      <Table.Td>
-                        {act ? (
-                          <Badge size="xs" variant="light" color={act.mode === 'shadow' ? 'gray' : 'teal'} style={{ minWidth: 'max-content' }}>
-                            {act.mode === 'shadow' ? 'watch only' : 'enforce'}
-                          </Badge>
-                        ) : (
-                          <Badge size="xs" variant="outline" color="yellow" style={{ minWidth: 'max-content' }}>
-                            pending
-                          </Badge>
-                        )}
-                      </Table.Td>
-                      <Table.Td style={{ whiteSpace: 'nowrap' }}>
-                        {act ? (
-                          <Tooltip label={`${act.requests ?? 0} requests since start`} withArrow>
-                            <Stack gap={0}>
-                              <Text size="xs" c={isQuiet(r.name) ? 'orange' : undefined}>
-                                {act.last_request_at ? formatAge(act.last_request_at) : 'none since start'}
-                              </Text>
-                              {isQuiet(r.name) && (
-                                <Text size="xs" c="orange">
-                                  quiet 24h
-                                </Text>
-                              )}
-                            </Stack>
-                          </Tooltip>
-                        ) : (
-                          <Text size="xs" c="dimmed">
-                            not live yet
-                          </Text>
-                        )}
-                      </Table.Td>
-                      <Table.Td onClick={(e) => e.stopPropagation()}>
-                        <Group gap={2} wrap="nowrap">
-                          <Tooltip label={checkTip} withArrow>
-                            <span>
-                              <ActionIcon
-                                aria-label="Check site"
-                                size="sm"
-                                variant="subtle"
-                                color="teal"
-                                disabled={!canCheck}
-                                loading={checking === r.name}
-                                onClick={() => void runCheck(r)}
-                              >
-                                <IconWorldCheck size={14} />
-                              </ActionIcon>
-                            </span>
-                          </Tooltip>
-                          <Tooltip label="Move up" withArrow>
-                            <span>
-                              <ActionIcon
-                                aria-label="Move up"
-                                size="sm"
-                                variant="subtle"
-                                disabled={idx === 0 || Boolean(query.trim())}
-                                onClick={() => moveRoute(idx, -1)}
-                              >
-                                <IconArrowUp size={14} />
-                              </ActionIcon>
-                            </span>
-                          </Tooltip>
-                          <Tooltip label="Move down" withArrow>
-                            <span>
-                              <ActionIcon
-                                aria-label="Move down"
-                                size="sm"
-                                variant="subtle"
-                                disabled={idx === routes.length - 1 || Boolean(query.trim())}
-                                onClick={() => moveRoute(idx, 1)}
-                              >
-                                <IconArrowDown size={14} />
-                              </ActionIcon>
-                            </span>
-                          </Tooltip>
-                          <Tooltip label="Edit site" withArrow>
-                            <ActionIcon aria-label="Edit site" size="sm" variant="subtle" onClick={() => openEdit(idx)}>
-                              <IconEdit size={14} />
-                            </ActionIcon>
-                          </Tooltip>
-                          <Tooltip label="Delete site" withArrow>
-                            <ActionIcon
-                              aria-label="Delete site"
-                              size="sm"
-                              variant="subtle"
-                              color="red"
-                              onClick={() => deleteRoute(idx)}
-                            >
-                              <IconTrash size={14} />
-                            </ActionIcon>
-                          </Tooltip>
-                        </Group>
-                      </Table.Td>
-                    </Table.Tr>
-                  );
-                })}
-              </Table.Tbody>
-            </Table>
-          </Table.ScrollContainer>
+          <DataTable
+            id="routes"
+            data={filteredRoutes}
+            getRowId={({ r, idx }) => `${r.name}-${idx}`}
+            onRowClick={({ idx }) => openEdit(idx)}
+            columns={routeColumns}
+          />
         )}
 
         {checkResults.length > 0 && (
@@ -619,7 +518,7 @@ export function SitesPage({
                 <Stack gap={2}>
                   {res.seen && (
                     <Text size="xs">
-                      Site <Code>{res.seen.route || 'none'}</Code> · {res.mode === 'shadow' ? 'watch only' : 'enforce'} · sender{' '}
+                      Route <Code>{res.seen.route || 'none'}</Code> · {res.mode === 'shadow' ? 'watch only' : 'enforce'} · sender{' '}
                       <Code>{res.seen.peer}</Code> ({res.seen.trusted_peer ? 'trusted' : 'not trusted'}) · visitor IP{' '}
                       <Code>{res.seen.client_ip}</Code>
                     </Text>

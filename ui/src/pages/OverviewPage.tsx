@@ -32,6 +32,7 @@ import {
   IconRefresh,
   IconRobot,
   IconRouter,
+  IconSettings,
   IconShieldCheck,
   IconShieldLock,
   IconWorld,
@@ -55,6 +56,7 @@ import { PageHeader } from '../components/PageHeader';
 import { MethodsBreakdown, ProtectionTimelineChart, TopCountriesChart } from '../components/ProtectionCharts';
 import { catchAllTrafficHits, isCatchAllHosts } from '../utils/catchAll';
 import { buildFallbackSummary } from '../utils/summaryFallback';
+import type { EventsPreset } from './EventsPage';
 import type { ProtectionTab } from './ProtectionPage';
 import { plainHostname } from '../utils/input';
 
@@ -76,7 +78,7 @@ interface Props {
   routes?: RouteConfig[];
   onNavigate: (tab: 'events' | 'decisions' | 'explain' | 'sites' | 'protection' | 'proxy') => void;
   onOpenProtectionTab?: (sub: ProtectionTab) => void;
-  onFilterEvents?: (search: string) => void;
+  onFilterEvents?: (preset: string | EventsPreset) => void;
   onOpenSite: (routeName: string) => void;
   onAddSiteForHost: (host: string) => void;
 }
@@ -274,9 +276,31 @@ export function OverviewPage({
   const siteActivity = status?.route_activity ?? [];
   const catchAllHits = catchAllTrafficHits(status, events, routes);
 
-  const drillEvents = (search: string) => {
-    if (onFilterEvents) onFilterEvents(search);
-    else onNavigate('events');
+  // Open Events on the same time window the Overview shows, when saved history can answer for it;
+  // otherwise on the live buffer.
+  const drillEvents = (preset: string | EventsPreset) => {
+    if (!onFilterEvents) {
+      onNavigate('events');
+      return;
+    }
+    const base: EventsPreset = typeof preset === 'string' ? { query: preset } : preset;
+    onFilterEvents(usingFallback ? base : { ...base, range: displayedWindow });
+  };
+  // Does any profile a route uses challenge or block datacenter traffic?
+  const datacenterActionOn = (() => {
+    const used = new Set((routes ?? []).map((r) => r.profile || 'default'));
+    if (used.size === 0) used.add('default');
+    return Array.from(used).some((name) => {
+      const p = config?.policies?.profiles?.[name];
+      return (
+        (p?.presets ?? []).includes('datacenter-challenge') ||
+        (p?.rules ?? []).some((r) => (r.tags ?? []).includes('feed:datacenter') && (r.action === 'deny' || (r.weight ?? 0) > 0))
+      );
+    });
+  })();
+  const openProtection = (sub: ProtectionTab) => {
+    if (onOpenProtectionTab) onOpenProtectionTab(sub);
+    else onNavigate('protection');
   };
 
   const displayedWindow = summary && !usingFallback ? (summaryWindow ?? windowPreset) : windowPreset;
@@ -291,7 +315,7 @@ export function OverviewPage({
             ? `Live situational awareness from buffered events (API ${caps?.api_version ?? 'v1'}).`
             : summaryError && !summary
               ? `Live buffered events shown while the ${windowPreset} summary is unavailable.`
-              : `Real-time defense posture and threat breakdown across your sites (${displayedWindow} window).`
+              : `Real-time defense posture and threat breakdown across your routes (${displayedWindow} window).`
         }
         rightSection={
           <Group gap="xs" wrap="wrap">
@@ -381,7 +405,7 @@ export function OverviewPage({
 
       {/* Hero KPI Row */}
       <SimpleGrid cols={{ base: 1, sm: 2, lg: 4 }} spacing="md">
-        <Card withBorder padding="md" style={{ cursor: 'pointer' }} onClick={() => onNavigate('events')}>
+        <Card withBorder padding="md" style={{ cursor: 'pointer' }} onClick={() => drillEvents({ outcome: 'stopped' })} data-testid="card-stopped">
           <Group justify="space-between" align="center">
             <Text size="xs" tt="uppercase" fw={700} c="dimmed">
               Web threats stopped
@@ -403,14 +427,29 @@ export function OverviewPage({
           </Text>
         </Card>
 
-        <Card withBorder padding="md" style={{ cursor: 'pointer' }} onClick={() => drillEvents('challenge')}>
+        <Card withBorder padding="md" style={{ cursor: 'pointer' }} onClick={() => drillEvents({ outcome: 'challenged' })} data-testid="card-challenged">
           <Group justify="space-between" align="center">
             <Text size="xs" tt="uppercase" fw={700} c="dimmed">
               Challenge wall stop rate
             </Text>
-            <Badge color="orange" variant="light" size="xs">
-              {config?.challenge?.default_kind === 'pow-argon2id' ? 'Argon2id' : 'PoW'}
-            </Badge>
+            <Group gap={4} wrap="nowrap">
+              <Badge color="orange" variant="light" size="xs">
+                {config?.challenge?.default_kind === 'pow-argon2id' ? 'Argon2id' : 'PoW'}
+              </Badge>
+              <Tooltip label="Open Protection, Challenge wall" withArrow>
+                <ActionIcon
+                  size="xs"
+                  variant="subtle"
+                  aria-label="Open Challenge wall settings"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    openProtection('scoring');
+                  }}
+                >
+                  <IconSettings size={14} />
+                </ActionIcon>
+              </Tooltip>
+            </Group>
           </Group>
           <Group align="baseline" gap="xs" mt="xs">
             <Text size="28px" fw={800} lh={1}>
@@ -424,19 +463,39 @@ export function OverviewPage({
             <Progress.Section value={challengeStopPct ?? 0} color="orange" />
             <Progress.Section value={challengeStopPct !== null ? 100 - challengeStopPct : 0} color="teal" />
           </Progress.Root>
+          {web.challenged === 0 && (
+            <Text size="xs" c="orange" mt={6} data-testid="hint-headless">
+              Headless checks only run when a visitor solves a challenge: 0 runs so far because no challenges have fired yet.
+            </Text>
+          )}
           <Text size="xs" c="dimmed" mt={6}>
             {web.challenge_solved.toLocaleString()} solved · {web.challenge_failed.toLocaleString()} failed · {web.replayed.toLocaleString()} replay
           </Text>
         </Card>
 
-        <Card withBorder padding="md" style={{ cursor: 'pointer' }} onClick={() => drillEvents('datacenter')}>
+        <Card withBorder padding="md" style={{ cursor: 'pointer' }} onClick={() => drillEvents({ datacenter: true })} data-testid="card-datacenter">
           <Group justify="space-between" align="center">
             <Text size="xs" tt="uppercase" fw={700} c="dimmed">
               Datacenter &amp; cloud
             </Text>
-            <Badge color="violet" variant="light" size="xs">
-              {dcTrafficPct}% share
-            </Badge>
+            <Group gap={4} wrap="nowrap">
+              <Badge color="violet" variant="light" size="xs">
+                {dcTrafficPct}% share
+              </Badge>
+              <Tooltip label="Open Protection, IP lists & crawlers" withArrow>
+                <ActionIcon
+                  size="xs"
+                  variant="subtle"
+                  aria-label="Open IP lists and crawlers settings"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    openProtection('feeds');
+                  }}
+                >
+                  <IconSettings size={14} />
+                </ActionIcon>
+              </Tooltip>
+            </Group>
           </Group>
           <Group align="baseline" gap="xs" mt="xs">
             <Text size="28px" fw={800} lh={1}>
@@ -446,6 +505,21 @@ export function OverviewPage({
               mitigated
             </Text>
           </Group>
+          {web.datacenter_requests > 0 && web.datacenter_blocked === 0 && !datacenterActionOn && (
+            <Text
+              size="xs"
+              c="orange"
+              mt="xs"
+              data-testid="hint-datacenter"
+              style={{ cursor: 'pointer', textDecoration: 'underline' }}
+              onClick={(e) => {
+                e.stopPropagation();
+                openProtection('feeds');
+              }}
+            >
+              Tagging only: switch Datacenter action to Challenge to stop cloud scrapers.
+            </Text>
+          )}
           <Text size="xs" c="dimmed" mt="xs">
             {web.datacenter_requests.toLocaleString()} datacenter visits seen · cloud &amp; hosting networks
           </Text>
@@ -457,7 +531,7 @@ export function OverviewPage({
               Active bans &amp; perimeter
             </Text>
             <Badge color={caps?.writable ? 'indigo' : 'gray'} variant="light" size="xs">
-              {status?.routes ?? 0} site(s)
+              {status?.routes ?? 0} route(s)
             </Badge>
           </Group>
           <Group align="baseline" gap="xs" mt="xs">
@@ -702,14 +776,14 @@ export function OverviewPage({
           <Group justify="space-between" mb="sm">
             <div>
               <Text fw={600} size="sm">
-                Protected sites ({siteActivity.length})
+                Protected routes ({siteActivity.length})
               </Text>
               <Text size="xs" c="dimmed">
                 Click a site to inspect routing, WAF mode, and headers.
               </Text>
             </div>
             <Button variant="subtle" size="xs" rightSection={<IconArrowRight size={14} />} onClick={() => onNavigate('sites')}>
-              Manage sites
+              Manage routes
             </Button>
           </Group>
           <SimpleGrid cols={{ base: 1, sm: 2, md: 4 }} spacing="sm">

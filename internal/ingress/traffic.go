@@ -5,7 +5,6 @@ import (
 	"strings"
 	"sync/atomic"
 
-	"github.com/doppelops/aegis/internal/config"
 	"github.com/doppelops/aegis/pkg/engine"
 )
 
@@ -82,8 +81,8 @@ func Classify(meta engine.RequestMeta, dec engine.Decision) (class TrafficClass,
 			switch {
 			case strings.HasPrefix(t, "web_bot_auth:"):
 				return ClassSignedBot, true
-			case strings.HasPrefix(t, "feed:"):
-				if c, ok := feedClasses[t[len("feed:"):]]; ok && class == ClassUnknown {
+			case strings.HasPrefix(t, engine.CrawlerVerifiedTagPrefix):
+				if c, ok := feedClasses[t[len(engine.CrawlerVerifiedTagPrefix):]]; ok && class == ClassUnknown {
 					class, verified = c, true
 				}
 			}
@@ -128,7 +127,7 @@ func classifyUA(ua string) TrafficClass {
 }
 
 // VerifiedCaller names the verified bot behind a request: a Web Bot Auth directory that verified its
-// signature, else a built-in verified-crawler feed that lists its address.
+// signature, else a built-in crawler whose User-Agent and published address the request matched.
 func VerifiedCaller(dec engine.Decision) (string, bool) {
 	var crawler string
 	for _, a := range dec.Audit {
@@ -137,10 +136,8 @@ func VerifiedCaller(dec engine.Decision) (string, bool) {
 			case t == "web_bot_auth:verified":
 			case strings.HasPrefix(t, "web_bot_auth:"):
 				return CleanAgentText(t, AgentCallerLen), true
-			case crawler == "" && strings.HasPrefix(t, "feed:"):
-				if _, ok := config.FeedPresetUAMatch(t[len("feed:"):]); ok {
-					crawler = CleanAgentText(t, AgentCallerLen)
-				}
+			case crawler == "" && strings.HasPrefix(t, engine.CrawlerVerifiedTagPrefix):
+				crawler = CleanAgentText(t[len(engine.CrawlerVerifiedTagPrefix):], AgentCallerLen)
 			}
 		}
 	}

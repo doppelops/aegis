@@ -182,25 +182,25 @@ func TestNilEventBusIsNoop(t *testing.T) {
 }
 
 func TestEventBusDropsRequestDetailsUnlessAsked(t *testing.T) {
+	sent := engine.Event{Kind: engine.EventRequestAllowed, Method: "GET", Path: "/hello", UserAgent: "curl/8.5", Referer: "https://example.net/a",
+		StatusCode: 200, LatencyMs: 5, ResponseBytes: 9, ContentType: "text/html"}
+	bare := engine.Event{Kind: engine.EventRequestAllowed}
 	for _, keep := range []bool{false, true} {
 		synctest.Test(t, func(t *testing.T) {
 			sink := &recSink{}
 			bus := engine.NewEventBus(4, nil, sink).RecordRequests(keep)
 			stop := bus.Start(t.Context())
-			bus.Publish(engine.Event{Kind: engine.EventRequestAllowed, Method: "GET", Path: "/hello"})
+			bus.Publish(sent)
 			synctest.Wait()
 			stop()
 			sink.mu.Lock()
 			defer sink.mu.Unlock()
-			if len(sink.got) != 1 {
-				t.Fatalf("keep=%v: got %d events, want 1", keep, len(sink.got))
+			want := bare
+			if keep {
+				want = sent
 			}
-			ev := sink.got[0]
-			if keep && (ev.Method != "GET" || ev.Path != "/hello") {
-				t.Errorf("keep=true: method=%q path=%q, want them kept", ev.Method, ev.Path)
-			}
-			if !keep && (ev.Method != "" || ev.Path != "") {
-				t.Errorf("keep=false: method=%q path=%q, want them dropped", ev.Method, ev.Path)
+			if len(sink.got) != 1 || sink.got[0] != want {
+				t.Errorf("keep=%v: got %+v, want one event %+v (request and response details kept only when asked)", keep, sink.got, want)
 			}
 		})
 	}

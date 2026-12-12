@@ -236,7 +236,7 @@ export function DomainsPage({ isAdmin = true, onOpenSite, onAddSiteForHost, onOp
         <Table.Thead>
           <Table.Tr>
             <Table.Th>Hostname</Table.Th>
-            <Table.Th>Site</Table.Th>
+            <Table.Th>Route</Table.Th>
             <Table.Th>Status</Table.Th>
             <Table.Th>Requests</Table.Th>
             <Table.Th>Challenged / Blocked</Table.Th>
@@ -757,7 +757,7 @@ export function DomainsPage({ isAdmin = true, onOpenSite, onAddSiteForHost, onOp
                   3. Verify &amp; switch to Enforce
                 </Text>
                 <Text size="xs" c="dimmed">
-                  After saving the site, click <strong>Check</strong> on the Sites or Domains page (or run{' '}
+                  After saving the site, click <strong>Check</strong> on the Routes or Domains page (or run{' '}
                   <Code>aegisctl check {setupTarget.host}</Code>). Once it confirms traffic reaches this Aegis cleanly, switch the site from{' '}
                   <strong>Watch-only</strong> to <strong>Enforce</strong>.
                 </Text>

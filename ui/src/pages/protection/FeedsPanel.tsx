@@ -23,6 +23,7 @@ import { useDisclosure } from '@mantine/hooks';
 import { IconPlus, IconTrash } from '@tabler/icons-react';
 import { AegisConfig, FeedConfig } from '../../api/configTypes';
 import { FieldLabel } from '../../components/FieldLabel';
+import { DatacenterAction } from './DatacenterAction';
 
 interface Props {
   draft: AegisConfig;
@@ -35,6 +36,15 @@ const VERIFIED_CRAWLERS = [
   { preset: 'applebot', label: 'Applebot', desc: 'Official Apple Search and Siri crawler IP ranges, synced every 12h.' },
   { preset: 'openai-searchbot', label: 'OpenAI SearchBot', desc: 'Official ChatGPT Search indexing ranges, synced every 12h.' },
   { preset: 'perplexitybot', label: 'PerplexityBot', desc: 'Official Perplexity search crawler IP ranges, synced every 12h.' },
+];
+
+// These presets have no default kind, so turning one on writes kind: safelist. That lets the real crawler
+// (checked by OpenAI's or Perplexity's published ranges) through, even past rules that challenge AI crawlers
+// by User-Agent. Left off, they are treated like any other visitor.
+const AI_CRAWLERS = [
+  { preset: 'openai-gptbot', label: 'GPTBot (OpenAI training)', desc: 'OpenAI crawler that collects pages to train models. On: verified GPTBot is let through. Off: it is treated like any visitor, so "Challenge AI training crawlers" can stop it.' },
+  { preset: 'openai-chatgpt-user', label: 'ChatGPT-User (OpenAI assistant)', desc: 'Fetches a page when a person asks ChatGPT about it. On: verified requests are let through.' },
+  { preset: 'perplexity-user', label: 'Perplexity-User (assistant)', desc: 'Fetches a page when a person asks Perplexity about it. On: verified requests are let through.' },
 ];
 
 const THREAT_BLOCKLISTS = [
@@ -57,6 +67,9 @@ const DATACENTER_FEEDS = [
   },
 ];
 
+/** A datacenter list: one of the built-in presets, or any list of kind datacenter (inline, URL or file). */
+const isDatacenterFeed = (f: FeedConfig) => f.kind === 'datacenter' || DATACENTER_FEEDS.some((dc) => dc.preset === f.preset);
+
 export function FeedsPanel({ draft, onChange }: Props) {
   const [modalOpen, { open, close }] = useDisclosure(false);
 
@@ -74,9 +87,14 @@ export function FeedsPanel({ draft, onChange }: Props) {
     .filter(
       ({ f }) =>
         !VERIFIED_CRAWLERS.some((vc) => vc.preset === f.preset) &&
+        !AI_CRAWLERS.some((ac) => ac.preset === f.preset) &&
         !THREAT_BLOCKLISTS.some((tb) => tb.preset === f.preset) &&
         !DATACENTER_FEEDS.some((dc) => dc.preset === f.preset),
     );
+
+  const safelisted = feeds
+    .filter((f) => f.kind === 'safelist' || VERIFIED_CRAWLERS.some((vc) => vc.preset === f.preset))
+    .map((f) => f.name || f.preset || '');
 
   const updateFeeds = (fn: (list: FeedConfig[]) => FeedConfig[]) => {
     onChange((c) => {
@@ -89,6 +107,16 @@ export function FeedsPanel({ draft, onChange }: Props) {
       if (enabled) {
         if (list.some((f) => f.preset === preset)) return list;
         return [...list, { name: preset, preset }];
+      }
+      return list.filter((f) => f.preset !== preset);
+    });
+  };
+
+  const toggleAICrawler = (preset: string, enabled: boolean) => {
+    updateFeeds((list) => {
+      if (enabled) {
+        if (list.some((f) => f.preset === preset)) return list.map((f) => (f.preset === preset ? { ...f, kind: 'safelist' } : f));
+        return [...list, { name: preset, preset, kind: 'safelist' }];
       }
       return list.filter((f) => f.preset !== preset);
     });
@@ -115,22 +143,6 @@ export function FeedsPanel({ draft, onChange }: Props) {
         return [...list, { name: preset, preset, kind: 'datacenter' }];
       }
       return list.filter((f) => f.preset !== preset);
-    });
-  };
-
-  const defaultProfilePresets = draft.policies?.profiles?.default?.presets ?? [];
-  const dcChallengeOn = defaultProfilePresets.includes('datacenter-challenge');
-
-  const setDatacenterChallengePreset = (challenge: boolean) => {
-    onChange((c) => {
-      if (!c.policies) c.policies = { profiles: {} };
-      if (!c.policies.profiles) c.policies.profiles = {};
-      const prof = c.policies.profiles.default ?? { presets: [], rules: [] };
-      const cur = prof.presets ?? [];
-      prof.presets = challenge
-        ? Array.from(new Set([...cur, 'datacenter-challenge']))
-        : cur.filter((p) => p !== 'datacenter-challenge');
-      c.policies.profiles.default = prof;
     });
   };
 
@@ -180,6 +192,39 @@ export function FeedsPanel({ draft, onChange }: Props) {
                 </Paper>
               );
             })}
+          </SimpleGrid>
+        </Stack>
+      </Card>
+
+      <Card withBorder padding="md">
+        <Stack gap="sm">
+          <div>
+            <Text fw={600}>AI assistants &amp; crawlers</Text>
+            <Text size="xs" c="dimmed">
+              OpenAI and Perplexity publish the addresses their crawlers use. Turn one on to safelist the real crawler (an impostor using its name from
+              other addresses is not safelisted). Each is off by default because you decide whether to let AI companies read your site.
+            </Text>
+          </div>
+          <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm">
+            {AI_CRAWLERS.map((ac) => (
+              <Paper key={ac.preset} withBorder p="sm" radius="md">
+                <Group justify="space-between" wrap="nowrap" gap="sm">
+                  <div>
+                    <Text size="sm" fw={600}>
+                      {ac.label}
+                    </Text>
+                    <Text size="xs" c="dimmed">
+                      {ac.desc}
+                    </Text>
+                  </div>
+                  <Switch
+                    aria-label={ac.label}
+                    checked={feeds.some((f) => f.preset === ac.preset)}
+                    onChange={(e) => toggleAICrawler(ac.preset, e.currentTarget.checked)}
+                  />
+                </Group>
+              </Paper>
+            ))}
           </SimpleGrid>
         </Stack>
       </Card>
@@ -258,30 +303,7 @@ export function FeedsPanel({ draft, onChange }: Props) {
               );
             })}
           </SimpleGrid>
-          {DATACENTER_FEEDS.some((dc) => feeds.some((f) => f.preset === dc.preset)) && (
-            <Paper withBorder p="sm" radius="md">
-              <Group justify="space-between" align="center" wrap="wrap" gap="sm">
-                <div>
-                  <Text size="sm" fw={600}>
-                    Datacenter action (default profile)
-                  </Text>
-                  <Text size="xs" c="dimmed">
-                    Keeps datacenter tagging active on the Protection Monitor; &quot;Challenge (PoW)&quot; adds the{' '}
-                    <Code>datacenter-challenge</Code> policy preset while keeping safelisted crawlers allowed.
-                  </Text>
-                </div>
-                <SegmentedControl
-                  size="xs"
-                  value={dcChallengeOn ? 'challenge' : 'score'}
-                  onChange={(v) => setDatacenterChallengePreset(v === 'challenge')}
-                  data={[
-                    { value: 'score', label: 'Tag & Score (+15)' },
-                    { value: 'challenge', label: 'Challenge (PoW)' },
-                  ]}
-                />
-              </Group>
-            </Paper>
-          )}
+          {feeds.some(isDatacenterFeed) && <DatacenterAction draft={draft} onChange={onChange} safelisted={safelisted} />}
         </Stack>
       </Card>
 

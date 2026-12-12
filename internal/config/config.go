@@ -786,6 +786,33 @@ func (c Config) RouteMode(name string) string {
 	return c.Server.Enforcement
 }
 
+// MatchPath reports whether request path p matches one of a route's path patterns: "*" or "/*" (all),
+// an exact path, or "/prefix/*" (the prefix itself and everything under it). No patterns match all.
+func MatchPath(patterns []string, p string) bool {
+	return len(patterns) == 0 || slices.ContainsFunc(patterns, func(pat string) bool {
+		if pat == "*" || pat == "/*" || pat == p {
+			return true
+		}
+		prefix, ok := strings.CutSuffix(pat, "/*")
+		return ok && (p == prefix || strings.HasPrefix(p, prefix+"/"))
+	})
+}
+
+// RouteForRequest returns the name of the first route that serves host and path, the way the proxy
+// picks one: a route lists the host (or "*", or no hosts) and a matching path pattern.
+func (c Config) RouteForRequest(host, path string) (string, bool) {
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	for _, rt := range c.Server.Proxy.Routes {
+		listed := len(rt.Hosts) == 0 || slices.ContainsFunc(rt.Hosts, func(h string) bool {
+			return h == "*" || strings.EqualFold(strings.TrimSuffix(h, "."), host)
+		})
+		if listed && MatchPath(rt.Paths, path) {
+			return rt.Name, true
+		}
+	}
+	return "", false
+}
+
 // RouteForHost returns the name of the first route listing host exactly (case-insensitive, no "*").
 func (c Config) RouteForHost(host string) (string, bool) {
 	host = strings.ToLower(strings.TrimSuffix(host, "."))

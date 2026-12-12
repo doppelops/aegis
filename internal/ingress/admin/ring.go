@@ -197,7 +197,7 @@ func (h *Handler) handleEvents(w http.ResponseWriter, r *http.Request, _ apiStat
 		h.streamEvents(w, r)
 		return
 	}
-	if q := r.URL.Query(); q.Has("since") || q.Has("until") || q.Has("kind") || q.Has("host") {
+	if q := r.URL.Query(); q.Has("since") || q.Has("until") || q.Has("kind") || q.Has("host") || q.Has("datacenter") || q.Has("outcome") {
 		h.queryEvents(w, r)
 		return
 	}

@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -258,6 +259,7 @@ func (h *Handler) admit(w http.ResponseWriter, r *http.Request) (engine.RequestM
 }
 
 func (h *Handler) serve(w http.ResponseWriter, r *http.Request, e *accessEntry) {
+	start := h.clock.Now()
 	meta, ok := h.admit(w, r)
 	if !ok {
 		return
@@ -295,11 +297,11 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, e *accessEntry) 
 	h.publishPassEvents(meta, dec, pass.TokenID, passStatus, replayed)
 	w, doneAgent := h.observeAgent(w, r, meta, dec, rt.proto)
 	defer doneAgent()
-	if h.springTrap(w, r, meta, dec, e) || h.intercept(w, r, meta, dec, rt.proto) || h.inspect(w, r, meta, dec, e) {
+	if h.springTrap(w, r, meta, dec, e, start) || h.intercept(w, r, meta, dec, rt.proto, start) || h.inspect(w, r, meta, dec, e) {
 		return
 	}
-	ingress.PublishEvent(h.bus, engine.EventRequestAllowed, meta, dec, "")
-	rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+	rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK, reqStart: start, reqClock: h.clock}
+	defer h.publishAllowed(meta, dec, rec)()
 	if h.onLatency != nil {
 		rec.start, rec.clock = h.clock.Now(), h.clock
 		if r.Body != nil && r.Body != http.NoBody {
@@ -431,30 +433,34 @@ func (h *Handler) observeUpstream(action engine.Action, meta engine.RequestMeta,
 }
 
 // intercept answers enforced deny and challenge decisions locally and reports whether it wrote a response.
-func (h *Handler) intercept(w http.ResponseWriter, r *http.Request, meta engine.RequestMeta, dec engine.Decision, proto string) bool {
+func (h *Handler) intercept(w http.ResponseWriter, r *http.Request, meta engine.RequestMeta, dec engine.Decision, proto string, start time.Time) bool {
 	if dec.Mode != engine.ModeEnforce {
 		return false
 	}
 	if engine.ProtocolIsAgent(proto) && (dec.Action == engine.ActionDeny || dec.Action == engine.ActionMetaRefresh || dec.Action == engine.ActionPoW) {
-		return h.rejectAgentRequest(w, meta, dec, proto)
+		return h.rejectAgentRequest(w, meta, dec, proto, start)
 	}
 	switch dec.Action {
 	case engine.ActionDeny:
-		ingress.PublishEvent(h.bus, engine.EventRequestDenied, meta, dec, "")
-		w.Header().Set("Cache-Control", "no-store, private")
-		http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
+		out := h.localReply(w, start)
+		out.Header().Set("Cache-Control", "no-store, private")
+		http.Error(out, http.StatusText(http.StatusForbidden), http.StatusForbidden)
+		ingress.PublishEventWithResponse(h.bus, engine.EventRequestDenied, meta, dec, out.response())
 		h.metrics.ObserveRouteRequest(meta.Route, string(dec.Action), http.StatusForbidden)
 		return true
 	case engine.ActionMetaRefresh, engine.ActionPoW:
 		if h.chal == nil {
 			return false
 		}
-		status, issued := h.chal.Challenge(w, r, meta, dec)
+		out := h.localReply(w, start)
+		status, issued := h.chal.Challenge(out, r, meta, dec)
 		ingress.ObserveChallengeIssuance(h.metrics, dec.Action, status, issued)
 		if status == 0 {
 			return false
 		}
-		ingress.EmitChallenge(h.bus, h.rec, engine.EventChallengeIssued, meta, dec, "", issued)
+		resp := out.response()
+		resp.Status = status
+		ingress.EmitChallengeEvent(h.bus, h.rec, ingress.WithResponse(ingress.NewEvent(engine.EventChallengeIssued, meta, dec, ""), resp), issued)
 		h.metrics.ObserveRouteRequest(meta.Route, string(dec.Action), status)
 		return true
 	case engine.ActionAllow:
@@ -463,13 +469,14 @@ func (h *Handler) intercept(w http.ResponseWriter, r *http.Request, meta engine.
 }
 
 // rejectAgentRequest refuses an enforced block or challenge on an mcp, a2a or agent route with JSON.
-func (h *Handler) rejectAgentRequest(w http.ResponseWriter, meta engine.RequestMeta, dec engine.Decision, proto string) bool {
+func (h *Handler) rejectAgentRequest(w http.ResponseWriter, meta engine.RequestMeta, dec engine.Decision, proto string, start time.Time) bool {
 	status := rejectForbidden
 	if dec.Action != engine.ActionDeny {
 		status = rejectRateLimited // a challenge needs a browser; a machine client is told to slow down
 	}
-	ingress.PublishEvent(h.bus, engine.EventRequestDenied, meta, dec, "")
-	rejectAgent(w, proto, status)
+	out := h.localReply(w, start)
+	rejectAgent(out, proto, status)
+	ingress.PublishEventWithResponse(h.bus, engine.EventRequestDenied, meta, dec, out.response())
 	h.metrics.ObserveRouteRequest(meta.Route, string(dec.Action), status)
 	return true
 }
@@ -557,15 +564,7 @@ func matchHost(patterns []string, host string) bool {
 	return len(patterns) == 0 || slices.ContainsFunc(patterns, func(p string) bool { return p == "*" || p == host })
 }
 
-func matchPath(patterns []string, p string) bool {
-	return len(patterns) == 0 || slices.ContainsFunc(patterns, func(pat string) bool {
-		if pat == "*" || pat == "/*" || pat == p {
-			return true
-		}
-		prefix, ok := strings.CutSuffix(pat, "/*")
-		return ok && (p == prefix || strings.HasPrefix(p, prefix+"/"))
-	})
-}
+func matchPath(patterns []string, p string) bool { return config.MatchPath(patterns, p) }
 
 type statusRecorder struct {
 	http.ResponseWriter
@@ -577,6 +576,52 @@ type statusRecorder struct {
 	bodyReadNs  atomic.Int64
 	ttfb        time.Duration
 	hasTTFB     bool
+	// What the request's event records about the answer (see ingress.Response).
+	reqStart    time.Time
+	reqClock    engine.Clock
+	answeredIn  time.Duration
+	contentType string
+	bytes       int64
+	// onStream, if set, runs when the answer turns out to be a stream or an upgraded connection, so
+	// its event is not held until the stream ends.
+	onStream func()
+}
+
+// localReply wraps w for an answer Aegis writes itself, so its event can say what was sent.
+func (h *Handler) localReply(w http.ResponseWriter, start time.Time) *statusRecorder {
+	return &statusRecorder{ResponseWriter: w, status: http.StatusOK, synthetic: true, reqStart: start, reqClock: h.clock}
+}
+
+// response is what was sent back, for an event.
+func (r *statusRecorder) response() ingress.Response {
+	return ingress.Response{Status: r.status, Latency: r.answeredIn, Bytes: r.bytes, ContentType: r.contentType}
+}
+
+// answered notes when and how the final response started.
+func (r *statusRecorder) answered() {
+	if r.reqClock != nil {
+		r.answeredIn = max(r.reqClock.Now().Sub(r.reqStart), 0)
+	}
+	r.contentType = r.Header().Get("Content-Type")
+	if r.onStream != nil && (r.status == http.StatusSwitchingProtocols || strings.HasPrefix(strings.ToLower(r.contentType), "text/event-stream")) {
+		r.onStream()
+	}
+}
+
+// publishAllowed returns what to defer until the upstream has answered. With request details off the
+// event goes out at once, as always; with them on it waits for the answer so it can say what it was
+// (a stream or upgraded connection does not hold it back).
+func (h *Handler) publishAllowed(meta engine.RequestMeta, dec engine.Decision, rec *statusRecorder) func() {
+	if !h.bus.RecordsRequests() {
+		ingress.PublishEvent(h.bus, engine.EventRequestAllowed, meta, dec, "")
+		return func() {}
+	}
+	var once sync.Once
+	publish := func() {
+		once.Do(func() { ingress.PublishEventWithResponse(h.bus, engine.EventRequestAllowed, meta, dec, rec.response()) })
+	}
+	rec.onStream = publish
+	return publish
 }
 
 func (r *statusRecorder) recordTTFB() {
@@ -595,6 +640,7 @@ func (r *statusRecorder) WriteHeader(code int) {
 		if !r.synthetic {
 			r.recordTTFB()
 		}
+		r.answered()
 	}
 	r.ResponseWriter.WriteHeader(code)
 }
@@ -603,7 +649,9 @@ func (r *statusRecorder) Write(p []byte) (int, error) {
 	if !r.wroteHeader {
 		r.WriteHeader(http.StatusOK)
 	}
-	return r.ResponseWriter.Write(p)
+	n, err := r.ResponseWriter.Write(p)
+	r.bytes += int64(n)
+	return n, err
 }
 
 // Hijack records 101 Switching Protocols on successful protocol upgrades.
@@ -612,6 +660,7 @@ func (r *statusRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	if err == nil && !r.wroteHeader {
 		r.status = http.StatusSwitchingProtocols
 		r.wroteHeader = true
+		r.answered()
 	}
 	return conn, rw, err
 }
