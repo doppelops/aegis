@@ -356,7 +356,7 @@ export function SitesPage({
           </Tooltip>
         )}
       </Group>
-    ), { defaultVisible: true, width: 150, title: ({ r }) => r.display_name || r.name }),
+    ), { defaultVisible: true, width: 200, title: ({ r }) => r.display_name || r.name }),
     rc('hosts', 'Hosts', ({ r }) => (r.hosts?.length ? r.hosts.join(', ') : '*'), ({ r }) => {
       const act = activityFor(r.name);
       return (
@@ -365,9 +365,9 @@ export function SitesPage({
           {isCatchAllHosts(r.hosts) && (act?.requests ?? 0) > 0 && <Badge size="xs" variant="light" color="gray" style={{ flexShrink: 0 }}>catch-all traffic</Badge>}
         </Group>
       );
-    }, { defaultVisible: true, width: 190, title: ({ r }) => (r.hosts?.length ? r.hosts.join(', ') : '*') }),
+    }, { defaultVisible: true, width: 160, title: ({ r }) => (r.hosts?.length ? r.hosts.join(', ') : '*') }),
     rc('paths', 'Paths', ({ r }) => (r.paths?.length ? r.paths.join(', ') : '/*'), ({ r }) => <Code>{r.paths?.length ? r.paths.join(', ') : '/*'}</Code>, { defaultVisible: true, width: 100 }),
-    rc('upstream', 'Upstream', ({ r }) => r.upstream, ({ r }) => <Code>{r.upstream}</Code>, { defaultVisible: true, width: 190, title: ({ r }) => r.upstream }),
+    rc('upstream', 'Upstream', ({ r }) => r.upstream, ({ r }) => <Code>{r.upstream}</Code>, { defaultVisible: true, width: 170, title: ({ r }) => r.upstream }),
     rc('profile', 'Profile', ({ r }) => r.profile || 'default', ({ r }) => <Badge size="xs" variant="light" color="indigo">{r.profile || 'default'}</Badge>, { defaultVisible: true, width: 100 }),
     rc('mode', 'Mode', ({ r }) => activityFor(r.name)?.mode ?? 'pending', ({ r }) => {
       const act = activityFor(r.name);
@@ -376,7 +376,7 @@ export function SitesPage({
       ) : (
         <Badge size="xs" variant="outline" color="yellow">Pending</Badge>
       );
-    }, { defaultVisible: true, width: 90 }),
+    }, { defaultVisible: true, width: 120 }),
     rc('last', 'Last request', ({ r }) => activityFor(r.name)?.last_request_at ?? '', ({ r }) => {
       const act = activityFor(r.name);
       if (!act) return <Text size="xs" c="dimmed">not live yet</Text>;
@@ -432,7 +432,7 @@ export function SitesPage({
           </Tooltip>
         </Group>
       );
-    }, { defaultVisible: true, width: 150, fixed: true }),
+    }, { defaultVisible: true, width: 150, fixed: true, pinRight: true }),
     rc('display_name', 'Display name', ({ r }) => r.display_name ?? '', ({ r }) => <Text size="xs">{r.display_name || '-'}</Text>, { width: 140 }),
     rc('protocol', 'Endpoint type', ({ r }) => r.protocol || 'web', ({ r }) => <Text size="xs">{r.protocol || 'web'}</Text>, { width: 110 }),
     rc('requests', 'Requests', ({ r }) => activityFor(r.name)?.requests ?? 0, ({ r }) => <Text size="xs">{(activityFor(r.name)?.requests ?? 0).toLocaleString()}</Text>, { width: 90, align: 'right' }),

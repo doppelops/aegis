@@ -34,7 +34,7 @@ func oneOfEverything() []engine.Event {
 		visit(engine.EventChallengeIssued, "score-pow", fromCloud),
 		visit(engine.EventChallengeIssued, "score-pow", fromCloud),
 		visit(engine.EventChallengeIssued, "score-pow", fromCloud),
-		visit(engine.EventChallengeSolved, "automation-observed:headless", fromHome),
+		visit(engine.EventChallengeSolved, "automation-observed:headless; interaction-observed:untrusted_events", fromHome), // both checks saw it
 		visit(engine.EventChallengeFailed, "automation:webdriver", fromCloud),
 		visit(engine.EventRequestDenied, "waf:942100"),
 		visit(engine.EventRequestDenied, "waf:942100", watching),
@@ -87,7 +87,7 @@ func TestEventSummary(t *testing.T) {
 	}
 	// {blocked, observed}; pow_wall is 3 issued - 1 solved - 1 refused by the automation check.
 	wantMethods := map[string][2]int64{
-		"pow_wall": {1, 0}, "automation": {1, 1}, "waf": {1, 1}, "traps": {1, 0}, "threat_feeds": {1, 0},
+		"pow_wall": {1, 0}, "automation": {1, 1}, "interaction": {0, 1}, "ladder": {0, 0}, "waf": {1, 1}, "traps": {1, 0}, "threat_feeds": {1, 0},
 		"datacenter": {1, 0}, "impersonation": {1, 0}, "rate_limit": {2, 0}, "policy_scoring": {1, 0},
 	}
 	for id, got := range methodCounts(s) {
@@ -106,6 +106,34 @@ func TestEventSummary(t *testing.T) {
 		t.Fatalf("hosts = %+v", s.TopHosts)
 	}
 	checkTimeline(t, s.Timeline, timelineBucket{Allowed: 2, Challenged: 3, Blocked: 7, RouterDrops: 3})
+}
+
+// The ladder: two visitors challenged, both sent to press and hold by the faked-input check. One
+// holds and passes; the other fails the hold and runs out of codes. Two challenges, not five.
+func TestEventSummaryLadder(t *testing.T) {
+	ring := NewEventRing(64)
+	ring.Seed([]engine.Event{
+		visit(engine.EventChallengeIssued, "score-pow", fromCloud),
+		visit(engine.EventChallengeIssued, "score-pow", fromCloud),
+		visit(engine.EventChallengeIssued, "interaction-stepup:untrusted_events", fromCloud),
+		visit(engine.EventChallengeIssued, "interaction-stepup:untrusted_events", fromCloud),
+		visit(engine.EventChallengeSolved, "stepup:hold; automation-observed:webdriver", fromCloud),
+		visit(engine.EventChallengeIssued, "hold:not_held", fromCloud),
+		visit(engine.EventChallengeIssued, "code:wrong", fromCloud),
+		visit(engine.EventChallengeFailed, "code:wrong", fromCloud),
+	})
+	s := summaryOf(t, pruneHandler(false, ring, ring), "")
+	if s.Web.Challenged != 2 || s.Web.ChallengeSolved != 1 || s.Web.ChallengeStopRate != 0.5 {
+		t.Fatalf("web = %+v, want 2 challenged, 1 solved", s.Web)
+	}
+	got := methodCounts(s)
+	if got["ladder"] != [2]int64{1, 2} || got["interaction"] != [2]int64{0, 2} || got["pow_wall"] != [2]int64{0, 0} || got["automation"] != [2]int64{0, 1} {
+		t.Fatalf("ladder %v interaction %v pow_wall %v automation %v; want {1 2} {0 2} {0 0} {0 1}", got["ladder"], got["interaction"], got["pow_wall"], got["automation"])
+	}
+	if len(s.TopASNs) != 1 || s.TopASNs[0].Challenged != 2 || s.TopASNs[0].Total != 2 {
+		t.Fatalf("asns = %+v, want 2 challenged visits", s.TopASNs)
+	}
+	checkTimeline(t, s.Timeline, timelineBucket{Challenged: 2})
 }
 
 func checkTimeline(t *testing.T, buckets []timelineBucket, want timelineBucket) {

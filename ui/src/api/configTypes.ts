@@ -250,8 +250,25 @@ export interface PoWConfig {
 }
 
 export interface AutomationCheckConfig {
-  mode: 'off' | 'observe' | 'enforce';
+  mode: 'off' | 'observe' | 'step_up' | 'enforce';
   threshold: number;
+}
+
+/** challenge.interaction: faked-input signals from the challenge page; never refuses on its own. */
+export interface InteractionCheckConfig {
+  mode: 'off' | 'observe' | 'step_up';
+  threshold: number;
+}
+
+/** challenge.step_up: the press-and-hold step a check in step_up mode sends a visitor to. */
+export interface StepUpConfig {
+  /** The first step for a visitor a check sends on: press and hold (default), or straight to the code. */
+  first?: 'hold' | 'code';
+  hold_ms: number;
+  hold_bits: number;
+  /** The code step after a failed or faked hold: digits, off, or a plugin's step. */
+  code: string;
+  code_attempts: number;
 }
 
 export interface AegisConfig {
@@ -301,6 +318,8 @@ export interface AegisConfig {
     default_kind: string;
     pow?: PoWConfig;
     automation?: AutomationCheckConfig;
+    interaction?: InteractionCheckConfig;
+    step_up?: StepUpConfig;
     non_browser_action: string;
     challenge_ttl: string;
     templates_dir?: string;

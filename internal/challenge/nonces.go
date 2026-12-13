@@ -63,6 +63,14 @@ func newForgettingNonceCache(clock engine.Clock) *NonceCache {
 	return c
 }
 
+// Spent reports whether nonce is already spent (and not yet expired), without spending it.
+func (c *NonceCache) Spent(nonce string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	exp, ok := c.spent[nonce]
+	return ok && c.clock.Now().Before(exp)
+}
+
 // Spend atomically marks nonce as used until expiresAt, which must come from the authenticated
 // challenge token. It evicts expired entries before failing closed with ErrNonceCacheFull.
 func (c *NonceCache) Spend(nonce string, expiresAt time.Time) error {

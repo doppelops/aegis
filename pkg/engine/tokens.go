@@ -44,8 +44,14 @@ type VerifyResult struct {
 	Reason  string
 	TokenID string // minted pass-token jti when Solved
 	At      time.Time
-	// SelfTest reports a solve of the self-test challenge, which says nothing about the visitor.
+	// SelfTest reports an answer to the self-test challenge, which says nothing about the visitor:
+	// neither a solve nor a refusal is recorded against it.
 	SelfTest bool
+	// StepUp reports an accepted answer that a check sent on to the next step of the challenge ladder
+	// (no pass yet); the ingress records it as a challenge issued, with Reason.
+	StepUp bool
+	// Page reports that a step's page was served (nothing answered yet, nothing to record).
+	Page bool
 }
 
 // Challenger delivers inline or redirect challenges, verifies solutions, and checks pass cookies for an

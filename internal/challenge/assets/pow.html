@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
 <meta name="referrer" content="no-referrer">
-<title>One moment · {{.Name}}</title>
+<title>{{if .HoldMS}}One more step{{else}}One moment{{end}} · {{.Name}}</title>
 <style>
 :root{--bg:#f8fafc;--card:#ffffff;--fg:#0f172a;--muted:#475569;--border:#e2e8f0;--track:#e2e8f0;--accent:#13917f;--ring:#13917f;--core:#2fcf8f;--ok:#16a34a;--err:#dc2626}
 @media (prefers-color-scheme:dark){:root{--bg:#0b1120;--card:#111827;--fg:#f1f5f9;--muted:#94a3b8;--border:#1f2937;--track:#1e293b;--accent:#2bb39e;--ring:#2bb39e;--core:#3ad399;--ok:#22c55e;--err:#f87171}}
@@ -34,6 +34,10 @@ p{margin:0;color:var(--muted);font-size:.9375rem;line-height:1.5}
 .logo{display:block;max-width:12rem;max-height:3rem;margin:0 auto .6rem;object-fit:contain}
 .site{margin:0 0 .25rem;font-size:.8125rem;font-weight:600;color:var(--muted);overflow-wrap:anywhere}
 .why{margin-top:1rem;font-size:.8125rem}
+.hold{display:block;width:100%;margin:1.1rem 0 0;padding:.85rem 1rem;border:2px solid var(--accent);border-radius:12px;background:transparent;color:var(--fg);font:inherit;font-weight:650;cursor:pointer;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;touch-action:none}
+.hold:focus-visible{outline:3px solid var(--ring);outline-offset:2px}
+.hold.holding{background:var(--track)}
+.hold:disabled{cursor:default;border-color:var(--ok);color:var(--ok)}
 .foot{margin-top:1.5rem;padding-top:1rem;border-top:1px solid var(--border);font-size:.75rem;color:var(--muted)}
 .foot a{color:inherit;font-weight:600;text-decoration:none}
 .foot a:hover{text-decoration:underline}
@@ -49,16 +53,19 @@ p{margin:0;color:var(--muted);font-size:.9375rem;line-height:1.5}
 </svg>
 {{if .Logo}}<img class="logo" src="{{.Logo}}" alt="">{{end}}
 <p class="site">{{.Name}}</p>
-<h1>One moment&hellip;</h1>
-<p id="aegis-status">Confirming this is a person, not an automated program. You&rsquo;ll continue on your own.</p>
+{{if .HoldMS}}<h1>One more step</h1>
+<p id="aegis-status" role="status">Press and hold the button until the bar fills. You can also hold Space or Enter.</p>{{else}}<h1>One moment&hellip;</h1>
+<p id="aegis-status">Confirming this is a person, not an automated program. You&rsquo;ll continue on your own.</p>{{end}}
 <div class="bar-wrap" role="progressbar" aria-label="Verification progress" aria-valuemin="0" aria-valuemax="100"><div id="aegis-bar" class="bar"></div></div>
+{{if .HoldMS}}<button id="aegis-hold" class="hold" type="button" aria-describedby="aegis-status">Press and hold</button>{{end}}
 <p id="aegis-meta" class="meta"></p>
-<p class="why">No CAPTCHA to solve: your browser does a small calculation that&rsquo;s quick for people and costly for bots.</p>
+{{if .HoldMS}}<p class="why">Something about this visit looked automated. Holding the button shows a person is here; nothing to read or type.</p>{{else}}<p class="why">No CAPTCHA to solve: your browser does a small calculation that&rsquo;s quick for people and costly for bots.</p>{{end}}
 <noscript><p class="noscript">This check needs JavaScript. Turn it on and reload the page.</p></noscript>
-<form id="aegis-pow" method="POST" action="{{.VerifyURL}}" data-nonce="{{.Nonce}}" data-difficulty="{{.Difficulty}}" data-alg="{{.Alg}}" data-mem="{{.Argon2MemKiB}}" data-time="{{.Argon2Time}}" data-par="{{.Argon2Parallelism}}" data-wasm-url="{{.WasmURL}}" data-fallback="{{.WasmFallback}}" data-fallback-difficulty="{{.FallbackDifficulty}}">
+<form id="aegis-pow" method="POST" action="{{.VerifyURL}}" data-nonce="{{.Nonce}}" data-difficulty="{{.Difficulty}}" data-alg="{{.Alg}}" data-mem="{{.Argon2MemKiB}}" data-time="{{.Argon2Time}}" data-par="{{.Argon2Parallelism}}" data-wasm-url="{{.WasmURL}}" data-fallback="{{.WasmFallback}}" data-fallback-difficulty="{{.FallbackDifficulty}}" data-hold-ms="{{.HoldMS}}">
 <input type="hidden" name="token" value="{{.Token}}">
 <input type="hidden" name="solution" value="">
 <input type="hidden" name="signals" value="">
+<input type="hidden" name="interaction" value="">
 <input type="hidden" name="fallback" value="">
 </form>
 {{if .Footer}}<div class="foot"><a href="https://github.com/doppelops/aegis" target="_blank" rel="noopener noreferrer">Protected by Aegis</a> &middot; open-source bot protection</div>{{end}}
@@ -71,6 +78,7 @@ p{margin:0;color:var(--muted);font-size:.9375rem;line-height:1.5}
   var barEl = document.getElementById("aegis-bar");
   var metaEl = document.getElementById("aegis-meta");
   var nonce = form.dataset.nonce;
+  var interaction = watchInteraction();
   var bits = Number(form.dataset.difficulty);
   var alg = form.dataset.alg || "pow-sha256";
   var argonMem = Number(form.dataset.mem);
@@ -153,6 +161,8 @@ p{margin:0;color:var(--muted);font-size:.9375rem;line-height:1.5}
     });
   }
 
+  var holdMS = Number(form.getAttribute("data-hold-ms")) || 0, held = false, solution = null;
+  watchHold();
   var t0 = performance.now();
   var expected = Math.pow(2, bits);
   var totalHashes = 0;
@@ -171,7 +181,7 @@ p{margin:0;color:var(--muted);font-size:.9375rem;line-height:1.5}
   function updateUI(hashes) {
     totalHashes += hashes;
     var pct = Math.min(96, Math.max(8, Math.round((1 - Math.exp(-totalHashes / expected)) * 100)));
-    barEl.style.width = pct + "%";
+    if (!holdMS) { barEl.style.width = pct + "%"; } // on the hold step the bar shows the hold
     var sec = Math.max(0.05, (performance.now() - t0) / 1000);
     metaEl.textContent = bits + "-bit check · " + activeThreads + (activeThreads === 1 ? " thread" : " threads") + " · " + fmtRate(totalHashes / sec) + " · " + sec.toFixed(1) + "s";
   }
@@ -230,10 +240,124 @@ p{margin:0;color:var(--muted);font-size:.9375rem;line-height:1.5}
     }
   }
 
+  // watchInteraction notices faked input while the page works, for the server's challenge.interaction
+  // setting. It keeps yes/no flags and a count only: never where the pointer was, which keys were
+  // pressed, or anything else about the person. Doing nothing (the usual case) reports nothing odd.
+  function watchInteraction() {
+    var start = performance.now(), untrusted = 0, flags = {};
+    var lastX = null, lastY = null, step = "", sameSteps = 0;
+    var lastAt = 0, gap = -1, sameGaps = 0, seenInput = false;
+    var types = ["pointermove", "pointerdown", "touchstart", "keydown", "wheel"];
+    function on(e) {
+      try {
+        if (e.isTrusted === false && untrusted < 15) { untrusted++; }
+        var now = performance.now();
+        if (e.type === "pointermove") {
+          // Six moves in a row with the same, not tiny, step: a script drawing a line.
+          var dx = e.clientX - (lastX === null ? e.clientX : lastX), dy = e.clientY - (lastY === null ? e.clientY : lastY);
+          lastX = e.clientX; lastY = e.clientY;
+          if (Math.abs(dx) + Math.abs(dy) < 4) { sameSteps = 0; step = ""; return; }
+          var s = dx + "," + dy;
+          sameSteps = s === step ? sameSteps + 1 : 0;
+          step = s;
+          if (sameSteps >= 6) { flags.lin = 1; }
+          return; // browsers line moves up with screen frames, so their timing says nothing
+        }
+        // Browsers line wheel turns (touchpads) up with screen frames too, and a held key repeats at a
+        // steady rate on its own: neither says anything about timing.
+        if (e.type === "wheel" || e.repeat) { return; }
+        if (!seenInput) { seenInput = true; if (now - start < 50) { flags.early = 1; } }
+        // Six presses or taps whose gaps differ by less than a millisecond: a script.
+        if (lastAt) {
+          var g = now - lastAt;
+          sameGaps = gap >= 0 && Math.abs(g - gap) < 1 ? sameGaps + 1 : 0;
+          gap = g;
+          if (sameGaps >= 4) { flags.met = 1; }
+        }
+        lastAt = now;
+      } catch (_) {}
+    }
+    types.forEach(function (t) { window.addEventListener(t, on, {capture: true, passive: true}); });
+    return function report() {
+      types.forEach(function (t) { window.removeEventListener(t, on, {capture: true}); });
+      try {
+        if (holdMS && held) { flags.held = 1; } // the hold step's button was held the whole time
+        return JSON.stringify({n: String(nonce).slice(0, 8), u: untrusted, f: Object.keys(flags)});
+      } catch (_) {
+        return "";
+      }
+    };
+  }
+
+  // watchHold runs the press-and-hold step (data-hold-ms > 0): the answer is sent only once a real
+  // (trusted) press of the button, or of Space or Enter on it, lasted hold-ms. Letting go early starts
+  // over. A screen reader activates a button with a single click, so a trusted click with no press
+  // before it counts the time down by itself. The server checks the time again with its own clock.
+  function watchHold() {
+    var btn = document.getElementById("aegis-hold");
+    if (!holdMS || !btn) { held = true; return; }
+    var t0h = 0, pressedAt = 0, auto = false, timer = 0, raf = 0;
+    barEl.style.width = "0%";
+    function tick() {
+      var p = Math.min(1, (performance.now() - t0h) / holdMS);
+      barEl.style.width = Math.round(p * 100) + "%";
+      if (p < 1 && t0h) { raf = requestAnimationFrame(tick); }
+    }
+    function begin() {
+      t0h = performance.now();
+      btn.classList.add("holding");
+      raf = requestAnimationFrame(tick);
+      timer = setTimeout(function () {
+        held = true;
+        btn.classList.remove("holding");
+        btn.disabled = true;
+        btn.textContent = "Thanks";
+        if (solution !== null) { complete(); } else { statusEl.textContent = "Thanks. Finishing up…"; }
+      }, holdMS);
+    }
+    function press(e) {
+      if (held || t0h || e.isTrusted === false) { return; }
+      if (e.type === "keydown" && e.key !== " " && e.key !== "Enter") { return; }
+      e.preventDefault();
+      if (e.pointerId !== undefined) { try { btn.setPointerCapture(e.pointerId); } catch (_) {} }
+      pressedAt = performance.now();
+      begin();
+    }
+    function release(e) {
+      if (held || !t0h || auto) { return; }
+      if (e.type === "keyup" && e.key !== " " && e.key !== "Enter") { return; }
+      clearTimeout(timer);
+      cancelAnimationFrame(raf);
+      t0h = 0;
+      btn.classList.remove("holding");
+      barEl.style.width = "0%";
+      statusEl.textContent = "Keep holding until the bar fills.";
+    }
+    function activate(e) {
+      if (held || t0h || e.isTrusted === false || performance.now() - pressedAt < holdMS + 1000) { return; }
+      auto = true;
+      statusEl.textContent = "Checking… this takes a couple of seconds.";
+      begin();
+    }
+    btn.addEventListener("pointerdown", press);
+    btn.addEventListener("keydown", press);
+    ["pointerup", "pointercancel", "keyup", "blur"].forEach(function (t) { btn.addEventListener(t, release); });
+    window.addEventListener("blur", release);
+    btn.addEventListener("click", activate);
+    btn.addEventListener("contextmenu", function (e) { e.preventDefault(); });
+  }
+
+  // finish takes a found solution; on the hold step it waits for the hold before sending it.
   function finish(sol) {
     if (done) { return; }
     done = true;
     cleanup();
+    solution = String(sol);
+    if (held) { complete(); }
+  }
+
+  function complete() {
+    var sol = solution;
     settle("done");
     solvedAt = performance.now();
     barEl.style.width = "100%";
@@ -241,6 +365,7 @@ p{margin:0;color:var(--muted);font-size:.9375rem;line-height:1.5}
     statusEl.textContent = "Done. Taking you to the page…";
     form.elements.solution.value = String(sol);
     form.elements.signals.value = automationSignals();
+    form.elements.interaction.value = interaction();
     form.elements.fallback.value = usingFallback ? "1" : "";
     submit(String(sol));
   }
@@ -253,6 +378,7 @@ p{margin:0;color:var(--muted);font-size:.9375rem;line-height:1.5}
     body.set("token", form.elements.token.value);
     body.set("solution", sol);
     body.set("signals", form.elements.signals.value);
+    body.set("interaction", form.elements.interaction.value);
     if (usingFallback) { body.set("fallback", "1"); }
     fetch(form.action, {method: "POST", body: body, credentials: "same-origin", cache: "no-store", redirect: "error", headers: {"Accept": "application/json"}})
       .then(function (res) {

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/doppelops/aegis/internal/config"
+	"github.com/doppelops/aegis/internal/telemetry"
 	"github.com/doppelops/aegis/pkg/engine"
 )
 
@@ -51,18 +52,92 @@ func scoreAutomation(raw string, scripted bool) (score int, tags []string) {
 	return score, tags
 }
 
-// checkAutomation applies challenge.automation to a proof-of-work answer that has already been
-// accepted, so only a client that did the work learns anything. detected lists the tags when the score
-// reaches the threshold; reject is true if the answer must be refused for it. Metarefresh challenges
-// run no script and are never checked.
-func (c *Challenger) checkAutomation(r *http.Request, cfg config.AutomationCheckConfig, kind engine.Action) (detected string, reject bool) {
-	if kind != engine.ActionPoW || (cfg.Mode != "observe" && cfg.Mode != "enforce") {
-		return "", false
+// automationCheck is the built-in engine.VerifyCheck: challenge.automation applied to a proof-of-work
+// answer. It reports the tags when the score reaches the threshold, and refuses the answer in enforce
+// mode. Metarefresh challenges run no script and are never checked.
+type automationCheck struct {
+	cfg     func() config.AutomationCheckConfig
+	metrics *telemetry.Metrics
+}
+
+func (automationCheck) Name() string { return "automation" }
+
+func (a automationCheck) Check(r *http.Request, _ engine.RequestMeta, sub engine.VerifySubmission) engine.VerifyCheckResult {
+	cfg := a.cfg()
+	if sub.Kind != engine.ActionPoW || cfg.Mode == "off" {
+		return engine.VerifyCheckResult{}
 	}
-	score, tags := scoreAutomation(r.Form.Get("signals"), wantsJSONVerify(r))
+	score, tags := scoreAutomation(r.Form.Get("signals"), sub.Scripted)
 	if score < cfg.Threshold {
-		return "", false
+		return engine.VerifyCheckResult{}
 	}
-	c.metrics.ObserveAutomation(cfg.Mode)
-	return strings.Join(tags, ","), cfg.Mode == "enforce"
+	a.metrics.ObserveAutomation(cfg.Mode)
+	return engine.VerifyCheckResult{Score: score, Tags: tags, Reject: cfg.Mode == "enforce", StepUp: cfg.Mode == "step_up"}
+}
+
+// runChecks runs every VerifyCheck on an accepted answer. reject is the first refusing check's reason
+// ("<name>:<tags>"); stepUp the first step-up verdict ("<name>-stepup:<tags>"); observed lists what the
+// others saw ("<name>-observed:<tags>", joined by "; ").
+func (c *Challenger) runChecks(r *http.Request, meta engine.RequestMeta, p challengePayload) (observed, stepUp, reject string) {
+	var seen []string
+	for _, chk := range *c.checks.Load() {
+		name := chk.Name()
+		res := chk.Check(r, meta, engine.VerifySubmission{
+			Kind: p.Kind, Alg: p.Alg, Nonce: p.Nonce, Scripted: wantsJSONVerify(r), Data: p.CheckData[name],
+		})
+		if len(res.Tags) == 0 && !res.Reject && !res.StepUp {
+			continue
+		}
+		label := name
+		if len(res.Tags) > 0 {
+			label += ":" + strings.Join(res.Tags, ",")
+		}
+		switch {
+		case res.Reject:
+			return "", "", label
+		case res.StepUp && stepUp == "":
+			stepUp = strings.Replace(label, name, name+"-stepup", 1)
+		default:
+			seen = append(seen, strings.Replace(label, name, name+"-observed", 1))
+		}
+	}
+	return strings.Join(seen, "; "), stepUp, ""
+}
+
+// AddVerifyCheck adds a check that every accepted challenge answer must pass, after the built-in
+// automation check. Call it while wiring, before serving; it is safe to call at any time.
+func (c *Challenger) AddVerifyCheck(chk engine.VerifyCheck) {
+	for {
+		cur := c.checks.Load()
+		next := append(append(make([]engine.VerifyCheck, 0, len(*cur)+1), *cur...), chk)
+		if c.checks.CompareAndSwap(cur, &next) {
+			return
+		}
+	}
+}
+
+// maxCheckDataTotal bounds all checks' values together, so the challenge token stays under maxTokenBytes.
+const maxCheckDataTotal = 2 * engine.MaxVerifyCheckDataBytes
+
+// checkData asks each check that sends the page a value for this challenge's value. A value that is
+// too long, or would take the total past maxCheckDataTotal, is left out (that check then gets "").
+func (c *Challenger) checkData(meta engine.RequestMeta, dec engine.Decision) map[string]string {
+	var out map[string]string
+	total := 0
+	for _, chk := range *c.checks.Load() {
+		pd, ok := chk.(engine.VerifyCheckPageData)
+		if !ok {
+			continue
+		}
+		v := pd.PageData(meta, dec)
+		if v == "" || len(v) > engine.MaxVerifyCheckDataBytes || total+len(chk.Name())+len(v) > maxCheckDataTotal {
+			continue
+		}
+		if out == nil {
+			out = map[string]string{}
+		}
+		out[chk.Name()] = v
+		total += len(chk.Name()) + len(v)
+	}
+	return out
 }

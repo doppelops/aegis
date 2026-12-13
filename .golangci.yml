@@ -45,6 +45,22 @@ linters:
           allow:
             - $gostd
             - github.com/doppelops/aegis/pkg/engine$
+        pkg-plugin-stdlib:
+          list-mode: strict
+          files:
+            - "**/pkg/plugin/**"
+          allow:
+            - $gostd
+            - github.com/doppelops/aegis/pkg/engine$
+            - github.com/doppelops/aegis/pkg/plugin$
+        pkg-codestep-stdlib:
+          list-mode: strict
+          files:
+            - "**/pkg/codestep/**"
+          allow:
+            - $gostd
+            - github.com/doppelops/aegis/pkg/engine$
+            - github.com/doppelops/aegis/pkg/codestep$
         pkg-ja4-stdlib:
           list-mode: strict
           files:
@@ -206,6 +222,7 @@ linters:
             - github.com/doppelops/aegis/internal/config$
             - github.com/doppelops/aegis/internal/telemetry$
             - github.com/doppelops/aegis/internal/challenge$
+            - github.com/doppelops/aegis/pkg/codestep$
             - golang.org/x/crypto/argon2$
         internal-store-bbolt:
           list-mode: strict

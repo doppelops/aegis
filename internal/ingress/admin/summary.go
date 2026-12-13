@@ -255,12 +255,15 @@ type summaryBuilder struct {
 	datacenterASNs    map[uint32]bool
 	countries         map[string]*traffic
 	automationBlocked int64
+	ladderBlocked     int64
 }
 
 // summaryMethods lists the defense layers in the order they are reported.
 var summaryMethods = []methodSummary{
 	{ID: "pow_wall", Label: "PoW Challenge Wall", Kind: "challenge"},
 	{ID: "automation", Label: "Headless Browser Check", Kind: "scraper"},
+	{ID: "interaction", Label: "Faked-input Check", Kind: "scraper"},
+	{ID: "ladder", Label: "Press and Hold / Code", Kind: "challenge"},
 	{ID: "waf", Label: "Web Firewall (WAF)", Kind: "waf"},
 	{ID: "traps", Label: "Traps & Honeypots", Kind: "trap"},
 	{ID: "threat_feeds", Label: "Threat Blocklists", Kind: "feed"},
@@ -352,18 +355,33 @@ func (b *summaryBuilder) addEvent(ev engine.Event, allowedWeight float64, countI
 	if ev.Kind == engine.EventRequestAllowed {
 		weight = allowedWeight
 	}
-	// A watch-only block (shadow mode) was let through, and is also recorded as an allowed visit.
+	// A watch-only block (shadow mode) was let through, and is also recorded as an allowed visit. A
+	// ladder step is the same visitor's challenge going on, not a new one.
 	watched := ev.Kind == engine.EventRequestDenied && ev.Mode == engine.ModeShadow
+	notVisit := watched || ladderStep(ev)
 	switch {
-	case watched && !countIt:
+	case notVisit && !countIt:
 		b.tally(ev.Kind, ev.Host, ev.Timestamp, -1) // the counts included it
-	case !watched && countIt:
+	case !notVisit && countIt:
 		b.tally(ev.Kind, ev.Host, ev.Timestamp, weight)
 	}
 	b.attribute(ev, watched)
-	if !watched {
+	if !notVisit {
 		b.addOrigin(ev, weight)
 	}
+}
+
+// ladderStep reports a challenge.issued event that sent a visitor who had answered on to the
+// press-and-hold or code step ("<check>-stepup:…", a failed hold, a wrong code).
+func ladderStep(ev engine.Event) bool {
+	return ev.Kind == engine.EventChallengeIssued &&
+		(strings.Contains(ev.Reason, "-stepup") || ev.Reason == "hold:not_held" || ev.Reason == "code:wrong")
+}
+
+// ladderRefusal reports a refusal at the press-and-hold or code step.
+func ladderRefusal(ev engine.Event) bool {
+	return ev.Kind == engine.EventChallengeFailed &&
+		(ev.Reason == "hold:not_held" || ev.Reason == "code:wrong" || strings.HasSuffix(ev.Reason, ":proven"))
 }
 
 // addOrigin counts a visit towards its network and country.
@@ -405,8 +423,20 @@ func (b *summaryBuilder) addOrigin(ev engine.Event, weight float64) {
 // attribute credits the defense layer that stopped (or, watching only, would have stopped) ev.
 // Unsolved challenges are credited to the challenge wall in finish.
 func (b *summaryBuilder) attribute(ev engine.Event, watched bool) {
+	// A pass can carry both sightings ("automation-observed:…; interaction-observed:…").
+	if ev.Kind == engine.EventChallengeSolved && strings.Contains(ev.Reason, "interaction-observed:") {
+		b.methods["interaction"].Observed++
+	}
 	switch {
-	case strings.HasPrefix(ev.Reason, "automation-observed:"):
+	case ev.Kind == engine.EventChallengeIssued && strings.Contains(ev.Reason, "-stepup"):
+		b.methods["ladder"].Observed++ // sent to press and hold
+		if m := b.methods[strings.SplitN(ev.Reason, "-stepup", 2)[0]]; m != nil {
+			m.Observed++ // the check that sent it
+		}
+	case ladderRefusal(ev):
+		b.methods["ladder"].Blocked++
+		b.ladderBlocked++
+	case strings.Contains(ev.Reason, "automation-observed:"): // also after a ladder pass ("stepup:hold; …")
 		b.methods["automation"].Observed++
 	case ev.Kind == engine.EventChallengeFailed && strings.HasPrefix(ev.Reason, "automation:"):
 		b.methods["automation"].Blocked++
@@ -465,8 +495,8 @@ func (b *summaryBuilder) finish() eventSummary {
 	if w.Challenged > 0 {
 		w.ChallengeStopRate = math.Round(1000*float64(max(0, w.Challenged-w.ChallengeSolved))/float64(w.Challenged)) / 1000
 	}
-	// A browser the automation check refused is already credited to that check.
-	b.methods["pow_wall"].Blocked = max(0, w.Challenged-w.ChallengeSolved-b.automationBlocked)
+	// A browser the automation check or a ladder step refused is already credited there.
+	b.methods["pow_wall"].Blocked = max(0, w.Challenged-w.ChallengeSolved-b.automationBlocked-b.ladderBlocked)
 
 	asns := make([]asnSummary, 0, len(b.asns))
 	for n, t := range b.asns {

@@ -74,6 +74,34 @@ type Event struct {
 	// Traffic is what kind of client the request looked like (browser, search-crawler, ai-assistant, ...).
 	// A label for reading events: the User-Agent can be claimed by anyone.
 	Traffic string `json:"traffic,omitempty"`
+
+	// How the request was judged and routed. None of this identifies a visitor, so it is always kept.
+	// Profile and Protocol name the matched route's policy profile and protocol (web, mcp, a2a, agent).
+	// Verified says the request proved what it is (a crawler's published address, or a verified Web Bot
+	// Auth signature); VerifiedCaller names it. Tags are the distinct signal tags that fired (feed:...,
+	// web_bot_auth:..., behavior:...), at most MaxEventTags. PassTier is the challenge tier a valid pass
+	// cookie had already cleared.
+	Profile        string   `json:"profile,omitempty"`
+	Protocol       string   `json:"protocol,omitempty"`
+	Verified       bool     `json:"verified,omitempty"`
+	VerifiedCaller string   `json:"verified_caller,omitempty"`
+	Tags           []string `json:"tags,omitempty"`
+	PassTier       Action   `json:"pass_tier,omitempty"`
+
+	// More request details, kept only when events.record_requests is on (like Method and Path). HTTPProto
+	// is the protocol version (HTTP/1.1, HTTP/2.0, HTTP/3.0). MCPMethod and MCPTool are the JSON-RPC method
+	// and tool of an agent route request. AcceptLanguage is the primary language only (en-US), never the
+	// full list, which fingerprints a visitor. SecFetchSite and SecFetchMode are the browser's own
+	// Sec-Fetch-* hints. RequestBytes is the declared request body size (omitted when unknown) and TLSSNI
+	// the server name a direct TLS client asked for. Never cookies, credentials, query strings or bodies.
+	HTTPProto      string `json:"http_proto,omitempty"`
+	MCPMethod      string `json:"mcp_method,omitempty"`
+	MCPTool        string `json:"mcp_tool,omitempty"`
+	AcceptLanguage string `json:"accept_language,omitempty"`
+	SecFetchSite   string `json:"sec_fetch_site,omitempty"`
+	SecFetchMode   string `json:"sec_fetch_mode,omitempty"`
+	RequestBytes   int64  `json:"request_bytes,omitempty"`
+	TLSSNI         string `json:"tls_sni,omitempty"`
 }
 
 // Bounds on the request details an event keeps.
@@ -84,6 +112,14 @@ const (
 	MaxEventUserAgentLen   = 256
 	MaxEventRefererLen     = 256
 	MaxEventContentTypeLen = 64
+
+	MaxEventTags           = 16 // distinct signal tags per event, so a noisy request cannot bloat it
+	MaxEventTagLen         = 64
+	MaxEventCallerLen      = 64
+	MaxEventMCPLen         = 64
+	MaxEventLanguageLen    = 32
+	MaxEventSNILen         = 253 // the longest DNS name
+	MaxEventProfileNameLen = 64
 )
 
 // EventSink consumes asynchronous lifecycle events off the request hot path.
@@ -120,7 +156,7 @@ func NewEventBus(capacity int, onDrop func(), sinks ...EventSink) *EventBus {
 	return &EventBus{queue: make(chan Event, capacity), done: make(chan struct{}), onDrop: onDrop, sinks: sinks}
 }
 
-// RecordRequests chooses whether published events keep the request method, path, User-Agent, Referer and what was sent back. It is safe to
+// RecordRequests chooses whether published events keep the request details (method, path, User-Agent, Referer, protocol, language, Sec-Fetch hints, MCP call, size, server name) and what was sent back. It is safe to
 // call while the bus is in use (a config reload does).
 func (b *EventBus) RecordRequests(on bool) *EventBus {
 	if b != nil {
@@ -140,6 +176,8 @@ func (b *EventBus) Publish(ev Event) bool {
 	if !b.keepRequest.Load() {
 		ev.Method, ev.Path, ev.UserAgent, ev.Referer = "", "", "", ""
 		ev.StatusCode, ev.LatencyMs, ev.ResponseBytes, ev.ContentType = 0, 0, 0, ""
+		ev.HTTPProto, ev.MCPMethod, ev.MCPTool, ev.AcceptLanguage = "", "", "", ""
+		ev.SecFetchSite, ev.SecFetchMode, ev.RequestBytes, ev.TLSSNI = "", "", 0, ""
 	}
 	if !b.stopped.Load() {
 		select {

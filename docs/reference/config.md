@@ -104,12 +104,21 @@ Generated from `internal/config.Config` and `config.Default()`. Unknown keys are
 | `challenge.pow.argon2_time` | `int` | `1` | pow-argon2id passes over memory [1,4] (default 1). |
 | `challenge.pow.argon2_parallelism` | `int` | `1` | pow-argon2id lanes [1,2] (default 1). |
 | `challenge.pow.argon2_bits` | `int` | `4` | Leading zero bits a pow-argon2id answer needs [1,12] (default 4, about 16 guesses). scoring.pow_difficulty applies to pow-sha256 only. |
-| `challenge.pow.argon2_max_concurrent` | `int` | `0` | Most pow-argon2id answers checked at once [0,16]; 0 means the CPU count, at most 4. Extra answers get 503. |
-| `challenge.pow.verify_rate_limit` | `int` | `30` | Answers accepted per client IP (IPv6: per /64) per minute [1,600] (default 30). Extra answers get 429. |
+| `challenge.pow.argon2_max_concurrent` | `int` | `0` | Most pow-argon2id answers checked, and code-step pictures made, at once [0,16]; 0 means the CPU count, at most 4. Extra ones get 503. |
+| `challenge.pow.verify_rate_limit` | `int` | `30` | Answers and ladder-step pages accepted per client IP (IPv6: per /64) per minute [1,600] (default 30). Extra ones get 429. |
 | `challenge.pow.wasm_fallback` | `string` | `"reject"` | What a browser without WebAssembly may send for pow-argon2id instead: reject (default), sha256_harder (SHA-256 two bits harder, up to 24) or sha256 (scoring difficulty, 16 bits if none). Enabling a fallback is easier for bots than Argon2id, and any client can ask for it. |
 | `challenge.automation` | `object` | — | Checks for automated browsers (Playwright, Puppeteer, Selenium) when a proof-of-work answer arrives. |
-| `challenge.automation.mode` | `string` | `"off"` | off (default), observe (let them through, but count them and mark the event) or enforce (refuse the answer). Only catches tools that do not hide. |
+| `challenge.automation.mode` | `string` | `"off"` | off (default), observe (let them through, but count them and mark the event), step_up (ask them to press and hold a button, see step_up) or enforce (refuse the answer). Only catches tools that do not hide. |
 | `challenge.automation.threshold` | `int` | `80` | Score that counts as automated [20,200] (default 80). webdriver, a HeadlessChrome User-Agent or an automation variable score 100 each; a zero-size window, no languages, or missing or unreadable signals score 40 each. |
+| `challenge.step_up` | `object` | — | The press-and-hold step a check sends a suspicious visitor to (mode step_up) instead of passing or refusing them. |
+| `challenge.step_up.first` | `string` | `"hold"` | The first step for a visitor a check sends on: hold (default: press and hold, then the code step if the hold fails) or code (straight to the code step; needs code not off). |
+| `challenge.step_up.hold_ms` | `int` | `2000` | How long the visitor holds the button, in milliseconds [1000,5000] (default 2000). The server checks that at least this long passed. |
+| `challenge.step_up.hold_bits` | `int` | `16` | SHA-256 proof of work the page does during the hold, in leading zero bits [8,22] (default 16, well under a second). |
+| `challenge.step_up.code` | `string` | `"digits"` | The code step after a failed or faked hold: digits (default: six digits in a picture, with a spoken version) or off (refuse with 403). A plugin can add others. |
+| `challenge.step_up.code_attempts` | `int` | `3` | Codes a visitor may try, a new one each time, before a 403 [1,5] (default 3). |
+| `challenge.interaction` | `object` | — | Checks how the challenge page was used for signs of faked input (scripted events, robotic movement or timing). Never collects where the pointer was, which keys were pressed, or anything about the person. |
+| `challenge.interaction.mode` | `string` | `"off"` | off (default), observe (let them through, but count them and mark the event) or step_up (ask them to press and hold a button, see step_up). Client-side evidence never refuses on its own. |
+| `challenge.interaction.threshold` | `int` | `80` | Score that counts as faked input [20,200] (default 80). Scripted (untrusted) events score 100 and a report copied from another challenge 80, each enough on its own; a robotic straight-line path, metronome-regular key or tap timing, or an unreadable report 40 each; input in the first 50 ms 20. |
 | `challenge.non_browser_action` | `string` | `"json_429"` | Action for non-browser clients: allow, json_429, or json_403. |
 | `challenge.challenge_ttl` | `duration` | `"5m0s"` | Validity window for issued challenge nonces. |
 | `challenge.templates_dir` | `string` | `""` | Optional directory for custom HTML challenge templates. |
@@ -117,7 +126,7 @@ Generated from `internal/config.Config` and `config.Default()`. Unknown keys are
 | `challenge.branding.name` | `string` | `""` | Name shown on the challenge page in place of the hostname (a route's display_name wins). At most 64 characters. |
 | `challenge.branding.logo_file` | `string` | `""` | PNG, JPEG, GIF, WebP or SVG file shown above the name, at most 64 KiB; inlined into the page and reloaded when it changes. |
 | `challenge.branding.hide_footer` | `bool` | `false` | Hide the 'Protected by Aegis' line at the foot of the challenge page. |
-| `challenge.self_test` | `bool` | `false` | Serve <path_prefix>/test on every host (proxy mode): it always challenges (PoW, or metarefresh with ?kind=metarefresh), even on watch-only routes, and once passed shows an Aegis page instead of the site. |
+| `challenge.self_test` | `bool` | `false` | Serve <path_prefix>/test on every host (proxy mode): it always challenges (PoW, metarefresh with ?kind=metarefresh, or PoW then the press-and-hold or code step with ?kind=hold or ?kind=code), even on watch-only routes, and once passed shows an Aegis page instead of the site. |
 | `challenge.token` | `object` | — | Stateless HS256 pass-token cookie configuration. |
 | `challenge.token.cookie_name` | `string` | `"aegis_pass"` | Pass-token cookie name. |
 | `challenge.token.ttl` | `duration` | `"24h0m0s"` | Pass-token cookie lifetime. |
@@ -243,7 +252,7 @@ Generated from `internal/config.Config` and `config.Default()`. Unknown keys are
 | `events.history.ingested.enabled` | `bool` | — | Save them in history. Not set: saved when record.kinds lists firewall.drop. Off, they still show live, count in charts, raise alerts and ban. |
 | `events.history.ingested.keep` | `duration` | `"0s"` | How long to keep them [1h,8760h]. Not set: the same as history.keep. Not for backend clickhouse. |
 | `events.history.ingested.max_events` | `int` | `0` | Most of them backend file or sqlite keeps, apart from other events [100,1000000]. Not set: they share history.max_events. |
-| `events.record_requests` | `bool` | `false` | Keep each request's HTTP method, path (never the query string) and User-Agent on events, to see which pages and clients a rule or the firewall fired on. Off by default because paths and User-Agents can hold identifiers. Applies on reload. |
+| `events.record_requests` | `bool` | `false` | Keep request details on events, to see which pages and clients a rule or the firewall fired on: method, path (never the query string), User-Agent, Referer, TLS server name, first Accept-Language tag, HTTP version, Sec-Fetch hints, MCP method and tool, request size, and the response's status, size, content type and latency. Never cookies, credentials or bodies. Off by default because paths and User-Agents can hold identifiers. Applies on reload. |
 | `events.outputs` | `[]object` | `[]` | Optional extra copies of every event as JSON lines, for a log shipper (Vector, Fluent Bit, Grafana Alloy, a cloud agent) to send anywhere. |
 | `events.outputs[].type` | `string` | — | stdout or file. |
 | `events.outputs[].path` | `string` | — | File to append to (type file). |

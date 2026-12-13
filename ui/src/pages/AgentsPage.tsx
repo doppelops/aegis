@@ -82,7 +82,7 @@ const callerColumns = (canWrite: boolean, onRule?: (draft: RuleDraft) => void) =
   cc('requests', 'Requests', (c) => c.requests, (c) => <Text size="xs">{c.requests.toLocaleString()}</Text>, { defaultVisible: true, width: 80, align: 'right' }),
   cc('denied', 'Refused', (c) => c.denied, (c) => <Text size="xs" c={c.denied > 0 ? 'orange' : 'dimmed'}>{c.denied.toLocaleString()}</Text>, { defaultVisible: true, width: 80, align: 'right' }),
   cc('last_seen', 'Last seen', (c) => c.last_seen, (c) => <Text size="xs" c="dimmed">{when(c.last_seen)}</Text>, { defaultVisible: true, width: 100 }),
-  cc('rule', 'Rule', () => '', (c) => (onRule ? <RuleActionsMenu asn={c.asn} disabled={!canWrite} onRule={onRule} /> : null), { defaultVisible: true, width: 44, fixed: true }),
+  cc('rule', 'Rule', () => '', (c) => (onRule ? <RuleActionsMenu asn={c.asn} disabled={!canWrite} onRule={onRule} /> : null), { defaultVisible: true, width: 44, fixed: true, pinRight: true }),
   cc('verified', 'Verified', (c) => c.verified, (c) => (c.verified ? <Badge size="xs" color="teal" variant="light">Yes</Badge> : dash), { width: 80 }),
   cc('asn', 'ASN', (c) => c.asn, (c) => <Text size="xs" ff="monospace">{c.asn ? `AS${c.asn}` : '-'}</Text>, { width: 90 }),
   cc('asn_org', 'ASN org', (c) => c.asn_org ?? '', (c) => <Text size="xs">{c.asn_org || '-'}</Text>, { width: 160, title: (c) => c.asn_org }),

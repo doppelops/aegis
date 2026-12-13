@@ -52,12 +52,12 @@ func PublishEvent(bus *engine.EventBus, kind engine.EventKind, meta engine.Reque
 
 // NewEvent builds a privacy-minimized lifecycle event from request metadata and its decision.
 func NewEvent(kind engine.EventKind, meta engine.RequestMeta, dec engine.Decision, tokenID string) engine.Event {
-	class, _ := Classify(meta, dec)
-	return engine.Event{Traffic: class.String(),
+	class, verified := Classify(meta, dec)
+	return withCanonicalFields(engine.Event{Traffic: class.String(),
 		Kind: kind, Timestamp: dec.EvaluatedAt, ClientIP: meta.ClientIP, Prefix: meta.Prefix, ASN: meta.ASN, ASNOrg: meta.ASNOrg, Country: meta.Country,
 		JA4: meta.JA4, Route: meta.Route, Host: eventHost(meta.Host), Method: eventText(meta.Method, engine.MaxEventMethodLen), Path: eventPath(meta.Path), UserAgent: eventLine(meta.UserAgent), Referer: eventReferer(meta.Headers.Get("Referer")), Action: dec.Action, Mode: dec.Mode, Score: dec.Score, Reason: dec.Reason, TokenID: tokenID,
 		Datacenter: slices.ContainsFunc(dec.Audit, func(a engine.AuditEntry) bool { return slices.Contains(a.Tags, datacenterTag) }),
-	}
+	}, meta, dec, verified)
 }
 
 // eventHost bounds the host an event keeps, and copies it so a slice of a large header is not held in
@@ -77,7 +77,10 @@ func eventText(s string, limit int) string {
 // eventLine cleans text that comes from a request header for an event: control characters (line breaks,
 // escapes) removed so it cannot forge a log line or a console row, and cut at the bound. Anyone can send
 // any value, so it is only ever shown as text.
-func eventLine(s string) string {
+func eventLine(s string) string { return eventLineN(s, engine.MaxEventUserAgentLen) }
+
+// eventLineN is eventLine with its own bound.
+func eventLineN(s string, limit int) string {
 	if strings.IndexFunc(s, unicode.IsControl) >= 0 {
 		s = strings.Map(func(r rune) rune {
 			if unicode.IsControl(r) {
@@ -86,7 +89,7 @@ func eventLine(s string) string {
 			return r
 		}, s)
 	}
-	return eventText(s, engine.MaxEventUserAgentLen)
+	return eventText(s, limit)
 }
 
 // eventReferer keeps where a request came from without anything that could identify the visitor: the
@@ -204,7 +207,9 @@ func IsVerifyProbe(r *http.Request) bool {
 	default:
 		return true
 	}
-	return (r.Method == http.MethodGet || r.Method == http.MethodHead) && r.URL.Query().Get("token") == ""
+	// A GET with ?token= answers a metarefresh challenge; one with ?step= opens a step of the challenge ladder.
+	q := r.URL.Query()
+	return (r.Method == http.MethodGet || r.Method == http.MethodHead) && q.Get("token") == "" && q.Get("step") == ""
 }
 
 // HandleVerify enforces the /verify abuse guard, validates the solution via chal, and records outcomes.
@@ -228,6 +233,16 @@ func HandleVerify(w http.ResponseWriter, r *http.Request, meta engine.RequestMet
 		return
 	}
 	res := chal.Verify(w, r, meta)
+	switch {
+	case res.Page: // a step's page was served; nothing answered yet
+		metrics.ObserveRequest("verify", res.Status)
+		return
+	case res.StepUp: // the answer was accepted, and a check sent the visitor on to the next step
+		EmitChallenge(bus, rec, engine.EventChallengeIssued, meta, engine.Decision{Mode: mode, Reason: res.Reason, EvaluatedAt: res.At}, "", !res.SelfTest)
+		metrics.ObserveChallenge("stepup", "issued")
+		metrics.ObserveRequest("verify", res.Status)
+		return
+	}
 	// Over challenge.pow.verify_rate_limit: counted like the guard above, with no abuse event, so many
 	// visitors behind one address are slowed down but not banned.
 	if res.Status == http.StatusTooManyRequests {

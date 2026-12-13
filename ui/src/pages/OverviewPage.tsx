@@ -188,6 +188,8 @@ export function OverviewPage({
     const powLabel = powKind === 'pow-argon2id' ? 'Argon2id WASM' : powKind === 'metarefresh' ? 'Meta-refresh' : 'SHA-256 PoW';
 
     const autoMode = config?.challenge?.automation?.mode ?? 'off';
+    const interMode = config?.challenge?.interaction?.mode ?? 'off';
+    const asks = config?.challenge?.step_up?.first === 'code' ? 'Asks for a code' : 'Asks to hold';
     const wafEnabled = Boolean(config?.waf?.enabled);
     const wafMode = config?.waf?.mode === 'enforce' ? 'enforce' : 'observe';
     const trapsOn = Boolean(config?.traps?.enabled);
@@ -210,9 +212,18 @@ export function OverviewPage({
       {
         id: 'auto',
         label: 'Headless Check',
-        state: autoMode === 'off' ? 'Off' : autoMode === 'enforce' && enforceGlobal ? 'Enforcing' : 'Observing',
-        color: autoMode === 'off' ? 'gray' : autoMode === 'enforce' && enforceGlobal ? 'teal' : 'yellow',
+        state: autoMode === 'off' ? 'Off' : autoMode === 'enforce' && enforceGlobal ? 'Enforcing' : autoMode === 'step_up' && enforceGlobal ? asks : 'Observing',
+        color: autoMode === 'off' ? 'gray' : autoMode === 'enforce' && enforceGlobal ? 'teal' : autoMode === 'step_up' && enforceGlobal ? 'orange' : 'yellow',
         tip: 'Detects Playwright, Puppeteer, and Selenium browsers during challenge verification.',
+        icon: <IconRobot size={14} />,
+        onClick: openProt('scoring'),
+      },
+      {
+        id: 'interaction',
+        label: 'Faked-input Check',
+        state: interMode === 'off' ? 'Off' : interMode === 'step_up' && enforceGlobal ? asks : 'Observing',
+        color: interMode === 'off' ? 'gray' : interMode === 'step_up' && enforceGlobal ? 'orange' : 'yellow',
+        tip: 'Notices input a script faked on the challenge page (scripted events, robotic movement or timing). Observe counts it; Hold asks the visitor to press and hold a button (or type a code, if the first step is set to Code).',
         icon: <IconRobot size={14} />,
         onClick: openProt('scoring'),
       },

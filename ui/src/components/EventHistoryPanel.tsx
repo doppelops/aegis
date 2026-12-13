@@ -351,12 +351,14 @@ export function EventHistoryPanel({ draft, canPrune = false, onChange, onEventsP
             <Text fw={600}>Request details</Text>
             <Text size="xs" c="dimmed">
               Show which page and which client each event was for: the method and path (for example <Code>GET /checkout</Code>), the
-              User-Agent and the page that linked to it (the referrer). The query string (everything after <Code>?</Code>) is never kept.
+              User-Agent, the page that linked to it (the referrer), the server name asked for, the first browser language, the HTTP
+              version, the browser's fetch hints, MCP method and tool names, request and response sizes, status, content type and
+              response time. The query string (everything after <Code>?</Code>), cookies, passwords and page contents are never kept.
               Off by default because these can contain names or other identifiers. Applies immediately on Save &amp; Apply.
             </Text>
           </div>
           <Switch
-            label="Record request details (method, path, User-Agent, referrer)"
+            label="Record request details (path, User-Agent, referrer and more)"
             checked={Boolean(draft.events?.record_requests)}
             onChange={(e) => {
               const v = e.currentTarget.checked;

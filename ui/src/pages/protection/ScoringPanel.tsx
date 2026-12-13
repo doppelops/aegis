@@ -17,7 +17,7 @@ import {
 } from '@mantine/core';
 import { useEffect, useState } from 'react';
 import { api } from '../../api/client';
-import { AegisConfig } from '../../api/configTypes';
+import { AegisConfig, AutomationCheckConfig, InteractionCheckConfig, StepUpConfig } from '../../api/configTypes';
 import { FieldLabel } from '../../components/FieldLabel';
 
 interface Props {
@@ -42,6 +42,13 @@ export function ScoringPanel({ draft, onChange }: Props) {
   const ch = draft.challenge;
   const argon = ch.pow ?? {};
   const auto = ch.automation ?? { mode: 'off' as const, threshold: 80 };
+  const inter = ch.interaction ?? { mode: 'off' as const, threshold: 80 };
+  const stepUp = { first: 'hold' as const, hold_ms: 2000, hold_bits: 16, code: 'digits', code_attempts: 3, ...ch.step_up };
+  const codeFirst = stepUp.first === 'code';
+  const stepLabel = codeFirst ? 'Code' : 'Hold';
+  const stepTip = codeFirst
+    ? 'Code asks them to type a code from a picture (or a spoken version) first.'
+    : 'Hold asks them to press and hold a button first (one press, works with a keyboard or screen reader).';
   const defaultKindOptions = [
     { value: 'pow-sha256', label: 'SHA-256 Proof-of-Work' },
     { value: 'pow-argon2id', label: 'Argon2id Proof-of-Work (WASM)' },
@@ -425,7 +432,7 @@ export function ScoringPanel({ draft, onChange }: Props) {
               <Text size="xs" fw={500} mb={4}>
                 <FieldLabel
                   label="Check mode"
-                  tip="Off skips browser checks. Observe lets matching visitors through while counting and tagging events. Enforce rejects matching answers with HTTP 403."
+                  tip={`Off skips browser checks. Observe lets matching visitors through while counting and tagging events. ${stepTip} Block rejects matching answers with HTTP 403.`}
                 />
               </Text>
               <SegmentedControl
@@ -433,15 +440,16 @@ export function ScoringPanel({ draft, onChange }: Props) {
                 onChange={(v) =>
                   onChange((c) => {
                     c.challenge.automation = c.challenge.automation ?? { mode: 'off', threshold: 80 };
-                    c.challenge.automation.mode = v as 'off' | 'observe' | 'enforce';
+                    c.challenge.automation.mode = v as AutomationCheckConfig['mode'];
                   })
                 }
                 data={[
                   { label: 'Off', value: 'off' },
                   { label: 'Observe', value: 'observe' },
-                  { label: 'Enforce', value: 'enforce' },
+                  { label: stepLabel, value: 'step_up' },
+                  { label: 'Block', value: 'enforce' },
                 ]}
-                color={auto.mode === 'enforce' ? 'red' : auto.mode === 'observe' ? 'yellow' : 'gray'}
+                color={auto.mode === 'enforce' ? 'red' : auto.mode === 'step_up' ? 'orange' : auto.mode === 'observe' ? 'yellow' : 'gray'}
               />
             </div>
           </Group>
@@ -473,6 +481,88 @@ export function ScoringPanel({ draft, onChange }: Props) {
           )}
         </Stack>
       </Card>
+
+      <Card withBorder padding="md" data-testid="interaction-check">
+        <Stack gap="md">
+          <Group justify="space-between" align="flex-start" wrap="wrap" gap="sm">
+            <div>
+              <Text fw={600}>Faked-input detection</Text>
+              <Text size="xs" c="dimmed" maw={620}>
+                While the challenge page works, it notices input that a script faked: events sent by code, a mouse moving in a
+                perfectly straight line, or key presses at machine-exact intervals. Visitors who touch nothing (most of them),
+                keyboard and screen-reader users, and phones are never flagged for it.
+              </Text>
+              <Text size="xs" c="dimmed" mt={4}>
+                Collected: a count of scripted events and three yes/no flags. Never collected: where the pointer was, which keys
+                were pressed, or anything about the person.
+              </Text>
+            </div>
+            <div>
+              <Text size="xs" fw={500} mb={4}>
+                <FieldLabel
+                  label="Check mode"
+                  tip={`Off skips the check. Observe lets matching visitors through while counting them and tagging their events. ${stepTip} This check never blocks on its own.`}
+                />
+              </Text>
+              <SegmentedControl
+                value={inter.mode}
+                onChange={(v) =>
+                  onChange((c) => {
+                    c.challenge.interaction = c.challenge.interaction ?? { mode: 'off', threshold: 80 };
+                    c.challenge.interaction.mode = v as InteractionCheckConfig['mode'];
+                  })
+                }
+                data={[
+                  { label: 'Off', value: 'off' },
+                  { label: 'Observe', value: 'observe' },
+                  { label: stepLabel, value: 'step_up' },
+                ]}
+                color={inter.mode === 'step_up' ? 'orange' : inter.mode === 'observe' ? 'yellow' : 'gray'}
+              />
+            </div>
+          </Group>
+          {inter.mode !== 'off' && (
+            <Group align="flex-end" wrap="wrap" gap="md">
+              <NumberInput
+                label={
+                  <FieldLabel
+                    label="Detection threshold"
+                    tip="Scripted events score 100 and a report copied from another challenge 80; a robotic straight-line path or machine-exact timing 40 each; input in the first 50 ms 20. Default 80 triggers on either of the first two, or on two of the others."
+                  />
+                }
+                min={20}
+                max={200}
+                w={180}
+                value={inter.threshold}
+                onChange={(v) =>
+                  typeof v === 'number' &&
+                  onChange((c) => {
+                    c.challenge.interaction = c.challenge.interaction ?? { mode: 'off', threshold: 80 };
+                    c.challenge.interaction.threshold = v;
+                  })
+                }
+              />
+              <Text size="xs" c="dimmed" maw={560}>
+                Flagged visits show in Events as &quot;input (observed)&quot;, or &quot;input ({codeFirst ? 'code' : 'hold'} asked)&quot; in {stepLabel} mode. A careful bot that sends no input at all still passes.
+              </Text>
+            </Group>
+          )}
+        </Stack>
+      </Card>
+
+      {(auto.mode === 'step_up' || inter.mode === 'step_up') && (
+        <Card withBorder padding="md" data-testid="hold-step">
+          <Stack gap="md">
+            <div>
+              <Text fw={600}>Extra step</Text>
+              <Text size="xs" c="dimmed" maw={620}>
+                What a visitor does when a check set to {stepLabel} sends them on. One setting for every such check.
+              </Text>
+            </div>
+            <HoldTime stepUp={stepUp} onChange={onChange} />
+          </Stack>
+        </Card>
+      )}
 
       <Card withBorder padding="md">
         <Stack gap="md">
@@ -548,6 +638,96 @@ export function ScoringPanel({ draft, onChange }: Props) {
           )}
         </Stack>
       </Card>
+    </Stack>
+  );
+}
+
+// HoldTime sets challenge.step_up: how long a visitor sent to the press-and-hold step holds the
+// button, and what a failed hold leads to. Shared by every check in Hold mode.
+function HoldTime({ stepUp, onChange }: { stepUp: StepUpConfig; onChange: Props['onChange'] }) {
+  // The code step to go back to after Refuse: a plugin's step stays chosen, not replaced by digits.
+  const [lastCode, setLastCode] = useState(stepUp.code === 'off' ? 'digits' : stepUp.code);
+  useEffect(() => {
+    if (stepUp.code !== 'off') setLastCode(stepUp.code);
+  }, [stepUp.code]);
+  const set = (patch: Partial<StepUpConfig>) =>
+    onChange((c) => {
+      c.challenge.step_up = { ...stepUp, ...c.challenge.step_up, ...patch };
+    });
+  const codeFirst = stepUp.first === 'code';
+  return (
+    <Stack gap="sm" data-testid="hold-time">
+      <div>
+        <Text size="xs" fw={500} mb={4}>
+          <FieldLabel
+            label="First step"
+            tip="Press and hold: one button, nothing to read or type; a faked or short hold goes on to the code. Code: straight to the code, which stops more bots (a careful script can fake a hold) but asks every flagged visitor to type."
+          />
+        </Text>
+        <SegmentedControl
+          data-testid="first-step"
+          value={codeFirst ? 'code' : 'hold'}
+          onChange={(v) => set(v === 'code' ? { first: 'code', code: stepUp.code === 'off' ? lastCode : stepUp.code } : { first: 'hold' })}
+          data={[
+            { label: 'Press and hold', value: 'hold' },
+            { label: 'Code', value: 'code' },
+          ]}
+        />
+      </div>
+      {!codeFirst && (
+        <Group align="flex-end" wrap="wrap" gap="md">
+          <NumberInput
+            label={
+              <FieldLabel
+                label="Hold for (seconds)"
+                tip="How long the visitor holds the button, 1 to 5 seconds. Aegis checks the time on its own clock, so a script cannot skip the wait. Shared by every check set to Hold."
+              />
+            }
+            min={1}
+            max={5}
+            step={0.5}
+            decimalScale={1}
+            w={180}
+            value={stepUp.hold_ms / 1000}
+            onChange={(v) => typeof v === 'number' && v >= 1 && v <= 5 && set({ hold_ms: Math.round(v * 1000) })}
+          />
+          <Text size="xs" c="dimmed" maw={560}>
+            Visitors sent here see one button: &quot;Press and hold&quot;. Holding Space or Enter works too, and a screen
+            reader&apos;s click counts the time down by itself. Nothing to read or type.
+          </Text>
+        </Group>
+      )}
+      <Group align="flex-end" wrap="wrap" gap="md">
+        {!codeFirst && (
+          <div>
+            <Text size="xs" fw={500} mb={4}>
+              <FieldLabel
+                label="After a failed hold"
+                tip="A hold that was faked or not held long enough. Six-digit code shows a picture of six digits with a spoken version to type in; a plugin's code step shows its own. Refuse answers with HTTP 403."
+              />
+            </Text>
+            <SegmentedControl
+              data-testid="code-step"
+              value={stepUp.code}
+              onChange={(v) => set({ code: v })}
+              data={[
+                { label: lastCode === 'digits' ? 'Six-digit code' : `Code: ${lastCode}`, value: lastCode },
+                { label: 'Refuse', value: 'off' },
+              ]}
+            />
+          </div>
+        )}
+        {stepUp.code !== 'off' && (
+          <NumberInput
+            label={<FieldLabel label="Tries" tip="Codes a visitor may try, a new one each time, before HTTP 403 (1 to 5)." />}
+            min={1}
+            max={5}
+            w={120}
+            value={stepUp.code_attempts}
+            onChange={(v) => typeof v === 'number' && v >= 1 && v <= 5 && set({ code_attempts: v })}
+          />
+        )}
+      </Group>
     </Stack>
   );
 }

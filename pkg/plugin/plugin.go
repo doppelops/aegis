@@ -1,0 +1,140 @@
+// Package plugin lets a program built on Aegis add its own detectors and challenge checks without a
+// copy of Aegis's code. A plugin package registers itself in an init function; the program's main
+// imports it for that side effect and runs aegiscmd.Main:
+//
+//	package main
+//
+//	import (
+//		"os"
+//
+//		"github.com/doppelops/aegis/cmd/aegis/aegiscmd"
+//		_ "example.com/myaegis/probes" // calls plugin.RegisterVerifyCheck in init
+//	)
+//
+//	func main() { os.Exit(aegiscmd.Main(os.Args[1:], aegiscmd.Build{})) }
+//
+// Aegis builds every registered plugin once at start-up, in registration order. A plugin that also
+// implements io.Closer is closed at shutdown. Plugins keep their own settings; the Aegis config file
+// does not configure them.
+package plugin
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"slices"
+	"sync"
+
+	"github.com/doppelops/aegis/pkg/engine"
+)
+
+// Env is what Aegis hands a plugin factory.
+type Env struct {
+	Logger *slog.Logger
+	Clock  engine.Clock
+}
+
+type entry struct {
+	name string
+	kind kind
+	make func(Env) (any, error)
+}
+
+type kind int
+
+const (
+	kindSignal kind = iota
+	kindRecorder
+	kindCheck
+)
+
+var registry struct {
+	sync.Mutex
+	entries []entry
+}
+
+func register(name string, k kind, f func(Env) (any, error)) {
+	registry.Lock()
+	defer registry.Unlock()
+	if name == "" || f == nil {
+		panic("plugin: Register needs a name and a factory")
+	}
+	if slices.ContainsFunc(registry.entries, func(e entry) bool { return e.name == name }) {
+		panic(fmt.Sprintf("plugin: %q registered twice", name))
+	}
+	registry.entries = append(registry.entries, entry{name: name, kind: k, make: f})
+}
+
+// RegisterSignalProvider adds a detector to the engine. Registered providers score after the built-in
+// Behavior provider and before Load and Policy. If the provider also implements engine.OutcomeRecorder
+// it is wired as one too, so a stateful detector that learns from outcomes is a single value.
+func RegisterSignalProvider[T engine.SignalProvider](name string, f func(Env) (T, error)) {
+	register(name, kindSignal, func(e Env) (any, error) { return f(e) })
+}
+
+// RegisterOutcomeRecorder adds a recorder that sees every request outcome inline, as Behavior does.
+// Its RecordTokenBinding can report a replay and its AllowVerify can refuse a /verify submission.
+func RegisterOutcomeRecorder[T engine.OutcomeRecorder](name string, f func(Env) (T, error)) {
+	register(name, kindRecorder, func(e Env) (any, error) { return f(e) })
+}
+
+// RegisterVerifyCheck adds a check run on every accepted challenge answer, after the built-in
+// challenge.automation check.
+func RegisterVerifyCheck[T engine.VerifyCheck](name string, f func(Env) (T, error)) {
+	register(name, kindCheck, func(e Env) (any, error) { return f(e) })
+}
+
+// Set is the plugins built for one Aegis process.
+type Set struct {
+	Providers []engine.SignalProvider
+	Recorders []engine.OutcomeRecorder
+	Checks    []engine.VerifyCheck
+	closers   []io.Closer
+}
+
+// Build makes every registered plugin. aegiscmd calls it once at start-up; a program does not need to.
+func Build(env Env) (*Set, error) {
+	registry.Lock()
+	entries := slices.Clone(registry.entries)
+	registry.Unlock()
+	s := &Set{}
+	for _, e := range entries {
+		v, err := e.make(env)
+		if err != nil {
+			return nil, errors.Join(fmt.Errorf("plugin %q: %w", e.name, err), s.Close())
+		}
+		s.add(e.kind, v)
+	}
+	return s, nil
+}
+
+func (s *Set) add(k kind, v any) {
+	switch k {
+	case kindSignal:
+		s.Providers = append(s.Providers, v.(engine.SignalProvider))
+		if r, ok := v.(engine.OutcomeRecorder); ok {
+			s.Recorders = append(s.Recorders, r)
+		}
+	case kindRecorder:
+		s.Recorders = append(s.Recorders, v.(engine.OutcomeRecorder))
+	case kindCheck:
+		s.Checks = append(s.Checks, v.(engine.VerifyCheck))
+	}
+	if c, ok := v.(io.Closer); ok {
+		s.closers = append(s.closers, c)
+	}
+}
+
+// Close closes every plugin that implements io.Closer, last built first. A nil Set closes nothing.
+func (s *Set) Close() error {
+	if s == nil {
+		return nil
+	}
+	var errs []error
+	for _, c := range slices.Backward(s.closers) {
+		errs = append(errs, c.Close())
+	}
+	s.closers = nil
+	return errors.Join(errs...)
+}

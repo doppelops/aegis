@@ -68,5 +68,7 @@ func (c *Challenger) pageData(route, host, verifyURL, tok string, p challengePay
 		"Name": name, "Logo": b.logo, "Footer": !b.hideFooter,
 		"Alg": cmp.Or(p.Alg, algSHA256), "Argon2MemKiB": p.MemKiB, "Argon2Time": p.Time, "Argon2Parallelism": p.Parallelism,
 		"WasmFallback": p.Fallback, "FallbackDifficulty": p.FallbackDiff, "WasmURL": c.WasmPath(),
+		"CheckData": p.CheckData, // each VerifyCheck's value for the page, by check name
+		"HoldMS":    p.HoldMS,    // > 0 only on the press-and-hold step of the challenge ladder
 	}
 }

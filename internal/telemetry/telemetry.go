@@ -58,6 +58,7 @@ type Metrics struct {
 	configReloadTS          prometheus.Gauge
 	challenges              *prometheus.CounterVec
 	automation              *prometheus.CounterVec
+	interaction             *prometheus.CounterVec
 	wasmFallback            *prometheus.CounterVec
 	waf                     *prometheus.CounterVec
 	tokens                  *prometheus.CounterVec
@@ -99,6 +100,7 @@ func NewMetrics() *Metrics {
 		configReloadTS:          prometheus.NewGauge(prometheus.GaugeOpts{Name: "aegis_config_last_reload_success_timestamp_seconds", Help: "Unix timestamp of the last successful configuration load or reload."}),
 		challenges:              prometheus.NewCounterVec(prometheus.CounterOpts{Name: "aegis_challenges_total", Help: "Total challenge issuance and /verify outcomes."}, []string{"kind", "outcome"}),
 		automation:              prometheus.NewCounterVec(prometheus.CounterOpts{Name: "aegis_automation_detected_total", Help: "Total proof-of-work answers that looked like an automated browser, by challenge.automation.mode (observe lets them through)."}, []string{"mode"}),
+		interaction:             prometheus.NewCounterVec(prometheus.CounterOpts{Name: "aegis_interaction_detected_total", Help: "Total proof-of-work answers whose page reported faked input (scripted events, robotic movement or timing), by challenge.interaction.mode."}, []string{"mode"}),
 		wasmFallback:            prometheus.NewCounterVec(prometheus.CounterOpts{Name: "aegis_challenge_wasm_fallback_total", Help: "Total SHA-256 fallback answers to Argon2id challenges, by signed policy and outcome (solved or rejected)."}, []string{"policy", "outcome"}),
 		trafficRequests:         prometheus.NewCounterVec(prometheus.CounterOpts{Name: "aegis_traffic_requests_total", Help: "Requests that reached a site, by the kind of client they looked like (browser, search-crawler, ai-assistant, ai-training, signed-bot, agent, link-preview, script, automation, bot or unknown) and whether a signature or a published address list backed the label."}, []string{"class", "verified"}),
 		agentRequests:           prometheus.NewCounterVec(prometheus.CounterOpts{Name: "aegis_agent_requests_total", Help: "Requests on mcp, a2a and agent routes and agent discovery paths, by protocol, method (a fixed list of standard MCP and A2A method names, else other) and status class."}, []string{"protocol", "method", "status_class"}),
@@ -121,7 +123,7 @@ func NewMetrics() *Metrics {
 		m.requests, m.agentRequests, m.trafficRequests, m.originErrors, m.configReloadErrors, m.proxyProtoRejected, m.providerErrors, m.policyErrors,
 		m.decisions, m.tokenBindingWeak, m.tokenWeakBindings, m.eventsDropped, m.nonceCacheFull, m.behaviorEvictions,
 		m.storeErrors, m.storeFallbackActive, m.loadScoreOffset, m.originP95Latency, m.ready,
-		m.buildInfo, m.configReloadTS, m.challenges, m.automation, m.wasmFallback, m.waf, m.tokens, m.behaviorTrips, m.behaviorAutoBans, m.evalDuration,
+		m.buildInfo, m.configReloadTS, m.challenges, m.automation, m.interaction, m.wasmFallback, m.waf, m.tokens, m.behaviorTrips, m.behaviorAutoBans, m.evalDuration,
 		m.feedRefreshErrors, m.feedEntries, m.webBotAuth, m.webBotAuthRefreshErrors,
 		m.eventSinkDropped, m.eventSinkErrors, m.untrustedIPHeaders,
 	)
@@ -323,10 +325,17 @@ func (m *Metrics) ObserveChallenge(kind, outcome string) {
 	}
 }
 
-// ObserveAutomation increments aegis_automation_detected_total; mode is observe or enforce.
+// ObserveAutomation increments aegis_automation_detected_total; mode is observe, step_up or enforce.
 func (m *Metrics) ObserveAutomation(mode string) {
 	if m != nil {
 		m.automation.WithLabelValues(mode).Inc()
+	}
+}
+
+// ObserveInteraction increments aegis_interaction_detected_total; mode is observe.
+func (m *Metrics) ObserveInteraction(mode string) {
+	if m != nil {
+		m.interaction.WithLabelValues(mode).Inc()
 	}
 }
 

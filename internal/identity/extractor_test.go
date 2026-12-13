@@ -385,3 +385,19 @@ func FuzzExtractIdentity(f *testing.F) {
 		assertMetaInvariants(t, remote, meta)
 	})
 }
+
+// The protocol version and declared body size reach the event; an unknown size (-1) is 0, not negative.
+func TestExtractCarriesProtocolAndRequestSize(t *testing.T) {
+	ext := mustNew(t, baseCfg())
+	r := httptest.NewRequest(http.MethodPost, "http://h/upload", strings.NewReader("12345678"))
+	r.Proto = "HTTP/2.0"
+	meta, err := ext.Extract(r)
+	if err != nil || meta.HTTPProto != "HTTP/2.0" || meta.RequestBytes != 8 {
+		t.Fatalf("meta = %q %d (err %v), want HTTP/2.0 8", meta.HTTPProto, meta.RequestBytes, err)
+	}
+	r = httptest.NewRequest(http.MethodPost, "http://h/stream", strings.NewReader("x"))
+	r.ContentLength = -1 // chunked: unknown
+	if meta, err = ext.Extract(r); err != nil || meta.RequestBytes != 0 {
+		t.Fatalf("unknown size = %d (err %v), want 0", meta.RequestBytes, err)
+	}
+}

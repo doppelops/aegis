@@ -218,12 +218,14 @@ type ChallengeConfig struct {
 	DefaultKind string    `yaml:"default_kind" json:"default_kind" doc:"Default challenge type: pow-sha256, pow-argon2id (memory-hard WebAssembly solver) or metarefresh."`
 	PoW         PoWConfig `yaml:"pow" json:"pow" doc:"Proof-of-work parameters and /verify limits."`
 
-	Automation       AutomationCheckConfig `yaml:"automation" json:"automation" doc:"Checks for automated browsers (Playwright, Puppeteer, Selenium) when a proof-of-work answer arrives."`
-	NonBrowserAction string                `yaml:"non_browser_action" json:"non_browser_action" doc:"Action for non-browser clients: allow, json_429, or json_403."`
-	ChallengeTTL     Duration              `yaml:"challenge_ttl" json:"challenge_ttl" doc:"Validity window for issued challenge nonces."`
-	TemplatesDir     string                `yaml:"templates_dir" json:"templates_dir" doc:"Optional directory for custom HTML challenge templates."`
-	Branding         BrandingConfig        `yaml:"branding" json:"branding" doc:"Name, logo and footer shown on the challenge page."`
-	SelfTest         bool                  `yaml:"self_test" json:"self_test" doc:"Serve <path_prefix>/test on every host (proxy mode): it always challenges (PoW, or metarefresh with ?kind=metarefresh), even on watch-only routes, and once passed shows an Aegis page instead of the site."`
+	Automation       AutomationCheckConfig  `yaml:"automation" json:"automation" doc:"Checks for automated browsers (Playwright, Puppeteer, Selenium) when a proof-of-work answer arrives."`
+	StepUp           StepUpConfig           `yaml:"step_up" json:"step_up" doc:"The press-and-hold step a check sends a suspicious visitor to (mode step_up) instead of passing or refusing them."`
+	Interaction      InteractionCheckConfig `yaml:"interaction" json:"interaction" doc:"Checks how the challenge page was used for signs of faked input (scripted events, robotic movement or timing). Never collects where the pointer was, which keys were pressed, or anything about the person."`
+	NonBrowserAction string                 `yaml:"non_browser_action" json:"non_browser_action" doc:"Action for non-browser clients: allow, json_429, or json_403."`
+	ChallengeTTL     Duration               `yaml:"challenge_ttl" json:"challenge_ttl" doc:"Validity window for issued challenge nonces."`
+	TemplatesDir     string                 `yaml:"templates_dir" json:"templates_dir" doc:"Optional directory for custom HTML challenge templates."`
+	Branding         BrandingConfig         `yaml:"branding" json:"branding" doc:"Name, logo and footer shown on the challenge page."`
+	SelfTest         bool                   `yaml:"self_test" json:"self_test" doc:"Serve <path_prefix>/test on every host (proxy mode): it always challenges (PoW, metarefresh with ?kind=metarefresh, or PoW then the press-and-hold or code step with ?kind=hold or ?kind=code), even on watch-only routes, and once passed shows an Aegis page instead of the site."`
 	Token            struct {
 		CookieName           string     `yaml:"cookie_name" json:"cookie_name" doc:"Pass-token cookie name."`
 		TTL                  Duration   `yaml:"ttl" json:"ttl" doc:"Pass-token cookie lifetime."`
@@ -239,15 +241,31 @@ type PoWConfig struct {
 	Argon2Time          int    `yaml:"argon2_time" json:"argon2_time" doc:"pow-argon2id passes over memory [1,4] (default 1)."`
 	Argon2Parallelism   int    `yaml:"argon2_parallelism" json:"argon2_parallelism" doc:"pow-argon2id lanes [1,2] (default 1)."`
 	Argon2Bits          int    `yaml:"argon2_bits" json:"argon2_bits" doc:"Leading zero bits a pow-argon2id answer needs [1,12] (default 4, about 16 guesses). scoring.pow_difficulty applies to pow-sha256 only."`
-	Argon2MaxConcurrent int    `yaml:"argon2_max_concurrent" json:"argon2_max_concurrent" doc:"Most pow-argon2id answers checked at once [0,16]; 0 means the CPU count, at most 4. Extra answers get 503."`
-	VerifyRateLimit     int    `yaml:"verify_rate_limit" json:"verify_rate_limit" doc:"Answers accepted per client IP (IPv6: per /64) per minute [1,600] (default 30). Extra answers get 429."`
+	Argon2MaxConcurrent int    `yaml:"argon2_max_concurrent" json:"argon2_max_concurrent" doc:"Most pow-argon2id answers checked, and code-step pictures made, at once [0,16]; 0 means the CPU count, at most 4. Extra ones get 503."`
+	VerifyRateLimit     int    `yaml:"verify_rate_limit" json:"verify_rate_limit" doc:"Answers and ladder-step pages accepted per client IP (IPv6: per /64) per minute [1,600] (default 30). Extra ones get 429."`
 	WasmFallback        string `yaml:"wasm_fallback" json:"wasm_fallback" doc:"What a browser without WebAssembly may send for pow-argon2id instead: reject (default), sha256_harder (SHA-256 two bits harder, up to 24) or sha256 (scoring difficulty, 16 bits if none). Enabling a fallback is easier for bots than Argon2id, and any client can ask for it."`
 }
 
 // AutomationCheckConfig controls the automated-browser checks run by the challenge page.
 type AutomationCheckConfig struct {
-	Mode      string `yaml:"mode" json:"mode" doc:"off (default), observe (let them through, but count them and mark the event) or enforce (refuse the answer). Only catches tools that do not hide."`
+	Mode      string `yaml:"mode" json:"mode" doc:"off (default), observe (let them through, but count them and mark the event), step_up (ask them to press and hold a button, see step_up) or enforce (refuse the answer). Only catches tools that do not hide."`
 	Threshold int    `yaml:"threshold" json:"threshold" doc:"Score that counts as automated [20,200] (default 80). webdriver, a HeadlessChrome User-Agent or an automation variable score 100 each; a zero-size window, no languages, or missing or unreadable signals score 40 each."`
+}
+
+// InteractionCheckConfig is challenge.interaction: faked-input signals from the challenge page. Only
+// positive evidence counts; a visitor who does nothing while the page works (the usual case) scores 0.
+type InteractionCheckConfig struct {
+	Mode      string `yaml:"mode" json:"mode" doc:"off (default), observe (let them through, but count them and mark the event) or step_up (ask them to press and hold a button, see step_up). Client-side evidence never refuses on its own."`
+	Threshold int    `yaml:"threshold" json:"threshold" doc:"Score that counts as faked input [20,200] (default 80). Scripted (untrusted) events score 100 and a report copied from another challenge 80, each enough on its own; a robotic straight-line path, metronome-regular key or tap timing, or an unreadable report 40 each; input in the first 50 ms 20."`
+}
+
+// StepUpConfig is challenge.step_up: the press-and-hold step of the challenge ladder.
+type StepUpConfig struct {
+	First    string `yaml:"first" json:"first" doc:"The first step for a visitor a check sends on: hold (default: press and hold, then the code step if the hold fails) or code (straight to the code step; needs code not off)."`
+	HoldMS   int    `yaml:"hold_ms" json:"hold_ms" doc:"How long the visitor holds the button, in milliseconds [1000,5000] (default 2000). The server checks that at least this long passed."`
+	HoldBits int    `yaml:"hold_bits" json:"hold_bits" doc:"SHA-256 proof of work the page does during the hold, in leading zero bits [8,22] (default 16, well under a second)."`
+	Code     string `yaml:"code" json:"code" doc:"The code step after a failed or faked hold: digits (default: six digits in a picture, with a spoken version) or off (refuse with 403). A plugin can add others."`
+	Attempts int    `yaml:"code_attempts" json:"code_attempts" doc:"Codes a visitor may try, a new one each time, before a 403 [1,5] (default 3)."`
 }
 
 // Bounds on PoWConfig.
@@ -435,6 +453,8 @@ func Default() Config {
 	c.Challenge.DefaultKind, c.Challenge.NonBrowserAction = "pow-sha256", "json_429"
 	c.Challenge.ChallengeTTL = Duration(5 * time.Minute)
 	c.Challenge.Automation = AutomationCheckConfig{Mode: "off", Threshold: 80}
+	c.Challenge.Interaction = InteractionCheckConfig{Mode: "off", Threshold: 80}
+	c.Challenge.StepUp = StepUpConfig{First: "hold", HoldMS: 2000, HoldBits: 16, Code: "digits", Attempts: 3}
 	c.Challenge.PoW = PoWConfig{
 		Argon2MemoryKiB: 4096, Argon2Time: 1, Argon2Parallelism: 1, Argon2Bits: 4,
 		VerifyRateLimit: 30, WasmFallback: "reject",

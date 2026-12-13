@@ -288,9 +288,11 @@ func (c Config) validateChallenge() error {
 	ch := c.Challenge
 	if err := firstErr(
 		oneOf("challenge.delivery", ch.Delivery, "inline", "redirect"),
-		oneOf("challenge.default_kind", ch.DefaultKind, "pow-sha256", "pow-argon2id", "metarefresh"),
+		oneOf("challenge.default_kind", ch.DefaultKind, engine.ChallengeKinds()...),
 		ch.PoW.validate(),
 		ch.Automation.validate(),
+		ch.Interaction.validate(),
+		ch.StepUp.validate(),
 		oneOf("challenge.non_browser_action", ch.NonBrowserAction, "allow", "json_429", "json_403"),
 	); err != nil {
 		return err
@@ -341,7 +343,30 @@ func (a AutomationCheckConfig) validate() error {
 	if a.Threshold < 20 || a.Threshold > 200 {
 		return errors.New("config: challenge.automation.threshold must be in [20,200]")
 	}
-	return oneOf("challenge.automation.mode", a.Mode, "off", "observe", "enforce")
+	return oneOf("challenge.automation.mode", a.Mode, "off", "observe", "step_up", "enforce")
+}
+
+func (a InteractionCheckConfig) validate() error {
+	if a.Threshold < 20 || a.Threshold > 200 {
+		return errors.New("config: challenge.interaction.threshold must be in [20,200]")
+	}
+	if a.Mode == "enforce" {
+		return errors.New(`config: challenge.interaction.mode "enforce" is not offered: client-side evidence never refuses on its own; use step_up to ask for a press-and-hold instead`)
+	}
+	return oneOf("challenge.interaction.mode", a.Mode, "off", "observe", "step_up")
+}
+
+func (s StepUpConfig) validate() error {
+	if s.HoldMS < 1000 || s.HoldMS > 5000 || s.HoldBits < 8 || s.HoldBits > 22 || s.Attempts < 1 || s.Attempts > 5 {
+		return errors.New("config: challenge.step_up.hold_ms must be in [1000,5000], hold_bits in [8,22] and code_attempts in [1,5]")
+	}
+	if err := oneOf("challenge.step_up.first", s.First, "", "hold", "code"); err != nil {
+		return err
+	}
+	if s.First == "code" && s.Code == "off" {
+		return errors.New("config: challenge.step_up.first is code, but challenge.step_up.code is off: choose a code step (digits) or start with hold")
+	}
+	return oneOf("challenge.step_up.code", s.Code, append([]string{"off", "digits"}, engine.ChallengeSteps()...)...)
 }
 
 // validatePages checks the settings that shape the challenge page: template and logo paths and the name.

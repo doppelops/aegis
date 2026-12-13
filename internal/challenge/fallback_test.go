@@ -179,7 +179,7 @@ func TestPageDataForCustomTemplates(t *testing.T) {
 	}
 	probe := `<p id="probe">[{{.Alg}}|{{.Argon2MemKiB}}|{{.Argon2Time}}|{{.Argon2Parallelism}}|{{.WasmFallback}}|{{.FallbackDifficulty}}]</p>`
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "pow.html"), []byte(strings.Replace(string(raw), "<h1>", probe+"<h1>", 1)), 0o600); err != nil { //nolint:gosec // G703: writes into the test's own temp dir
+	if err := os.WriteFile(filepath.Join(dir, "pow.html"), []byte(strings.Replace(string(raw), `<p class="site">`, probe+`<p class="site">`, 1)), 0o600); err != nil { //nolint:gosec // G703: writes into the test's own temp dir
 		t.Fatalf("write template: %v", err)
 	}
 	for want, mutate := range map[string]func(*config.ChallengeConfig){

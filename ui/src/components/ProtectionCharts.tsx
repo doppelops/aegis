@@ -17,6 +17,8 @@ import { EChart } from './EChart';
 const METHOD_COLORS: Record<string, string> = {
   pow_wall: '#fd7e14',
   automation: '#e64980',
+  interaction: '#d6336c',
+  ladder: '#f76707',
   waf: '#fa5252',
   traps: '#be4bdb',
   threat_feeds: '#e8590c',
@@ -29,6 +31,8 @@ const METHOD_COLORS: Record<string, string> = {
 const METHOD_SEARCH_HINTS: Record<string, string> = {
   pow_wall: 'challenge',
   automation: 'automation',
+  interaction: 'interaction-',
+  ladder: 'stepup',
   waf: 'waf:',
   traps: 'trap',
   threat_feeds: 'feed:',

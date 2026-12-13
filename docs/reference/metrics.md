@@ -23,6 +23,7 @@ Generated directly from `internal/telemetry.NewMetrics()`. All labels are bounde
 | `aegis_events_dropped_total` | `counter` | — | Total async events dropped because the event bus was saturated or stopped. |
 | `aegis_feed_entries` | `gauge` | `feed`, `kind` | Active parsed CIDR prefix count per configured feed and kind. |
 | `aegis_feed_refresh_errors_total` | `counter` | `feed` | Total fail-open remote threat feed refresh errors by configured feed name. |
+| `aegis_interaction_detected_total` | `counter` | `mode` | Total proof-of-work answers whose page reported faked input (scripted events, robotic movement or timing), by challenge.interaction.mode. |
 | `aegis_load_score_offset` | `gauge` | — | Current adaptive score offset added by origin latency backpressure. |
 | `aegis_nonce_cache_full_total` | `counter` | — | Total challenge /verify attempts rejected (fail-closed) because the spent-nonce cache was full. |
 | `aegis_origin_errors_total` | `counter` | — | Total upstream origin transport errors. |

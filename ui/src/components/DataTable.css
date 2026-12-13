@@ -1,0 +1,18 @@
+/* Mantine's Code box scrolls its own overflow. Inside a table cell a long value is cut short with an
+   ellipsis instead (the cell's tooltip has it in full), never given a scrollbar of its own. */
+.aegis-grid .ag-cell .mantine-Code-root {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+/* The extra sideways scrollbar above the header: thin, and always drawn where the browser allows it. */
+.aegis-grid-topscroll {
+  overflow-x: auto;
+  overflow-y: hidden;
+  height: 14px;
+  margin-bottom: 2px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--mantine-color-dimmed) transparent;
+}

@@ -233,7 +233,7 @@ func (e *Extractor) Extract(r *http.Request) (engine.RequestMeta, error) {
 	}
 	meta := engine.RequestMeta{
 		Host: host, Authority: strings.ToLower(r.Host), Method: r.Method, Path: path, UserAgent: r.UserAgent(),
-		Headers: r.Header, IsTLS: r.TLS != nil,
+		Headers: r.Header, IsTLS: r.TLS != nil, HTTPProto: r.Proto, RequestBytes: max(r.ContentLength, 0),
 	}
 	if r.TLS != nil {
 		meta.TLSServerName = r.TLS.ServerName

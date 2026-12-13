@@ -34,6 +34,7 @@ func main() {
 	m.ObserveChallenge("pow", "issued")
 	m.ObserveToken("valid")
 	m.ObserveAutomation("observe")
+	m.ObserveInteraction("observe")
 	m.ObserveWasmFallback("sha256", "solved")
 	m.ObserveWAF("pass")
 	m.ObserveAgentRequest("mcp", "tools/call", 200)

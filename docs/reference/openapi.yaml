@@ -339,6 +339,9 @@ components:
       type: object
     Event:
       properties:
+        accept_language:
+          description: Primary language tag only
+          type: string
         action:
           type: string
         asn:
@@ -355,40 +358,74 @@ components:
           type: boolean
         host:
           type: string
+        http_proto:
+          description: Only when events.record_requests is on, like the fields below it
+          type: string
         ja4:
           type: string
         kind:
           type: string
         latency_ms:
           type: integer
+        mcp_method:
+          type: string
+        mcp_tool:
+          type: string
         method:
           type: string
         mode:
+          type: string
+        pass_tier:
+          description: Challenge tier a valid pass cookie had already cleared
           type: string
         path:
           type: string
         prefix:
           type: string
+        profile:
+          description: Policy profile of the matched route
+          type: string
+        protocol:
+          description: 'Route protocol: web, mcp, a2a or agent'
+          type: string
         reason:
           type: string
         referer:
           type: string
+        request_bytes:
+          type: integer
         response_bytes:
           type: integer
         route:
           type: string
         score:
           type: integer
+        sec_fetch_mode:
+          type: string
+        sec_fetch_site:
+          type: string
         status_code:
           type: integer
+        tags:
+          description: Distinct signal tags that fired, at most 16
+          items:
+            type: string
+          type: array
         timestamp:
           format: date-time
+          type: string
+        tls_sni:
           type: string
         token_id:
           type: string
         traffic:
           type: string
         user_agent:
+          type: string
+        verified:
+          description: The request proved what it is (a crawler's published address or a verified Web Bot Auth signature)
+          type: boolean
+        verified_caller:
           type: string
       required:
         - kind

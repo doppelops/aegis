@@ -1,0 +1,88 @@
+package plugin
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"slices"
+	"testing"
+
+	"github.com/doppelops/aegis/pkg/engine"
+)
+
+type provider struct {
+	name string
+	log  *[]string
+}
+
+func (p provider) Name() string { return p.name }
+func (provider) Evaluate(context.Context, *engine.EvalSnapshot) (engine.SignalResult, error) {
+	return engine.SignalResult{}, nil
+}
+func (p provider) Close() error { *p.log = append(*p.log, "close "+p.name); return nil }
+
+// both is a detector that is also an OutcomeRecorder.
+type both struct{ provider }
+
+func (both) RecordStatus(engine.RequestMeta, int)                       {}
+func (both) RecordEvent(engine.Event)                                   {}
+func (both) RecordTokenBinding(engine.RequestMeta, string, uint64) bool { return false }
+func (both) AllowVerify(engine.RequestMeta) bool                        { return true }
+
+type check struct{}
+
+func (check) Name() string { return "c" }
+func (check) Check(*http.Request, engine.RequestMeta, engine.VerifySubmission) engine.VerifyCheckResult {
+	return engine.VerifyCheckResult{}
+}
+
+func reset(t *testing.T) {
+	t.Helper()
+	registry.Lock()
+	saved := registry.entries
+	registry.entries = nil
+	registry.Unlock()
+	t.Cleanup(func() { registry.Lock(); registry.entries = saved; registry.Unlock() })
+}
+
+func TestBuildMakesPluginsInOrderAndClosesThemBackwards(t *testing.T) {
+	reset(t)
+	var log []string
+	RegisterSignalProvider("a", func(Env) (provider, error) { return provider{"a", &log}, nil })
+	RegisterSignalProvider("b", func(Env) (both, error) { return both{provider{"b", &log}}, nil })
+	RegisterVerifyCheck("c", func(Env) (check, error) { return check{}, nil })
+	s, err := Build(Env{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Providers) != 2 || s.Providers[0].Name() != "a" || s.Providers[1].Name() != "b" {
+		t.Fatalf("providers = %v", s.Providers)
+	}
+	if len(s.Recorders) != 1 || len(s.Checks) != 1 {
+		t.Fatalf("recorders %d checks %d, want the dual detector as a recorder and one check", len(s.Recorders), len(s.Checks))
+	}
+	if err := s.Close(); err != nil || !slices.Equal(log, []string{"close b", "close a"}) {
+		t.Fatalf("close = %v %v, want b then a", err, log)
+	}
+}
+
+func TestBuildFailureClosesWhatWasBuilt(t *testing.T) {
+	reset(t)
+	var log []string
+	RegisterSignalProvider("a", func(Env) (provider, error) { return provider{"a", &log}, nil })
+	RegisterOutcomeRecorder("bad", func(Env) (both, error) { return both{}, errors.New("no key") })
+	if _, err := Build(Env{}); err == nil || !slices.Equal(log, []string{"close a"}) {
+		t.Fatalf("err %v log %v, want an error and a closed", err, log)
+	}
+}
+
+func TestRegisterTwicePanics(t *testing.T) {
+	reset(t)
+	RegisterVerifyCheck("c", func(Env) (check, error) { return check{}, nil })
+	defer func() {
+		if recover() == nil {
+			t.Fatal("a second registration under the same name did not panic")
+		}
+	}()
+	RegisterVerifyCheck("c", func(Env) (check, error) { return check{}, nil })
+}

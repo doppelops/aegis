@@ -30,6 +30,9 @@ func TestClassifyByUserAgent(t *testing.T) {
 		{"PerplexityBot/1.0", "search-crawler"},
 		{"Slackbot-LinkExpanding 1.0", "link-preview"},
 		{"facebookexternalhit/1.1", "link-preview"},
+		// Meta's AI search index crawler wears a Windows Chrome User-Agent; "crawler" in its URL must not win.
+		{"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36 (compatible; meta-webindexer/1.1 (+https://developers.facebook.com/docs/sharing/webmasters/crawler))", "search-crawler"},
+		{"Mozilla/5.0 (compatible; FacebookBot/1.0; +https://developers.facebook.com/docs/sharing/webmasters/facebookbot/)", "ai-training"},
 		{"curl/8.5.0", "script"},
 		{"python-requests/2.32.3", "script"},
 		{"Go-http-client/2.0", "script"},
@@ -114,5 +117,27 @@ func TestTrafficCountsAndNames(t *testing.T) {
 	none.CountTraffic(ingress.ClassBot, false) // a nil monitor ignores it
 	if got := none.Summary(nil).Traffic; len(got) != len(ingress.TrafficClassNames()) {
 		t.Errorf("nil monitor summary has %d rows", len(got))
+	}
+}
+
+// A signature that failed (invalid, expired, unknown) is a label for rules, never proof: it must not make
+// a request a verified signed bot or a named caller, or a spoofer would show up as a trusted agent.
+func TestFailedWebBotAuthIsNotAVerifiedCaller(t *testing.T) {
+	for _, label := range []string{"invalid", "expired", "unknown"} {
+		dec := decisionWithTags("web_bot_auth:" + label)
+		got, verified := ingress.Classify(engine.RequestMeta{UserAgent: "Mozilla/5.0 (X11; Linux x86_64)"}, dec)
+		if got.String() != "browser" || verified {
+			t.Errorf("%s signature classified %s, verified=%v; want browser, false (by User-Agent)", label, got, verified)
+		}
+		if name, ok := ingress.VerifiedCaller(dec); ok || name != "" {
+			t.Errorf("%s signature is a verified caller %q", label, name)
+		}
+	}
+	dec := decisionWithTags("web_bot_auth:verified", "web_bot_auth:acme", "web_bot_auth:skip_datacenter")
+	if name, ok := ingress.VerifiedCaller(dec); !ok || name != "web_bot_auth:acme" {
+		t.Errorf("verified signature caller = %q, %v; want web_bot_auth:acme", name, ok)
+	}
+	if name, ok := ingress.VerifiedCaller(decisionWithTags("web_bot_auth:verified")); !ok || name != "web_bot_auth:verified" {
+		t.Errorf("verified with no directory tag caller = %q, %v", name, ok)
 	}
 }

@@ -1,357 +1,476 @@
-import { Button, Checkbox, Group, Popover, ScrollArea, Stack, Text } from '@mantine/core';
-import { IconArrowDown, IconArrowUp, IconColumns3, IconRestore } from '@tabler/icons-react';
+import { Button, Checkbox, Group, Popover, SimpleGrid, Stack, Text, useComputedColorScheme } from '@mantine/core';
+import { IconColumns3, IconRestore } from '@tabler/icons-react';
 import {
-  ColumnDef,
-  ColumnOrderState,
-  ColumnSizingState,
-  SortingState,
-  VisibilityState,
-  flexRender,
-  getCoreRowModel,
-  getSortedRowModel,
-  useReactTable,
-} from '@tanstack/react-table';
-import { ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+  AllCommunityModule,
+  ColDef,
+  ColumnState,
+  GridApi,
+  GridReadyEvent,
+  ICellRendererParams,
+  ModuleRegistry,
+  colorSchemeDark,
+  colorSchemeLight,
+  themeQuartz,
+} from 'ag-grid-community';
+import { AgGridReact } from 'ag-grid-react';
+import { ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import './DataTable.css';
 
-// One table for the whole Console, built on TanStack Table v8 (the accepted standard for headless React
-// tables). Every flat field of a row is a column; the operator picks which to show, drags a header to
-// move it, drags a column's right edge to resize it, and clicks a header to sort. Those choices are kept
-// per table id in localStorage. By default the visible columns share the width they are given, so a
-// table needs no sideways scroll; scrolling only appears if the operator turns on more columns than fit
-// or resizes columns wider than the page.
+// One table for the whole Console, built on AG Grid Community (MIT, the accepted standard data grid for
+// React). Every flat field of a row is a column; the operator picks which to show in the Columns
+// picker, drags a header to move it, drags a column's edge to resize it (double-click auto-fits),
+// clicks a header to sort, and opens a header's filter. Action columns (Ban, Rule, Remove) are pinned to
+// the right so turning on more columns never hides them. The layout (visibility, order, widths, pinning,
+// sort) is kept per table id in localStorage. By default the visible columns share the width they are
+// given, so a table needs no sideways scroll; a column turned on takes a share of that width (the others
+// narrow, down to a floor), and the table scrolls sideways only once the columns no longer fit or one is
+// resized wider. A column just turned on is scrolled into view and flashed.
 
-declare module '@tanstack/react-table' {
-  interface ColumnMeta<TData, TValue> {
-    /** Name shown in the header and in the column picker. */
-    label: string;
-    /** Shown until the operator changes it. Columns without this are only in the picker. */
-    defaultVisible?: boolean;
-    /** Relative starting width in pixels (columns share the real width in proportion). */
-    width?: number;
-    align?: 'left' | 'right';
-    /** Keeps exactly this width when the table is fitted to the page (small icon columns). */
-    fixed?: boolean;
-    /** Plain text for the browser tooltip when a cell is cut short. */
-    title?: (row: TData) => string | undefined;
-  }
+ModuleRegistry.registerModules([AllCommunityModule]);
+
+export interface DataColumn<T> {
+  id: string;
+  /** Name shown in the header and in the column picker. */
+  label: string;
+  accessor: (row: T) => string | number | boolean | undefined;
+  render: (row: T) => ReactNode;
+  /** Shown until the operator changes it. Columns without this are only in the picker. */
+  defaultVisible?: boolean;
+  /** Relative starting width in pixels (visible columns share the real width in proportion). */
+  width: number;
+  align?: 'left' | 'right';
+  /** An icon column (Ban, Rule, Remove, #): exact width, no sort, filter or resize, and not in the Columns picker. */
+  fixed?: boolean;
+  /** An action column: kept on the right edge outside the sideways scroll, and a click on it never opens the row. */
+  pinRight?: boolean;
+  /** Heading in the Columns picker that the column is listed under. */
+  group?: string;
+  /** Plain text for the browser tooltip when a cell is cut short. */
+  title?: (row: T) => string | undefined;
 }
 
-/** Builds one column: an id, the header text, a value to sort and search by, and how to draw the cell. */
+/** Builds one column: an id, the header text, a value to sort and filter by, and how to draw the cell. */
 export function dataCol<T>(
   id: string,
   label: string,
-  accessor: (row: T) => string | number | boolean | undefined,
-  render: (row: T) => ReactNode,
-  meta: { defaultVisible?: boolean; width: number; align?: 'left' | 'right'; fixed?: boolean; title?: (row: T) => string | undefined },
-): ColumnDef<T, unknown> {
-  return { id, accessorFn: accessor, header: label, cell: (c) => render(c.row.original), meta: { label, ...meta } } as ColumnDef<T, unknown>;
+  accessor: DataColumn<T>['accessor'],
+  render: DataColumn<T>['render'],
+  meta: Omit<DataColumn<T>, 'id' | 'label' | 'accessor' | 'render'>,
+): DataColumn<T> {
+  return { id, label, accessor, render, ...meta };
 }
 
 const MIN_COL = 56;
 
-/** Shares `total` pixels between columns in proportion to their starting widths; fixed columns and the floor keep their size. */
-function fitWidths(starts: number[], fixed: boolean[], total: number): number[] {
-  const out = starts.map((w, i) => (fixed[i] ? w : 0));
-  let free = starts.map((_, i) => i).filter((i) => !fixed[i]);
-  let room = total - out.reduce((a, b) => a + b, 0);
-  for (;;) {
-    const sum = free.reduce((a, i) => a + starts[i], 0);
-    const scale = sum > 0 ? Math.max(room, 0) / sum : 0;
-    const tooSmall = free.filter((i) => starts[i] * scale < MIN_COL);
-    if (tooSmall.length === 0) {
-      for (const i of free) out[i] = Math.floor(starts[i] * scale);
-      return out;
-    }
-    for (const i of tooSmall) {
-      out[i] = MIN_COL;
-      room -= MIN_COL;
-    }
-    free = free.filter((i) => !tooSmall.includes(i));
-    if (free.length === 0) return out;
-  }
-}
-const STORE_VERSION = 1;
+// A module constant on purpose: a new object here on every render makes the grid re-apply the column
+// definitions, which would undo what the operator picked in the Columns picker.
+const DEFAULT_COL_DEF: ColDef = { filterParams: { buttons: ['reset'] } };
+const STORE_VERSION = 2;
 
 interface Stored {
   v: number;
-  visibility: VisibilityState;
-  order: ColumnOrderState;
-  sizing: ColumnSizingState;
+  /** True while the visible columns still share the width given (nothing resized or widened by hand). */
+  fit: boolean;
+  state: ColumnState[];
 }
 
 function storageKey(id: string): string {
-  return `aegis.table.${id}`;
+  return `aegis.grid.${id}`;
 }
 
-function readStored(id: string): Partial<Stored> {
+function readStored(id: string): Stored | null {
   try {
     const raw = window.localStorage.getItem(storageKey(id));
-    if (!raw) return {};
+    if (!raw) return null;
     const parsed = JSON.parse(raw) as Stored;
-    return parsed && parsed.v === STORE_VERSION ? parsed : {};
+    return parsed && parsed.v === STORE_VERSION && Array.isArray(parsed.state) ? parsed : null;
   } catch {
-    return {};
+    return null;
   }
+}
+
+function writeStored(id: string, value: Stored): void {
+  try {
+    window.localStorage.setItem(storageKey(id), JSON.stringify(value));
+  } catch {
+    // Private mode or a full quota: the layout just is not remembered.
+  }
+}
+
+/** The narrowest a column gets while the visible columns share the width; past that the table scrolls sideways. */
+function minWidth<T>(c: DataColumn<T>): number {
+  return Math.max(MIN_COL, Math.round(c.width * 0.75));
+}
+
+/** The state of one column as it starts: its default visibility, and a proportional (flex) or exact width. */
+function startState<T>(c: DataColumn<T>, fit: boolean, hide = !c.defaultVisible): ColumnState {
+  const exact = c.fixed || !fit;
+  return { colId: c.id, hide, pinned: c.pinRight ? 'right' : null, sort: null, flex: exact ? null : c.width, width: exact ? c.width : undefined };
 }
 
 interface Props<T> {
   /** Names this table's saved layout; keep it stable. */
   id: string;
   data: T[];
-  columns: ColumnDef<T, unknown>[];
-  getRowId?: (row: T, index: number) => string;
+  columns: DataColumn<T>[];
+  /** A stable key for a row; rows with the same key are made distinct. */
+  getRowId?: (row: T) => string;
   onRowClick?: (row: T) => void;
-  initialSort?: SortingState;
+  initialSort?: { id: string; desc?: boolean }[];
   empty?: ReactNode;
   /** Shown to the left of the Columns button, above the table. */
   toolbar?: ReactNode;
+  /** The order of the headings in the Columns picker (default: the order columns first mention them). */
+  groupOrder?: string[];
+  /** A fixed height (CSS) with the rows scrolling inside it; without it the table is as tall as its rows. */
+  height?: string;
 }
 
-function colId<T>(c: ColumnDef<T, unknown>): string {
-  return (c.id ?? (c as { accessorKey?: string }).accessorKey) as string;
+function valueType<T>(c: DataColumn<T>, sample: T | undefined): 'number' | 'boolean' | 'text' {
+  const v = sample === undefined ? undefined : c.accessor(sample);
+  return typeof v === 'number' ? 'number' : typeof v === 'boolean' ? 'boolean' : 'text';
 }
 
-export function DataTable<T>({ id, data, columns, getRowId, onRowClick, initialSort, empty, toolbar }: Props<T>) {
-  const ids = useMemo(() => columns.map((c) => colId(c)), [columns]);
-  const defaults = useMemo(() => {
-    const v: VisibilityState = {};
-    for (const c of columns) v[colId(c)] = Boolean(c.meta?.defaultVisible);
-    return v;
-  }, [columns]);
-
-  const [stored] = useState(() => readStored(id));
-  const [visibility, setVisibility] = useState<VisibilityState>(() => ({ ...defaults, ...(stored.visibility ?? {}) }));
-  const [order, setOrder] = useState<ColumnOrderState>(() => {
-    const known = (stored.order ?? []).filter((c) => ids.includes(c));
-    return [...known, ...ids.filter((c) => !known.includes(c))];
-  });
-  const [sizing, setSizing] = useState<ColumnSizingState>(() => stored.sizing ?? {});
-  const [sorting, setSorting] = useState<SortingState>(initialSort ?? []);
-  const [dragId, setDragId] = useState<string | null>(null);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(storageKey(id), JSON.stringify({ v: STORE_VERSION, visibility, order, sizing } satisfies Stored));
-    } catch {
-      // Private mode or a full quota: the layout just is not remembered.
-    }
-  }, [id, visibility, order, sizing]);
-
-  const table = useReactTable({
-    data,
-    columns,
-    getRowId,
-    state: { sorting, columnVisibility: visibility, columnOrder: order, columnSizing: sizing },
-    onSortingChange: setSorting,
-    onColumnVisibilityChange: setVisibility,
-    onColumnOrderChange: setOrder,
-    onColumnSizingChange: setSizing,
-    enableColumnResizing: true,
-    columnResizeMode: 'onChange',
-    defaultColumn: { minSize: MIN_COL, size: 120 },
-    getCoreRowModel: getCoreRowModel(),
-    getSortedRowModel: getSortedRowModel(),
-  });
-
-  // Fit the visible columns into the width the page gives the table.
-  const wrapRef = useRef<HTMLDivElement>(null);
-  const [wrapWidth, setWrapWidth] = useState(0);
-  useLayoutEffect(() => {
-    const el = wrapRef.current;
-    if (!el) return;
-    setWrapWidth(el.clientWidth);
-    const ro = new ResizeObserver(() => setWrapWidth(el.clientWidth));
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
-
-  const leaf = table.getVisibleLeafColumns();
-  const customSized = Object.keys(sizing).length > 0;
-  const startWidth = (c: (typeof leaf)[number]) => sizing[c.id] ?? c.columnDef.meta?.width ?? c.getSize();
-  const starts = leaf.map(startWidth);
-  const widths =
-    !customSized && wrapWidth > 0
-      ? fitWidths(starts, leaf.map((c) => Boolean(c.columnDef.meta?.fixed)), wrapWidth)
-      : starts.map((w) => Math.max(MIN_COL, w));
-  const total = widths.reduce((a, b) => a + b, 0);
-  const tableWidth = customSized ? Math.max(total, wrapWidth) : Math.max(total, wrapWidth > 0 ? wrapWidth : total);
-
-  const startResize = useCallback(
-    (e: React.MouseEvent, colIdx: number) => {
-      e.preventDefault();
-      e.stopPropagation();
-      const startX = e.clientX;
-      const base: ColumnSizingState = {};
-      leaf.forEach((c, i) => {
-        base[c.id] = widths[i];
-      });
-      const target = leaf[colIdx].id;
-      const move = (ev: MouseEvent) => {
-        setSizing({ ...base, [target]: Math.max(MIN_COL, base[target] + ev.clientX - startX) });
-      };
-      const up = () => {
-        window.removeEventListener('mousemove', move);
-        window.removeEventListener('mouseup', up);
-      };
-      window.addEventListener('mousemove', move);
-      window.addEventListener('mouseup', up);
-    },
-    // leaf and widths change every render; the handler only needs this render's values.
-    [leaf, widths.join(',')],
+export function DataTable<T>({ id, data, columns, getRowId, onRowClick, initialSort, empty, toolbar, groupOrder, height }: Props<T>) {
+  const scheme = useComputedColorScheme('dark', { getInitialValueInEffect: true });
+  const theme = useMemo(
+    () =>
+      themeQuartz.withPart(scheme === 'dark' ? colorSchemeDark : colorSchemeLight).withParams({
+        fontFamily: 'inherit',
+        fontSize: 12,
+        headerFontSize: 12,
+        headerFontWeight: 700,
+        backgroundColor: 'var(--mantine-color-body)',
+        foregroundColor: 'var(--mantine-color-text)',
+        borderColor: 'var(--mantine-color-default-border)',
+        headerBackgroundColor: 'var(--mantine-color-body)',
+        rowHoverColor: 'var(--mantine-color-default-hover)',
+        accentColor: 'var(--mantine-primary-color-filled)',
+        wrapperBorderRadius: 8,
+        rowHeight: 36,
+        headerHeight: 34,
+        cellHorizontalPadding: 8,
+      }),
+    [scheme],
   );
 
-  const moveColumn = (from: string, to: string) => {
-    if (from === to) return;
-    const next = order.filter((c) => c !== from);
-    next.splice(next.indexOf(to), 0, from);
-    setOrder(next);
+  // The renderers read the latest columns, so a parent re-rendering with new closures never remounts cells.
+  const colsRef = useRef(columns);
+  colsRef.current = columns;
+  const byId = useMemo(() => new Map(columns.map((c) => [c.id, c])), [columns]);
+
+  const apiRef = useRef<GridApi<T> | null>(null);
+  const fitRef = useRef(true);
+  const storedRef = useRef<Stored | null>(null);
+  if (storedRef.current === null) storedRef.current = readStored(id);
+  const [visible, setVisible] = useState<Set<string>>(() => {
+    const hidden = new Map((storedRef.current?.state ?? []).map((s) => [s.colId, Boolean(s.hide)]));
+    return new Set(columns.filter((c) => !(hidden.has(c.id) ? hidden.get(c.id) : !c.defaultVisible)).map((c) => c.id));
+  });
+
+  // Rows are keyed by getRowId, with a counter added to a repeated key, so the grid always has distinct ids.
+  const rowIds = useMemo(() => {
+    const ids = new WeakMap<object, string>();
+    const seen = new Map<string, number>();
+    data.forEach((row, i) => {
+      const base = getRowId ? getRowId(row) : String(i);
+      const n = seen.get(base) ?? 0;
+      seen.set(base, n + 1);
+      ids.set(row as object, n === 0 ? base : `${base}#${n}`);
+    });
+    return ids;
+  }, [data, getRowId]);
+
+  const sample = data[0];
+  const colKey = columns.map((c) => `${c.id}:${c.label}:${valueType(c, sample)}`).join('|');
+  // Deliberately keyed by colKey: the grid's column definitions only change when the set of columns does.
+  const colDefs = useMemo<ColDef<T>[]>(
+    () =>
+      colsRef.current.map((c) => {
+        const kind = valueType(c, sample);
+        const right = c.align === 'right';
+        return {
+          colId: c.id,
+          headerName: c.label,
+          valueGetter: (p) => (p.data ? c.accessor(p.data) : undefined),
+          cellRenderer: (p: ICellRendererParams<T>) => {
+            const cur = colsRef.current.find((x) => x.id === c.id);
+            if (!p.data || !cur) return null;
+            return (
+              <div title={cur.title?.(p.data)} style={{ display: 'flex', alignItems: 'center', height: '100%', minWidth: 0 }}>
+                <div style={{ minWidth: 0, maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{cur.render(p.data)}</div>
+              </div>
+            );
+          },
+          hide: !c.defaultVisible,
+          flex: c.fixed ? undefined : c.width,
+          width: c.fixed ? c.width : undefined,
+          minWidth: c.fixed ? c.width : minWidth(c),
+          maxWidth: c.fixed ? c.width : undefined,
+          resizable: !c.fixed,
+          sortable: !c.fixed,
+          filter: c.fixed ? false : kind === 'number' ? 'agNumberColumnFilter' : 'agTextColumnFilter',
+          filterValueGetter: kind === 'boolean' ? (p) => (p.data && c.accessor(p.data) ? 'yes' : 'no') : undefined,
+          suppressHeaderFilterButton: c.fixed,
+          pinned: c.pinRight ? 'right' : undefined,
+          lockPinned: c.pinRight,
+          suppressMovable: c.fixed,
+          headerClass: right ? 'ag-right-aligned-header' : undefined,
+          cellClass: right ? 'ag-right-aligned-cell' : undefined,
+          sort: initialSort?.find((s) => s.id === c.id) ? (initialSort.find((s) => s.id === c.id)?.desc ? 'desc' : 'asc') : undefined,
+        } satisfies ColDef<T>;
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [colKey],
+  );
+
+  // The top scrollbar copies the place and size of the grid's own sideways scrollbar (the middle columns,
+  // not the pinned ones), and only shows when the columns are wider than the table.
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const topRef = useRef<HTMLDivElement>(null);
+  const [topBar, setTopBar] = useState({ show: false, left: 0, width: 0, content: 0 });
+  const gridViewport = () => wrapRef.current?.querySelector<HTMLElement>('.ag-grid-viewport') ?? null;
+  // Whichever bar the operator moves owns the sideways scroll until it has been still for a moment; the
+  // other only follows. Without this each bar's (late) scroll event pulls the other back, and the
+  // columns flick between two places.
+  const scrollOwner = useRef<{ who: 'top' | 'grid' | null; timer: number }>({ who: null, timer: 0 });
+  const claimScroll = (who: 'top' | 'grid') => {
+    const o = scrollOwner.current;
+    if (o.who && o.who !== who) return false;
+    o.who = who;
+    window.clearTimeout(o.timer);
+    o.timer = window.setTimeout(() => (o.who = null), 150);
+    return true;
+  };
+  const measureTopBar = useCallback(() => {
+    // After the grid has laid the columns out.
+    requestAnimationFrame(() => {
+      const wrap = wrapRef.current;
+      const vp = wrap?.querySelector<HTMLElement>('.ag-body-horizontal-scroll-viewport');
+      if (!wrap || !vp) return;
+      const next = {
+        show: vp.scrollWidth > vp.clientWidth + 1,
+        left: Math.round(vp.getBoundingClientRect().left - wrap.getBoundingClientRect().left),
+        width: vp.clientWidth,
+        content: vp.scrollWidth,
+      };
+      setTopBar((cur) => (cur.show === next.show && cur.left === next.left && cur.width === next.width && cur.content === next.content ? cur : next));
+      if (topRef.current && !scrollOwner.current.who) topRef.current.scrollLeft = vp.scrollLeft;
+    });
+  }, []);
+
+  // The bottom scrollbar narrows when the rows grow a vertical scrollbar; keep the top one the same size.
+  useEffect(() => {
+    const vp = wrapRef.current?.querySelector('.ag-body-horizontal-scroll-viewport');
+    if (!vp) return;
+    const ro = new ResizeObserver(measureTopBar);
+    ro.observe(vp);
+    return () => ro.disconnect();
+  }, [measureTopBar, topBar.show]);
+
+  /** Remembers the layout and updates the Columns picker; called after every change the grid reports. */
+  const sync = useCallback(() => {
+    const api = apiRef.current;
+    if (!api) return;
+    const state = api.getColumnState();
+    setVisible(new Set(state.filter((s) => !s.hide).map((s) => s.colId)));
+    writeStored(id, { v: STORE_VERSION, fit: fitRef.current, state });
+  }, [id]);
+
+  /** Turns the shared-width layout into exact widths (what is on screen now), once the operator sizes a column by hand. */
+  const freezeWidths = useCallback(() => {
+    const api = apiRef.current;
+    if (!api || !fitRef.current) return;
+    fitRef.current = false;
+    api.applyColumnState({ state: api.getColumnState().filter((s) => !s.hide).map((s) => ({ colId: s.colId, flex: null, width: s.width })) });
+  }, []);
+
+  const onGridReady = useCallback(
+    (e: GridReadyEvent<T>) => {
+      apiRef.current = e.api;
+      const stored = storedRef.current;
+      if (stored) {
+        // Saved layout, merged with the columns that exist now: new columns start as defaults, gone ones are dropped.
+        const known = new Set(colsRef.current.map((c) => c.id));
+        const kept = stored.state.filter((s) => known.has(s.colId));
+        const have = new Set(kept.map((s) => s.colId));
+        const added = colsRef.current.filter((c) => !have.has(c.id)).map((c) => startState(c, stored.fit));
+        fitRef.current = stored.fit;
+        e.api.applyColumnState({ state: [...kept, ...added], applyOrder: true });
+      }
+      setVisible(new Set(e.api.getColumnState().filter((s) => !s.hide).map((s) => s.colId)));
+    },
+    [],
+  );
+
+  // Redraw the cells when the parent hands over new columns (new closures), without rebuilding the grid.
+  useEffect(() => {
+    apiRef.current?.refreshCells({ force: true });
+  }, [columns]);
+
+  /** How a column that is being turned on takes its width: a share of the table, or its own width once the operator has sized columns by hand. */
+  const shownWidth = (c: DataColumn<T>): Partial<ColumnState> => (fitRef.current && !c.fixed ? { flex: c.width } : { flex: null, width: c.width });
+
+  const setColumnVisible = (colId: string, show: boolean) => {
+    const c = byId.get(colId);
+    const api = apiRef.current;
+    if (!c || !api) return;
+    api.applyColumnState({ state: [{ colId, hide: !show, ...(show ? shownWidth(c) : {}) }] });
+    if (show) {
+      // A new column is added on the right; bring it into view and flash it, so turning it on visibly does something.
+      api.ensureColumnVisible(colId);
+      api.flashCells({ columns: [colId] });
+    }
+    sync();
   };
 
+  const showAll = () => {
+    apiRef.current?.applyColumnState({ state: columns.map((c) => ({ colId: c.id, hide: false, ...(visible.has(c.id) ? {} : shownWidth(c)) })) });
+    sync();
+  };
+
+  /** Only the default columns, sharing the width (order, pins and sort are left as they are). */
+  const defaults = () => {
+    fitRef.current = true;
+    apiRef.current?.applyColumnState({ state: columns.map((c) => ({ ...startState(c, true), sort: undefined })) });
+    sync();
+  };
+
+  /** Everything back to how the table first looked: columns, order, widths, pinning and sort. */
   const reset = () => {
-    setVisibility(defaults);
-    setOrder(ids);
-    setSizing({});
-    setSorting(initialSort ?? []);
+    fitRef.current = true;
+    apiRef.current?.applyColumnState({
+      state: columns.map((c) => ({ ...startState(c, true), sort: initialSort?.find((s) => s.id === c.id) ? (initialSort.find((s) => s.id === c.id)?.desc ? 'desc' : 'asc') : null })),
+      applyOrder: true,
+    });
+    apiRef.current?.setFilterModel(null);
+    sync();
   };
 
-  const rows = table.getRowModel().rows;
+  const groups = useMemo(() => {
+    const names: string[] = [];
+    for (const c of columns) if (c.group && !names.includes(c.group)) names.push(c.group);
+    const ordered = [...(groupOrder ?? []).filter((n) => names.includes(n)), ...names.filter((n) => !(groupOrder ?? []).includes(n))];
+    const pickable = columns.filter((c) => !c.fixed);
+    if (ordered.length === 0) return [{ name: '', items: pickable }];
+    return ordered.map((name) => ({ name, items: pickable.filter((c) => c.group === name) })).concat(pickable.some((c) => !c.group) ? [{ name: 'Other', items: pickable.filter((c) => !c.group) }] : []);
+  }, [columns, groupOrder]);
+  const pickable = columns.filter((c) => !c.fixed);
+  const shown = pickable.filter((c) => visible.has(c.id)).length;
+  const wide = groups.length > 1;
+
+  const gridStyle = height ? { height } : undefined;
 
   return (
     <Stack gap="xs">
       <Group justify="space-between" gap="xs" wrap="wrap">
         <div>{toolbar}</div>
-        <Popover width={260} position="bottom-end" withArrow shadow="md">
+        <Popover width={wide ? Math.min(660, 190 * groups.length) : 380} position="bottom-end" withArrow shadow="md" keepMounted={false}>
           <Popover.Target>
-            <Button size="compact-xs" variant="light" leftSection={<IconColumns3 size={14} />} aria-label="Columns">
-              Columns
+            <Button size="compact-xs" variant="light" leftSection={<IconColumns3 size={14} />}>
+              Columns ({shown}/{pickable.length})
             </Button>
           </Popover.Target>
           <Popover.Dropdown>
-            <Stack gap={6}>
-              <Group justify="space-between">
+            <Stack gap="xs">
+              <Group justify="space-between" gap="xs" wrap="nowrap">
                 <Text size="xs" fw={700}>
                   Show columns
                 </Text>
-                <Button size="compact-xs" variant="subtle" leftSection={<IconRestore size={12} />} onClick={reset}>
-                  Reset columns
-                </Button>
+                <Group gap={2} wrap="nowrap">
+                  <Button size="compact-xs" variant="subtle" onClick={showAll}>
+                    Show all
+                  </Button>
+                  <Button size="compact-xs" variant="subtle" onClick={defaults}>
+                    Defaults
+                  </Button>
+                  <Button size="compact-xs" variant="subtle" leftSection={<IconRestore size={12} />} onClick={reset}>
+                    Reset layout
+                  </Button>
+                </Group>
               </Group>
-              <ScrollArea.Autosize mah={320} offsetScrollbars>
-                <Stack gap={4}>
-                  {order.map((cid) => {
-                    const col = table.getColumn(cid);
-                    if (!col) return null;
-                    return (
+              <SimpleGrid cols={wide ? groups.length : pickable.length > 8 ? 2 : 1} spacing="md" verticalSpacing="xs">
+                {groups.map((g) => (
+                  <Stack key={g.name || 'all'} gap={4} align="flex-start">
+                    {g.name && (
+                      <Text size="xs" fw={700} c="dimmed" tt="uppercase">
+                        {g.name}
+                      </Text>
+                    )}
+                    {g.items.map((c) => (
                       <Checkbox
-                        key={cid}
+                        key={c.id}
                         size="xs"
-                        label={col.columnDef.meta?.label ?? cid}
-                        checked={col.getIsVisible()}
-                        onChange={(e) => col.toggleVisibility(e.currentTarget.checked)}
+                        label={c.label}
+                        checked={visible.has(c.id)}
+                        onChange={(e) => setColumnVisible(c.id, e.currentTarget.checked)}
                       />
-                    );
-                  })}
-                </Stack>
-              </ScrollArea.Autosize>
+                    ))}
+                  </Stack>
+                ))}
+              </SimpleGrid>
             </Stack>
           </Popover.Dropdown>
         </Popover>
       </Group>
 
-      <div ref={wrapRef} data-testid={`table-${id}`} style={{ overflowX: 'auto', width: '100%' }}>
-        <table
-          style={{ tableLayout: 'fixed', width: tableWidth, borderCollapse: 'collapse', fontSize: 'var(--mantine-font-size-xs)' }}
-          className="aegis-data-table"
+      <div data-testid={`table-${id}`} className="aegis-grid" ref={wrapRef}>
+        {/* A second sideways scrollbar above the header, moving with the grid's own one at the bottom. */}
+        <div
+          ref={topRef}
+          className="aegis-grid-topscroll"
+          aria-hidden
+          onScroll={(e) => {
+            // Scroll the grid's own viewport: AG Grid moves its bottom scrollbar from it (a scroll set on the
+            // bottom scrollbar itself is ignored while the viewport is in control).
+            if (!claimScroll('top')) return;
+            const gv = gridViewport();
+            if (gv && Math.abs(gv.scrollLeft - e.currentTarget.scrollLeft) > 1) gv.scrollLeft = e.currentTarget.scrollLeft;
+          }}
+          style={{ display: topBar.show ? 'block' : 'none', marginLeft: topBar.left, width: topBar.width }}
         >
-          <colgroup>
-            {leaf.map((c, i) => (
-              <col key={c.id} style={{ width: widths[i] }} />
-            ))}
-          </colgroup>
-          <thead>
-            <tr>
-              {table.getHeaderGroups()[0]?.headers.map((h, i) => {
-                const meta = h.column.columnDef.meta;
-                const sorted = h.column.getIsSorted();
-                return (
-                  <th
-                    key={h.id}
-                    draggable
-                    onDragStart={() => setDragId(h.column.id)}
-                    onDragOver={(e) => dragId && e.preventDefault()}
-                    onDrop={() => {
-                      if (dragId) moveColumn(dragId, h.column.id);
-                      setDragId(null);
-                    }}
-                    onDragEnd={() => setDragId(null)}
-                    onClick={h.column.getToggleSortingHandler()}
-                    title={`${meta?.label ?? h.id}: click to sort, drag to move`}
-                    style={{
-                      position: 'relative',
-                      textAlign: meta?.align ?? 'left',
-                      padding: '6px 8px',
-                      cursor: 'pointer',
-                      userSelect: 'none',
-                      whiteSpace: 'nowrap',
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      borderBottom: '1px solid var(--mantine-color-default-border)',
-                      opacity: dragId === h.column.id ? 0.5 : 1,
-                    }}
-                  >
-                    <span style={{ fontWeight: 700 }}>{meta?.label ?? h.id}</span>
-                    {sorted === 'asc' && <IconArrowUp size={12} style={{ verticalAlign: 'middle', marginLeft: 2 }} />}
-                    {sorted === 'desc' && <IconArrowDown size={12} style={{ verticalAlign: 'middle', marginLeft: 2 }} />}
-                    <div
-                      role="separator"
-                      aria-label={`Resize ${meta?.label ?? h.id}`}
-                      draggable={false}
-                      onClick={(e) => e.stopPropagation()}
-                      onMouseDown={(e) => startResize(e, i)}
-                      style={{ position: 'absolute', top: 0, right: 0, width: 6, height: '100%', cursor: 'col-resize' }}
-                    />
-                  </th>
-                );
-              })}
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((row) => (
-              <tr
-                key={row.id}
-                onClick={onRowClick ? () => onRowClick(row.original) : undefined}
-                className="aegis-data-row"
-                style={{ cursor: onRowClick ? 'pointer' : undefined, borderBottom: '1px solid var(--mantine-color-default-border)' }}
-              >
-                {row.getVisibleCells().map((cell) => {
-                  const meta = cell.column.columnDef.meta;
-                  return (
-                    <td
-                      key={cell.id}
-                      title={meta?.title?.(row.original)}
-                      style={{
-                        padding: '5px 8px',
-                        textAlign: meta?.align ?? 'left',
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
-                      }}
-                    >
-                      {flexRender(cell.column.columnDef.cell, cell.getContext())}
-                    </td>
-                  );
-                })}
-              </tr>
-            ))}
-            {rows.length === 0 && (
-              <tr>
-                <td colSpan={Math.max(leaf.length, 1)} style={{ padding: 12 }}>
-                  {empty ?? <Text size="sm" c="dimmed">Nothing to show.</Text>}
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
+          <div style={{ width: topBar.content, height: 1 }} />
+        </div>
+        <div style={gridStyle}>
+        <AgGridReact<T>
+          theme={theme}
+          rowData={data}
+          columnDefs={colDefs}
+          domLayout={height ? 'normal' : 'autoHeight'}
+          getRowId={(p) => rowIds.get(p.data as object) ?? String(p.data)}
+          onGridReady={onGridReady}
+          onColumnMoved={(e) => e.finished && sync()}
+          onColumnVisible={sync}
+          onColumnPinned={sync}
+          onSortChanged={sync}
+          onColumnResized={(e) => {
+            if (!e.finished || !e.column) return;
+            // A hand-made resize (or double-click auto-fit) turns the shared-width layout into exact widths.
+            if (e.source === 'uiColumnResized' || e.source === 'autosizeColumns') freezeWidths();
+            if (e.source !== 'flex') sync();
+            measureTopBar();
+          }}
+          onCellClicked={(e) => {
+            const c = e.colDef.colId ? byId.get(e.colDef.colId) : undefined;
+            if (onRowClick && e.data && !c?.pinRight) onRowClick(e.data);
+          }}
+          onBodyScroll={(e) => {
+            if (e.direction !== 'horizontal' || !claimScroll('grid')) return;
+            if (topRef.current && Math.abs(topRef.current.scrollLeft - e.left) > 1) topRef.current.scrollLeft = e.left;
+          }}
+          onDisplayedColumnsChanged={measureTopBar}
+          onGridSizeChanged={measureTopBar}
+          onFirstDataRendered={measureTopBar}
+          suppressDragLeaveHidesColumns
+          suppressColumnVirtualisation
+          suppressCellFocus
+          animateRows={false}
+          tooltipShowDelay={500}
+          noRowsOverlayComponent={() => <>{empty ?? <Text size="sm" c="dimmed">Nothing to show.</Text>}</>}
+          rowStyle={onRowClick ? { cursor: 'pointer' } : undefined}
+          defaultColDef={DEFAULT_COL_DEF}
+        />
+        </div>
       </div>
     </Stack>
   );

@@ -82,6 +82,8 @@ function aegisConfig(s: State): string {
       default_kind: 'pow-argon2id',
       pow: { argon2_bits: 2, wasm_fallback: 'reject' },
       automation: { mode: 'observe' },
+      interaction: { mode: 'observe' },
+      self_test: true, // <path_prefix>/test, for trying the ladder's steps
       token: { signing_keys_file: path.join(s.dir, 'keys.json') },
     },
     events: { record_requests: true },

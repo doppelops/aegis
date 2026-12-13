@@ -134,6 +134,85 @@ The feeds alone add `+15`, tag requests `feed:datacenter`, and mark their events
 
 With an ASN database (`identity.geoip`), events also carry `asn_org`, and a behavior bucket with `scope: asn` counts a scraper that changes address within one network.
 
+
+### What the challenge page checks
+
+When a visitor solves a proof-of-work challenge, two optional checks look at the answer. Both are `off`
+by default; `observe` lets every visitor through and only counts and marks what it saw (Console:
+**Protection → Scoring & challenges**; Events show `auto (observed)` or `input (observed)`).
+
+```yaml
+challenge:
+  automation:  { mode: observe }   # stock automation tools that say so (navigator.webdriver, HeadlessChrome, driver variables)
+  interaction: { mode: observe }   # input that a script faked while the page worked
+```
+
+`challenge.interaction` only counts positive evidence of faked input: events sent by a script
+(`untrusted_events`, 100), six mouse moves in a row with the same step (`robotic_path`, 40), key presses
+or taps at machine-exact intervals (`metronome_timing`, 40), input in the first 50 ms (`instant_input`,
+20), a report copied from another challenge (`nonce_mismatch`, 80). The page solves itself in a few seconds, so most real visitors touch nothing; that, keyboard-only
+and screen-reader use, touch screens and background tabs all score 0. A careful bot that sends no input
+passes too: this raises the cost of lazy automation, it does not prove anything.
+
+What the page sends: the first 8 characters of the challenge nonce, a count of scripted events, and up
+to three yes/no flags. It never sends where the pointer was, which keys were pressed, timings, text, or
+anything about the person, and Aegis stores nothing beyond the tags on the event. The report travels with
+the single-use answer, so it cannot be reused for another challenge.
+
+### The challenge ladder: press and hold
+
+Instead of letting a flagged visitor through (`observe`) or refusing them (`enforce`, automation only),
+a check can send them one step up: `mode: step_up` (Console: **Hold**). They get no pass yet, but a page
+with one button, "Press and hold", which they hold for `challenge.step_up.hold_ms` (default 2 s). Holding
+Space or Enter on it works too, and a screen reader's click counts the time down by itself. During the
+hold the page does a second, small proof of work (`hold_bits`, default 16).
+
+```yaml
+challenge:
+  automation:  { mode: step_up }
+  interaction: { mode: step_up }   # never refuses on its own: client-side evidence is not proof
+  step_up:     { hold_ms: 2000, hold_bits: 16 }
+```
+
+Aegis checks the hold on its own clock (no answer before `hold_ms` has passed since the step was issued),
+and that the press came from real input: a scripted press, a report from another challenge or no press
+at all fails with `hold:not_held` (403, the visitor can reload and start again). On the hold step the
+checks run again but only note what they see (`navigator.webdriver` stays true for a driven browser); a
+check in `enforce` still refuses. Events show `auto (hold asked)` or `input (hold asked)` when a visitor
+is sent to the step, and `passed hold` when they pass it. The step always uses Aegis's built-in page,
+also when you set custom challenge templates, so the button is always there.
+
+A browser driven by a careful bot can hold the button too: the step costs bots time and work, and
+gives real people a way through instead of a 403.
+
+### After a failed hold: the code step
+
+A hold that was faked or not held long enough leads to a code step (`challenge.step_up.code`, default
+`digits`; `off` refuses with 403 instead). The visitor sees six digits in a distorted picture that Aegis
+draws itself, and a recording of the same digits for anyone who cannot see it, and types them in. The
+page needs no JavaScript. A wrong code shows a new one, up to `code_attempts` (default 3), then 403.
+Reloading the page shows a new code. Events show `wrong code` and `passed code`.
+
+```yaml
+challenge:
+  step_up: { code: digits, code_attempts: 3 }
+```
+
+Aegis keeps only a keyed hash of the answer in the signed challenge, so the page and its token never
+reveal the digits. Text and speech readers can solve a code like this: it costs bots more and gives
+people a last way through before a 403, it proves nothing. A program built on Aegis can add its own code
+step (see ARCHITECTURE.md, "Building Aegis with plugins"). To try it, open `<path_prefix>/test?kind=code`.
+
+**Straight to the code.** The hold stops careless bots, but a careful script can wait and report a held
+press. With `challenge.step_up.first: code` a visitor a check sends on skips the hold and gets the code at
+once (it needs `code` not `off`). Events then show `code asked` instead of `hold asked`. In the Console:
+Protection, Scoring & challenges, Extra step, First step.
+
+```yaml
+challenge:
+  step_up: { first: code, code: digits }
+```
+
 ---
 
 ## 5. Anubis `botPolicies.yaml` compatibility

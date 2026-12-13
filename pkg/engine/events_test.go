@@ -3,6 +3,7 @@ package engine_test
 import (
 	"context"
 	"errors"
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -183,8 +184,13 @@ func TestNilEventBusIsNoop(t *testing.T) {
 
 func TestEventBusDropsRequestDetailsUnlessAsked(t *testing.T) {
 	sent := engine.Event{Kind: engine.EventRequestAllowed, Method: "GET", Path: "/hello", UserAgent: "curl/8.5", Referer: "https://example.net/a",
-		StatusCode: 200, LatencyMs: 5, ResponseBytes: 9, ContentType: "text/html"}
-	bare := engine.Event{Kind: engine.EventRequestAllowed}
+		StatusCode: 200, LatencyMs: 5, ResponseBytes: 9, ContentType: "text/html",
+		HTTPProto: "HTTP/2.0", MCPMethod: "tools/call", MCPTool: "search_deals", AcceptLanguage: "en-US", SecFetchSite: "cross-site", SecFetchMode: "cors",
+		RequestBytes: 42, TLSSNI: "app.example.com",
+		// How the request was judged and routed carries nothing about the visitor, so it is always kept.
+		Profile: "shop", Protocol: "mcp", Verified: true, VerifiedCaller: "web_bot_auth:acme", Tags: []string{"feed:datacenter", "web_bot_auth:verified"}, PassTier: engine.ActionPoW}
+	// What an event keeps when request details are not recorded: only the always-safe fields.
+	bare := engine.Event{Kind: engine.EventRequestAllowed, Profile: sent.Profile, Protocol: sent.Protocol, Verified: true, VerifiedCaller: sent.VerifiedCaller, Tags: sent.Tags, PassTier: sent.PassTier}
 	for _, keep := range []bool{false, true} {
 		synctest.Test(t, func(t *testing.T) {
 			sink := &recSink{}
@@ -199,7 +205,7 @@ func TestEventBusDropsRequestDetailsUnlessAsked(t *testing.T) {
 			if keep {
 				want = sent
 			}
-			if len(sink.got) != 1 || sink.got[0] != want {
+			if len(sink.got) != 1 || !reflect.DeepEqual(sink.got[0], want) {
 				t.Errorf("keep=%v: got %+v, want one event %+v (request and response details kept only when asked)", keep, sink.got, want)
 			}
 		})

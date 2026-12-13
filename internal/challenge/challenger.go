@@ -61,8 +61,26 @@ type challengePayload struct {
 	Parallelism int    `json:"p,omitempty"`
 	Fallback    string `json:"fb,omitempty"` // what a browser without WebAssembly may do instead
 	// FallbackDiff is the SHA-256 bits a fallback answer needs; Difficulty counts Argon2id bits.
-	FallbackDiff int `json:"fd,omitempty"`
+	FallbackDiff int  `json:"fd,omitempty"`
 	Test         bool `json:"st,omitempty"` // issued by the self-test address
+	// CheckData holds each VerifyCheck's PageData value by check name; absent when no check sent one.
+	CheckData map[string]string `json:"x,omitempty"`
+	// Set only on a step of the challenge ladder (see stepup.go), so first challenges are unchanged.
+	Step     string `json:"sp,omitempty"`
+	HoldMS   int    `json:"hm,omitempty"`
+	IssuedAt int64  `json:"ia,omitempty"` // Unix milliseconds
+	// TestStep (self-test only) is the ladder step the answer goes on to whatever the checks see.
+	TestStep string `json:"ts,omitempty"`
+	// On the code step: which registered step made the code, how many codes came before, and keyed
+	// hashes of the right answer and any decoys (codestep.go). AnswerHash is empty on the ticket.
+	CodeKind    string   `json:"ck,omitempty"`
+	TicketNonce string   `json:"tn,omitempty"` // the ticket this code came from: one answer per ticket
+	Attempt     int      `json:"at,omitempty"`
+	AnswerHash  string   `json:"ah,omitempty"`
+	DecoyHashes []string `json:"dh,omitempty"`
+	key         []byte   // the key that verified this payload (openPayload), for AnswerHash
+	// ClearedBits is what the first answer cleared, so a pass through a step clears no less.
+	ClearedBits int `json:"cb,omitempty"`
 }
 
 // algOK reports whether the payload names an algorithm this server can verify, with sane parameters.
@@ -89,8 +107,15 @@ func (p challengePayload) fallbackOK() bool {
 const maxPassBits = 64
 
 // clearedTier is the tier a pass for this challenge records.
+// selfTest reports an answer to a self-test challenge whose token fully checked out (key is set only
+// then), so a refusal is the operator's own test and never counts against the address.
+func (p challengePayload) selfTest() bool { return p.Test && p.key != nil }
+
 func (p challengePayload) clearedTier() string {
-	if p.Test {
+	switch {
+	case p.Test && p.Step != "":
+		return engine.SelfTestTierPrefix + p.Step // the self-test page tells a hold pass from a plain one
+	case p.Test:
 		return engine.SelfTestTierPrefix + string(p.Kind)
 	}
 	return string(p.Kind)
@@ -103,6 +128,8 @@ func (p challengePayload) clearedBits(fallback bool) int {
 	switch {
 	case p.Kind != engine.ActionPoW:
 		return 0
+	case p.Step != "":
+		return max(p.Difficulty, p.ClearedBits)
 	case p.Alg != algArgon2id:
 		return p.Difficulty
 	case fallback && p.FallbackDiff < maxFallbackBits:
@@ -126,6 +153,8 @@ type Challenger struct {
 	// heavy holds one slot per heavy proof-of-work check allowed to run at once.
 	heavy   atomic.Pointer[chan struct{}]
 	limiter verifyLimiter
+	// checks run on every accepted answer, in order; the built-in automation check is first.
+	checks atomic.Pointer[[]engine.VerifyCheck]
 }
 
 // NewChallenger wires a Challenger around codec's keys (and clock) and the /verify spent-nonce cache.
@@ -135,6 +164,11 @@ func NewChallenger(codec *HS256Codec, nonces *NonceCache, metrics *telemetry.Met
 	c.SetConfig(cfg)
 	c.redirect.Store(&redirectConfig{})
 	c.pages.Store(&defaultPages)
+	builtin := []engine.VerifyCheck{
+		automationCheck{cfg: func() config.AutomationCheckConfig { return c.cfg.Load().Automation }, metrics: metrics},
+		interactionCheck{cfg: func() config.InteractionCheckConfig { return c.cfg.Load().Interaction }, metrics: metrics},
+	}
+	c.checks.Store(&builtin)
 	return c
 }
 
@@ -196,7 +230,7 @@ func (c *Challenger) sealChallenge(cfg *config.ChallengeConfig, meta engine.Requ
 	bind, _ := BindingKey(meta, cfg.Token.BindFields)
 	p := challengePayload{
 		Nonce: rand.Text(), EXP: c.codec.clock.Now().Add(cfg.ChallengeTTL.Duration()).Unix(), Kind: dec.Action,
-		Difficulty: difficultyFor(cfg, dec), Next: next, Test: dec.SelfTest,
+		Difficulty: difficultyFor(cfg, dec), Next: next, Test: dec.SelfTest, CheckData: c.checkData(meta, dec), TestStep: testStep(dec),
 	}
 	if usesArgon2id(cfg, dec) {
 		p.Alg, p.Fallback = algArgon2id, cfg.PoW.WasmFallback
@@ -227,14 +261,17 @@ func difficultyFor(cfg *config.ChallengeConfig, dec engine.Decision) int {
 // Verify checks a submission's signature, expiry, binding, rate limit and PoW, spends its nonce, and mints a pass.
 func (c *Challenger) Verify(w http.ResponseWriter, r *http.Request, meta engine.RequestMeta) engine.VerifyResult {
 	w.Header().Set("Cache-Control", noStore)
+	if r.Method == http.MethodGet && r.URL.Query().Get(stepParam) != "" {
+		return c.serveStep(w, r, meta)
+	}
 	now, cfg := c.codec.clock.Now(), c.cfg.Load()
 	bind, strong := BindingKey(meta, cfg.Token.BindFields)
 	p, status, reason := c.redeem(w, r, meta.ClientIP, bind, now)
-	var detected string
+	var observed string
 	if status == 0 {
-		var reject bool
-		if detected, reject = c.checkAutomation(r, cfg.Automation, p.Kind); reject {
-			status, reason = http.StatusForbidden, "automation:"+detected
+		var stepUp string
+		if status, reason, observed, stepUp = c.judge(r, meta, p, now); stepUp != "" {
+			return c.issueStep(w, r, cfg, p, bind, stepUp, now)
 		}
 	}
 	claims := engine.TokenClaims{TokenID: rand.Text(), IssuedAt: now, ExpiresAt: now.Add(cfg.Token.TTL.Duration()), ClearedTier: p.clearedTier(), Difficulty: p.clearedBits(wantsFallback(r))}
@@ -247,7 +284,7 @@ func (c *Challenger) Verify(w http.ResponseWriter, r *http.Request, meta engine.
 	}
 	if status != 0 {
 		http.Error(w, http.StatusText(status), status)
-		return engine.VerifyResult{Status: status, Reason: reason, At: now}
+		return engine.VerifyResult{Status: status, Reason: reason, At: now, SelfTest: p.selfTest()}
 	}
 	if !strong {
 		c.metrics.IncTokenWeakBinding()
@@ -273,14 +310,18 @@ func (c *Challenger) Verify(w http.ResponseWriter, r *http.Request, meta engine.
 		w.Header().Set("Location", p.Next)
 		w.WriteHeader(status)
 	}
-	return engine.VerifyResult{Status: status, Solved: true, Reason: solvedReason(p, fallback, detected), TokenID: claims.TokenID, At: now, SelfTest: p.Test}
+	return engine.VerifyResult{Status: status, Solved: true, Reason: solvedReason(p, fallback, observed), TokenID: claims.TokenID, At: now, SelfTest: p.Test}
 }
 
-// solvedReason is what event history shows for a pass. An automation sighting outranks a fallback note.
-func solvedReason(p challengePayload, fallback bool, detected string) string {
+// solvedReason is what event history shows for a pass. A check's sighting outranks a fallback note.
+func solvedReason(p challengePayload, fallback bool, observed string) string {
 	switch {
-	case detected != "":
-		return "automation-observed:" + detected // let through, but visible
+	case p.Step != "" && observed != "":
+		return "stepup:" + p.Step + "; " + observed
+	case p.Step != "":
+		return "stepup:" + p.Step // a pass through a ladder step: stepup:hold or stepup:code
+	case observed != "":
+		return observed // let through, but visible
 	case fallback:
 		return "pow-fallback:" + p.Fallback
 	}
@@ -357,8 +398,11 @@ func (c *Challenger) checkFallback(p challengePayload, solution string) (int, st
 // signed challenge can never make the server run more than one of them. A free slot is taken before
 // that, so a visitor turned away by a busy server can send the same answer again.
 func (c *Challenger) checkAndSpend(p challengePayload, solution string) (int, string) {
-	if p.Kind != engine.ActionPoW {
+	switch {
+	case p.Kind != engine.ActionPoW:
 		return spendIn(c.unproven, p)
+	case p.Step == stepCode: // no proof of work: the code is the answer (judgeCode)
+		return c.spend(p)
 	}
 	v, ok := verifierFor(p.Alg)
 	if !ok {
@@ -421,6 +465,7 @@ func (c *Challenger) openPayload(token, bind string, now time.Time) (challengePa
 	case subtle.ConstantTimeCompare([]byte(p.BH), []byte(bindHash(key, bind))) != 1:
 		return p, string(engine.TokenBindingMismatch)
 	}
+	p.key = key
 	return p, ""
 }
 

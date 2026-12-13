@@ -105,7 +105,7 @@ export function DecisionsPage({ decisions, writable, scopes, onRefresh, onExport
           </ActionIcon>
         </span>
       </Tooltip>
-    ), { defaultVisible: true, width: 56, fixed: true }),
+    ), { defaultVisible: true, width: 76, fixed: true, pinRight: true }),
   ];
 
   return (

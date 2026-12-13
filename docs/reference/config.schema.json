@@ -161,7 +161,7 @@
           "description": "Checks for automated browsers (Playwright, Puppeteer, Selenium) when a proof-of-work answer arrives.",
           "properties": {
             "mode": {
-              "description": "off (default), observe (let them through, but count them and mark the event) or enforce (refuse the answer). Only catches tools that do not hide.",
+              "description": "off (default), observe (let them through, but count them and mark the event), step_up (ask them to press and hold a button, see step_up) or enforce (refuse the answer). Only catches tools that do not hide.",
               "type": "string"
             },
             "threshold": {
@@ -202,6 +202,21 @@
           "description": "Challenge delivery mode: inline or redirect.",
           "type": "string"
         },
+        "interaction": {
+          "additionalProperties": false,
+          "description": "Checks how the challenge page was used for signs of faked input (scripted events, robotic movement or timing). Never collects where the pointer was, which keys were pressed, or anything about the person.",
+          "properties": {
+            "mode": {
+              "description": "off (default), observe (let them through, but count them and mark the event) or step_up (ask them to press and hold a button, see step_up). Client-side evidence never refuses on its own.",
+              "type": "string"
+            },
+            "threshold": {
+              "description": "Score that counts as faked input [20,200] (default 80). Scripted (untrusted) events score 100 and a report copied from another challenge 80, each enough on its own; a robotic straight-line path, metronome-regular key or tap timing, or an unreadable report 40 each; input in the first 50 ms 20.",
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        },
         "non_browser_action": {
           "description": "Action for non-browser clients: allow, json_429, or json_403.",
           "type": "string"
@@ -219,7 +234,7 @@
               "type": "integer"
             },
             "argon2_max_concurrent": {
-              "description": "Most pow-argon2id answers checked at once [0,16]; 0 means the CPU count, at most 4. Extra answers get 503.",
+              "description": "Most pow-argon2id answers checked, and code-step pictures made, at once [0,16]; 0 means the CPU count, at most 4. Extra ones get 503.",
               "type": "integer"
             },
             "argon2_memory_kib": {
@@ -235,7 +250,7 @@
               "type": "integer"
             },
             "verify_rate_limit": {
-              "description": "Answers accepted per client IP (IPv6: per /64) per minute [1,600] (default 30). Extra answers get 429.",
+              "description": "Answers and ladder-step pages accepted per client IP (IPv6: per /64) per minute [1,600] (default 30). Extra ones get 429.",
               "type": "integer"
             },
             "wasm_fallback": {
@@ -246,8 +261,35 @@
           "type": "object"
         },
         "self_test": {
-          "description": "Serve \u003cpath_prefix\u003e/test on every host (proxy mode): it always challenges (PoW, or metarefresh with ?kind=metarefresh), even on watch-only routes, and once passed shows an Aegis page instead of the site.",
+          "description": "Serve \u003cpath_prefix\u003e/test on every host (proxy mode): it always challenges (PoW, metarefresh with ?kind=metarefresh, or PoW then the press-and-hold or code step with ?kind=hold or ?kind=code), even on watch-only routes, and once passed shows an Aegis page instead of the site.",
           "type": "boolean"
+        },
+        "step_up": {
+          "additionalProperties": false,
+          "description": "The press-and-hold step a check sends a suspicious visitor to (mode step_up) instead of passing or refusing them.",
+          "properties": {
+            "code": {
+              "description": "The code step after a failed or faked hold: digits (default: six digits in a picture, with a spoken version) or off (refuse with 403). A plugin can add others.",
+              "type": "string"
+            },
+            "code_attempts": {
+              "description": "Codes a visitor may try, a new one each time, before a 403 [1,5] (default 3).",
+              "type": "integer"
+            },
+            "first": {
+              "description": "The first step for a visitor a check sends on: hold (default: press and hold, then the code step if the hold fails) or code (straight to the code step; needs code not off).",
+              "type": "string"
+            },
+            "hold_bits": {
+              "description": "SHA-256 proof of work the page does during the hold, in leading zero bits [8,22] (default 16, well under a second).",
+              "type": "integer"
+            },
+            "hold_ms": {
+              "description": "How long the visitor holds the button, in milliseconds [1000,5000] (default 2000). The server checks that at least this long passed.",
+              "type": "integer"
+            }
+          },
+          "type": "object"
         },
         "templates_dir": {
           "description": "Optional directory for custom HTML challenge templates.",
@@ -457,7 +499,7 @@
           "type": "array"
         },
         "record_requests": {
-          "description": "Keep each request's HTTP method, path (never the query string) and User-Agent on events, to see which pages and clients a rule or the firewall fired on. Off by default because paths and User-Agents can hold identifiers. Applies on reload.",
+          "description": "Keep request details on events, to see which pages and clients a rule or the firewall fired on: method, path (never the query string), User-Agent, Referer, TLS server name, first Accept-Language tag, HTTP version, Sec-Fetch hints, MCP method and tool, request size, and the response's status, size, content type and latency. Never cookies, credentials or bodies. Off by default because paths and User-Agents can hold identifiers. Applies on reload.",
           "type": "boolean"
         }
       },

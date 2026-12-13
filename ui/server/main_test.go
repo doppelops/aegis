@@ -450,7 +450,7 @@ func TestInstanceLabelIsShownBeforeLogin(t *testing.T) {
 			password: "op-pass-123", instanceName: name, instanceEnv: env,
 		}, nil)
 	}
-	srv, err := newSrv("  SparkFlights prod ", "PROD")
+	srv, err := newSrv("  Acme prod ", "PROD")
 	if err != nil {
 		t.Fatalf("newServer: %v", err)
 	}
@@ -461,7 +461,7 @@ func TestInstanceLabelIsShownBeforeLogin(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &me); err != nil {
 		t.Fatal(err)
 	}
-	if me.Authenticated || me.InstanceName != "SparkFlights prod" || me.InstanceEnv != "prod" {
+	if me.Authenticated || me.InstanceName != "Acme prod" || me.InstanceEnv != "prod" {
 		t.Fatalf("/auth/me = %+v, want the trimmed name and lower-case env before login", me)
 	}
 

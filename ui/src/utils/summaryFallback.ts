@@ -3,6 +3,8 @@ import { AegisEvent, ProtectionSummary, SummaryASN, SummaryCountry, SummaryHost,
 const METHOD_DEFS: { id: string; label: string; kind: string }[] = [
   { id: 'pow_wall', label: 'PoW Challenge Wall', kind: 'challenge' },
   { id: 'automation', label: 'Headless Browser Check', kind: 'scraper' },
+  { id: 'interaction', label: 'Faked-input Check', kind: 'scraper' },
+  { id: 'ladder', label: 'Press and Hold / Code', kind: 'challenge' },
   { id: 'waf', label: 'Web Firewall (WAF)', kind: 'waf' },
   { id: 'traps', label: 'Traps & Honeypots', kind: 'trap' },
   { id: 'threat_feeds', label: 'Threat Blocklists', kind: 'feed' },
@@ -45,6 +47,7 @@ export function buildFallbackSummary(events: AegisEvent[], sinceIso: string, unt
   const routerIPs = new Set<string>();
   let routerDrops = 0;
   let automationBlocked = 0;
+  let ladderBlocked = 0;
 
   const methodsMap = new Map<string, SummaryMethod>();
   for (const def of METHOD_DEFS) {
@@ -74,6 +77,15 @@ export function buildFallbackSummary(events: AegisEvent[], sinceIso: string, unt
 
     const isShadow = ev.mode === 'shadow';
     const reason = (ev.reason ?? '').toLowerCase();
+    // Sent on to the press-and-hold or code step: the same visitor's challenge going on, not a new
+    // visit (mirrors ladderStep in internal/ingress/admin/summary.go).
+    if (ev.kind === 'challenge.issued' && (reason.includes('-stepup') || reason === 'hold:not_held' || reason === 'code:wrong')) {
+      if (reason.includes('-stepup')) {
+        incMethod('ladder', 'observed');
+        incMethod(reason.split('-stepup')[0], 'observed');
+      }
+      continue;
+    }
     const isBlocked = (ev.kind === 'request.denied' && !isShadow) || ev.kind === 'challenge.failed' || ev.kind === 'token.replayed';
     const isChallenged = ev.kind === 'challenge.issued';
 
@@ -87,7 +99,9 @@ export function buildFallbackSummary(events: AegisEvent[], sinceIso: string, unt
       bucket.allowed++;
     } else if (ev.kind === 'challenge.solved') {
       web.challenge_solved++;
-      if (reason.startsWith('automation-observed:')) incMethod('automation', 'observed');
+      if (reason.includes('automation-observed:')) incMethod('automation', 'observed');
+      // A pass can carry both sightings ("automation-observed:…; interaction-observed:…").
+      if (reason.includes('interaction-observed:')) incMethod('interaction', 'observed');
     } else if (ev.kind === 'challenge.issued') {
       web.challenged++;
       bucket.challenged++;
@@ -96,6 +110,9 @@ export function buildFallbackSummary(events: AegisEvent[], sinceIso: string, unt
       if (reason.startsWith('automation:')) {
         incMethod('automation', 'blocked');
         automationBlocked++;
+      } else if (reason === 'hold:not_held' || reason === 'code:wrong' || reason.endsWith(':proven')) {
+        incMethod('ladder', 'blocked');
+        ladderBlocked++;
       }
     } else if (ev.kind === 'token.replayed') {
       web.replayed++;
@@ -144,7 +161,7 @@ export function buildFallbackSummary(events: AegisEvent[], sinceIso: string, unt
 
   web.total = web.allowed + web.challenged + web.denied;
   const unpassed = Math.max(0, web.challenged - web.challenge_solved);
-  incMethod('pow_wall', 'blocked', Math.max(0, unpassed - automationBlocked));
+  incMethod('pow_wall', 'blocked', Math.max(0, unpassed - automationBlocked - ladderBlocked));
   web.challenge_stop_rate = web.challenged > 0 ? Math.max(0, Math.min(1, unpassed / web.challenged)) : 0;
 
   const sortThreat = <T extends { blocked: number; challenged: number; total: number }>(list: T[]) =>

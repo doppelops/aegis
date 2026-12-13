@@ -2,6 +2,8 @@ package ingress
 
 import (
 	"bytes"
+	"cmp"
+	"slices"
 	"strings"
 	"sync/atomic"
 
@@ -46,8 +48,8 @@ var uaClasses = []struct {
 	subs  [][]byte
 }{
 	{ClassAIAssistant, subs("chatgpt-user", "claude-user", "claude-web", "perplexity-user", "meta-externalfetcher", "mistralai-user", "duckassistbot")},
-	{ClassAITraining, subs("gptbot", "claudebot", "anthropic-ai", "ccbot", "bytespider", "amazonbot", "meta-externalagent", "diffbot", "imagesiftbot", "omgilibot", "petalbot", "cohere-ai", "youbot")},
-	{ClassSearchCrawl, subs("googlebot", "bingbot", "applebot", "oai-searchbot", "claude-searchbot", "perplexitybot", "duckduckbot", "yandexbot", "baiduspider", "seznambot")},
+	{ClassAITraining, subs("gptbot", "claudebot", "anthropic-ai", "ccbot", "bytespider", "amazonbot", "meta-externalagent", "diffbot", "imagesiftbot", "omgilibot", "petalbot", "cohere-ai", "youbot", "facebookbot")},
+	{ClassSearchCrawl, subs("googlebot", "bingbot", "applebot", "oai-searchbot", "claude-searchbot", "perplexitybot", "duckduckbot", "yandexbot", "baiduspider", "seznambot", "meta-webindexer")},
 	{ClassLinkPreview, subs("slackbot", "discordbot", "twitterbot", "linkedinbot", "facebookexternalhit", "facebot", "whatsapp", "telegrambot", "bluesky", "mastodon")},
 	{ClassAutomation, subs("headlesschrome", "scrapy", "puppeteer", "playwright", "phantomjs", "selenium")},
 	{ClassScript, subs("curl/", "python-requests", "python-urllib", "python-httpx", "aiohttp", "go-http-client", "libwww-perl", "wget/", "axios/", "node-fetch", "okhttp", "java/", "apache-httpclient")},
@@ -79,8 +81,8 @@ func Classify(meta engine.RequestMeta, dec engine.Decision) (class TrafficClass,
 	for _, a := range dec.Audit {
 		for _, t := range a.Tags {
 			switch {
-			case strings.HasPrefix(t, "web_bot_auth:"):
-				return ClassSignedBot, true
+			case t == webBotAuthVerified:
+				return ClassSignedBot, true // invalid, expired and unknown signatures prove nothing: classify by User-Agent
 			case strings.HasPrefix(t, engine.CrawlerVerifiedTagPrefix):
 				if c, ok := feedClasses[t[len(engine.CrawlerVerifiedTagPrefix):]]; ok && class == ClassUnknown {
 					class, verified = c, true
@@ -129,19 +131,35 @@ func classifyUA(ua string) TrafficClass {
 // VerifiedCaller names the verified bot behind a request: a Web Bot Auth directory that verified its
 // signature, else a built-in crawler whose User-Agent and published address the request matched.
 func VerifiedCaller(dec engine.Decision) (string, bool) {
-	var crawler string
+	var crawler, directory string
+	var signed bool
 	for _, a := range dec.Audit {
 		for _, t := range a.Tags {
 			switch {
-			case t == "web_bot_auth:verified":
-			case strings.HasPrefix(t, "web_bot_auth:"):
-				return CleanAgentText(t, AgentCallerLen), true
+			case t == webBotAuthVerified:
+				signed = true
+			case isWebBotAuthDirectory(t):
+				if directory == "" {
+					directory = t
+				}
 			case crawler == "" && strings.HasPrefix(t, engine.CrawlerVerifiedTagPrefix):
 				crawler = CleanAgentText(t[len(engine.CrawlerVerifiedTagPrefix):], AgentCallerLen)
 			}
 		}
 	}
+	if signed { // only a verified signature names a caller; a failed one is not one
+		return CleanAgentText(cmp.Or(directory, webBotAuthVerified), AgentCallerLen), true
+	}
 	return crawler, crawler != ""
+}
+
+const webBotAuthVerified = "web_bot_auth:verified"
+
+// isWebBotAuthDirectory reports whether a tag is "web_bot_auth:<directory name>" rather than one of the
+// result labels the verifier sets (verified, invalid, expired, unknown) or the datacenter opt-in.
+func isWebBotAuthDirectory(t string) bool {
+	name, ok := strings.CutPrefix(t, "web_bot_auth:")
+	return ok && name != "" && !slices.Contains([]string{"verified", "invalid", "expired", "unknown", "skip_datacenter"}, name)
 }
 
 // trafficCounts counts requests per class since start, without a lock on the request path.

@@ -1,7 +1,7 @@
 // UI click -> API save -> real proxy decision -> UI numbers, on a NON-default profile ("mysite").
 // The tests run in order and share one running Aegis, the way an operator changes one live site.
 import { expect, test as base } from '@playwright/test';
-import { nav, openConsole, saveAndApply, statBefore, watchForErrors } from '../lib/console';
+import { gridRow, gridRows, nav, openColumns, openConsole, pinnedRight, rowActions, saveAndApply, statBefore, watchForErrors } from '../lib/console';
 import { adminJSON, consoleUrl, signedBot, SITE, state, Visitor } from '../lib/env';
 
 // Every test also fails on an uncaught page error, a console error or a failed /api/v1 call.
@@ -193,7 +193,7 @@ test('8. Overview cards open Events with the matching filter and real rows', asy
 
   await page.getByTestId('card-datacenter').click();
   await expect(page.getByRole('checkbox', { name: 'Datacenter only' }), 'the Datacenter filter is on').toBeChecked();
-  const dcRows = page.locator('[data-testid="table-events"] tbody tr');
+  const dcRows = gridRows(page);
   await expect(dcRows.first()).toBeVisible();
   expect(await dcRows.count(), 'datacenter rows are listed').toBeGreaterThan(0);
   for (const text of await dcRows.allInnerTexts()) expect(text, 'every row is from a datacenter network').toContain('DC');
@@ -201,7 +201,7 @@ test('8. Overview cards open Events with the matching filter and real rows', asy
   await nav(page, 'Overview');
   await page.getByTestId('card-stopped').click();
   await expect(page.getByRole('radio', { name: 'Stopped' }), 'the Stopped filter is on').toBeChecked();
-  const stopped = page.locator('[data-testid="table-events"] tbody tr');
+  const stopped = gridRows(page);
   await expect(stopped.first()).toBeVisible();
   expect(await stopped.count(), 'stopped rows are listed').toBeGreaterThan(0);
   for (const text of await stopped.allInnerTexts()) expect(text, 'no allowed request is listed as stopped').not.toMatch(/\ballow\b/i);
@@ -209,33 +209,100 @@ test('8. Overview cards open Events with the matching filter and real rows', asy
   await nav(page, 'Overview');
   await page.getByTestId('card-challenged').click();
   await expect(page.getByRole('radio', { name: 'Challenged' })).toBeChecked();
-  for (const text of await page.locator('[data-testid="table-events"] tbody tr').allInnerTexts()) expect(text).toMatch(/challenge/i);
+  for (const text of await gridRows(page).allInnerTexts()) expect(text).toMatch(/challenge/i);
 });
 
-test('9. The Events table fits 1280px, and the columns you pick stay after a reload', async ({ page }) => {
+test('9. The Events grid fits 1280px with the IP up front, lists every column at once, and keeps the choices after a reload', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
-  expect((await Visitor.visit('192.0.2.41', '/ua-page', { ...HTML, 'user-agent': CHROME_UA })).status).toBe(200);
+  expect((await Visitor.visit('192.0.2.41', '/ua-page', { ...HTML, 'user-agent': CHROME_UA, 'accept-language': 'fr-CA,fr;q=0.8' })).status).toBe(200);
+  await Visitor.visit(DATACENTER, '/ua-tags', HTML);
 
   await openConsole(page);
   await nav(page, 'Events');
   const table = page.getByTestId('table-events');
-  await expect(table.locator('tbody tr').first()).toBeVisible();
-  const fits = await table.evaluate((el) => el.scrollWidth <= el.clientWidth + 1);
-  expect(fits, 'no sideways scroll by default at 1280px').toBe(true);
+  await expect(gridRows(page).first()).toBeVisible();
+  const overflow = await table.locator('.ag-body-horizontal-scroll-viewport').evaluate((el) => ({ scroll: el.scrollWidth, client: el.clientWidth }));
+  expect(overflow.scroll, 'no sideways scroll by default at 1280px').toBeLessThanOrEqual(overflow.client + 1);
+  await expect(table.locator('.ag-header-cell[col-id="ip"]'), 'the IP is a default column').toBeVisible();
+  expect(await pinnedRight(page), 'Ban and Rule sit pinned on the right').toEqual(['ban', 'rule']);
+  const topScroll = table.locator('.aegis-grid-topscroll');
+  await expect(topScroll, 'no top scrollbar while everything fits').toBeHidden();
 
-  await page.getByRole('button', { name: 'Columns' }).click();
-  for (const name of ['User-Agent', 'Status', 'Browser', 'Platform']) await page.getByRole('checkbox', { name, exact: true }).check();
+  // Every column is listed in the open picker, with nothing to scroll to.
+  const picker = await openColumns(page);
+  await expect(page.getByRole('button', { name: 'Columns (8/' }), 'the button counts the shown columns').toBeVisible();
+  for (const name of ['IP', 'User-Agent', 'Tags', 'Profile', 'Language', 'Status', 'Browser', 'Platform']) {
+    await expect(picker.getByText(name, { exact: true }), `${name} is listed without scrolling`).toBeInViewport();
+  }
+  for (const group of ['Network & Client', 'Request', 'Response', 'Decision & Signals']) await expect(picker.getByText(group, { exact: true })).toBeVisible();
+  for (const name of ['Show all', 'Defaults', 'Reset layout']) await expect(picker.getByRole('button', { name })).toBeVisible();
+
+  // A column you turn on shows up where you can see it, not somewhere off to the right.
+  await picker.getByRole('checkbox', { name: 'Status', exact: true }).check();
+  await expect(table.locator('.ag-header-cell[col-id="status"]'), 'the picked column is on screen').toBeInViewport({ ratio: 0.9 });
+  for (const name of ['Profile', 'Tags', 'Language', 'Browser', 'Platform', 'User-Agent']) await picker.getByRole('checkbox', { name, exact: true }).check();
   await page.keyboard.press('Escape');
+  await expect(table.locator('.ag-header-cell[col-id="user_agent"]'), 'the last picked column is on screen').toBeInViewport({ ratio: 0.9 });
+
+  // Now wider than the page: a scrollbar above the header too, moving with the one at the bottom.
+  await expect(topScroll, 'a top scrollbar once the columns are wider than the table').toBeVisible();
+  const time = table.locator('.ag-header-cell[col-id="time"]');
+  const bottomLeft = () => table.locator('.ag-body-horizontal-scroll-viewport').evaluate((el) => Math.round(el.scrollLeft));
+  const topBox = (await topScroll.boundingBox())!;
+  const bottomBox = (await table.locator('.ag-body-horizontal-scroll-viewport').boundingBox())!;
+  expect(Math.abs(topBox.width - bottomBox.width), 'the top bar is as wide as the bottom one').toBeLessThan(2);
+  const scrollTop = (where: 'start' | 'end') => topScroll.evaluate((el, w) => el.scrollTo({ left: w === 'end' ? el.scrollWidth : 0 }), where);
+  await scrollTop('start');
+  await expect(time).toBeInViewport({ ratio: 0.9 });
+  await scrollTop('end');
+  await expect(time, 'scrolling the top bar to the end moves the columns').not.toBeInViewport();
+  await expect.poll(bottomLeft, 'and the bottom bar with them').toBeGreaterThan(100);
+  await scrollTop('start');
+  await expect(time, 'scrolling the top bar back shows the first column').toBeInViewport({ ratio: 0.9 });
+  await expect.poll(bottomLeft, 'and moves the bottom bar back too').toBe(0);
+
+  // Scrolling sideways moves smoothly one way: the two bars must not pull each other back (that strobes).
+  const body = table.locator('.ag-grid-viewport');
+  await body.evaluate((el) => {
+    const w = window as unknown as { __xs: number[] };
+    w.__xs = [];
+    const tick = () => {
+      w.__xs.push(el.scrollLeft);
+      if (w.__xs.length < 90) requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
+  const bodyBox = (await body.boundingBox())!;
+  await page.mouse.move(bodyBox.x + bodyBox.width / 2, bodyBox.y + 60);
+  for (let i = 0; i < 12; i++) {
+    await page.mouse.wheel(40, 0);
+    await page.waitForTimeout(16);
+  }
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __xs: number[] }).__xs.length)).toBe(90);
+  const xs = await page.evaluate(() => (window as unknown as { __xs: number[] }).__xs);
+  const backward = xs.slice(1).some((x, i) => x < xs[i] - 2);
+  expect(backward, `sideways scroll never jumps back (${xs.map(Math.round).join(',')})`).toBe(false);
+  expect(xs[xs.length - 1], 'and it did scroll').toBeGreaterThan(100);
+  await scrollTop('start');
 
   const showsColumns = async () => {
     await page.getByPlaceholder(/Search IP/).fill('ua-page');
-    const row = table.locator('tbody tr', { hasText: '/ua-page' }).first();
+    const row = gridRow(page, 'events', '/ua-page');
     await expect(row).toBeVisible();
     const text = await row.innerText();
     expect(text, 'status').toContain('200');
     expect(text, 'browser parsed from the User-Agent').toContain('Chrome');
     expect(text, 'platform parsed from the User-Agent').toContain('Linux');
+    expect(text, 'profile of the route').toContain('mysite');
+    expect(text, 'the first language tag').toContain('fr-CA');
     await expect(row.getByText(CHROME_UA)).toBeVisible();
+    expect(await pinnedRight(page), 'Ban and Rule stay pinned with the extra columns on').toEqual(['ban', 'rule']);
+    const actions = rowActions(row);
+    await expect(actions.getByRole('button', { name: /^Ban / }), 'Ban is still reachable').toBeVisible();
+    await expect(actions.getByRole('button', { name: 'Rule...' }), 'Rule is still reachable').toBeVisible();
+
+    await page.getByPlaceholder(/Search IP/).fill('ua-tags');
+    await expect(gridRow(page, 'events', '/ua-tags'), 'a signal tag that fired, drawn as a badge').toContainText('feed:datacenter');
   };
   await showsColumns();
 
@@ -244,6 +311,12 @@ test('9. The Events table fits 1280px, and the columns you pick stay after a rel
   // Reload keeps the page (#events), so there is no need to click Events again.
   await expect(table).toBeVisible();
   await showsColumns();
+  await expect(page.getByRole('button', { name: 'Columns (15/' }), 'the picked columns are remembered').toBeVisible();
+
+  // Reset layout puts the table back.
+  await (await openColumns(page)).getByRole('button', { name: 'Reset layout' }).click();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('button', { name: 'Columns (8/' })).toBeVisible();
 });
 
 test('10. A rule built with the guided builder blocks the live path', async ({ page }) => {
@@ -273,9 +346,9 @@ test('11. A 1-click rule on an Events row opens the builder on the route\'s own 
   await openConsole(page);
   await nav(page, 'Events');
   await page.getByPlaceholder(/Search IP/).fill('builder-test');
-  const row = page.getByTestId('table-events').locator('tbody tr', { hasText: '/builder-test' }).first();
+  const row = gridRow(page, 'events', '/builder-test');
   await expect(row).toBeVisible();
-  await row.getByRole('button', { name: 'Rule...' }).click();
+  await rowActions(row).getByRole('button', { name: 'Rule...' }).click();
   await page.getByRole('menuitem', { name: 'Block this path' }).click();
 
   await expect(page.getByRole('textbox', { name: /Active profile/ }), 'the route\'s profile, not "default"').toHaveValue('mysite');
@@ -345,9 +418,9 @@ test('13. The page is in the address: Back, Forward and Reload stay inside the C
   // A 1-click rule action is a step too: Back returns to the Events screen it started from.
   expect((await Visitor.visit('192.0.2.53', '/history-page', HTML)).status).toBe(200);
   await page.getByPlaceholder(/Search IP/).fill('history-page');
-  const row = page.getByTestId('table-events').locator('tbody tr', { hasText: '/history-page' }).first();
+  const row = gridRow(page, 'events', '/history-page');
   await expect(row).toBeVisible();
-  await row.getByRole('button', { name: 'Rule...' }).click();
+  await rowActions(row).getByRole('button', { name: 'Rule...' }).click();
   await page.getByRole('menuitem', { name: 'Allow this path' }).click();
   await expect.poll(hash).toBe('#rules');
   await page.keyboard.press('Escape');
@@ -401,4 +474,345 @@ test('15. Verified signed agents skip the datacenter challenge only when switche
 
   await page.getByRole('tab', { name: /IP lists & crawlers/ }).click();
   await expect(page.getByText(/Still allowed:.*verified signed bots from test-signed-bot/)).toBeVisible();
+});
+
+interface CanonicalEvent {
+  kind: string;
+  path?: string;
+  profile?: string;
+  protocol?: string;
+  verified?: boolean;
+  tags?: string[];
+  http_proto?: string;
+  accept_language?: string;
+  sec_fetch_site?: string;
+  sec_fetch_mode?: string;
+  mcp_method?: string;
+  mcp_tool?: string;
+  request_bytes?: number;
+}
+const eventFor = async (path: string) => (await adminJSON<{ events: CanonicalEvent[] }>('/api/v1/events?limit=500')).events.reverse().find((e) => e.path === path);
+
+test('16. Events carry how the request was routed and judged, and the recorded request details', async ({ page }) => {
+  // A web request from a datacenter address: the language header is reduced to its first tag.
+  await Visitor.visit(DATACENTER, '/canonical-fields', { ...HTML, 'accept-language': 'de-DE,de;q=0.9,en;q=0.8', 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'navigate' });
+  await expect.poll(() => eventFor('/canonical-fields')).toBeTruthy();
+  const web = (await eventFor('/canonical-fields'))!;
+  expect(web, 'routed and judged').toMatchObject({ profile: 'mysite', protocol: 'web' });
+  expect(web.verified, 'a datacenter address proves nothing').toBeFalsy();
+  expect(web.tags, 'the datacenter feed fired').toContain('feed:datacenter');
+  expect(web, 'request details').toMatchObject({ http_proto: 'HTTP/1.1', accept_language: 'de-DE', sec_fetch_site: 'cross-site', sec_fetch_mode: 'navigate' });
+
+  // An MCP tools/call from an allowed address: the JSON-RPC method and tool are recorded, not the body.
+  const caller = await Visitor.from(SAFELISTED);
+  try {
+    expect((await caller.postJSON('/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'search_deals', arguments: { secret: 'do-not-store' } } })).status()).toBe(200);
+  } finally {
+    await caller.dispose();
+  }
+  await expect.poll(() => eventFor('/mcp')).toBeTruthy();
+  const mcp = (await eventFor('/mcp'))!;
+  expect(mcp).toMatchObject({ profile: 'mysite', protocol: 'mcp', mcp_method: 'tools/call', mcp_tool: 'search_deals' });
+  expect(mcp.request_bytes, 'the declared size').toBeGreaterThan(0);
+  expect(JSON.stringify(mcp), 'never the body').not.toContain('do-not-store');
+
+  // The details drawer shows them.
+  await openConsole(page);
+  await nav(page, 'Events');
+  await page.getByPlaceholder(/Search IP/).fill('canonical-fields');
+  await gridRow(page, 'events', '/canonical-fields').click();
+  const drawer = page.getByRole('dialog');
+  await expect(drawer).toContainText('profile mysite');
+  await expect(drawer).toContainText('feed:datacenter');
+  await expect(drawer).toContainText('language de-DE');
+  await expect(drawer).toContainText('fetch cross-site/navigate');
+});
+
+test('17. A column dragged to a new place and resized keeps its place and width after a reload; a header filter narrows the rows', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  expect((await Visitor.visit('192.0.2.61', '/grid-keep-a', HTML)).status).toBe(200);
+  expect((await Visitor.visit('192.0.2.62', '/grid-keep-b', HTML)).status).toBe(200);
+  await openConsole(page);
+  await nav(page, 'Events');
+  await page.getByPlaceholder(/Search IP/).fill('grid-keep');
+  const table = page.getByTestId('table-events');
+  const header = (col: string) => table.locator(`.ag-header-cell[col-id="${col}"]`);
+  // The grid places header cells by position, not by their order in the page, so read them left to right.
+  const order = async () =>
+    (await table.locator('.ag-header-cell[col-id]').evaluateAll((els) => els.map((e) => ({ id: e.getAttribute('col-id'), x: e.getBoundingClientRect().x })).sort((a, b) => a.x - b.x).map((c) => c.id))).filter(
+      (c) => c !== 'ban' && c !== 'rule',
+    );
+  await expect(gridRows(page)).toHaveCount(2);
+  expect((await order()).slice(0, 4), 'starts as Time, Outcome, Host, Path').toEqual(['time', 'outcome', 'host', 'path']);
+
+  // Drag Path in front of Host.
+  const from = (await header('path').boundingBox())!;
+  const to = (await header('host').boundingBox())!;
+  await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(to.x + 12, to.y + to.height / 2, { steps: 12 });
+  await page.mouse.up();
+  await expect.poll(async () => (await order()).slice(0, 4), 'Path moved in front of Host').toEqual(['time', 'outcome', 'path', 'host']);
+
+  // The move is animated: wait until the header has stopped before reaching for its edge.
+  let lastX = -1;
+  await expect
+    .poll(async () => {
+      const x = (await header('path').boundingBox())!.x;
+      const still = x === lastX;
+      lastX = x;
+      return still;
+    }, { intervals: [250] })
+    .toBe(true);
+
+  // Make the Path column wider with its edge handle.
+  const before = (await header('path').boundingBox())!.width;
+  const edge = (await header('path').locator('.ag-header-cell-resize').boundingBox())!;
+  await page.mouse.move(edge.x + edge.width / 2, edge.y + edge.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(edge.x + 90, edge.y + edge.height / 2, { steps: 8 });
+  await page.mouse.up();
+  await expect.poll(async () => (await header('path').boundingBox())!.width, 'Path is wider').toBeGreaterThan(before + 40);
+  const wide = (await header('path').boundingBox())!.width;
+
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'Aegis Console' })).toBeVisible();
+  await expect(gridRows(page).first()).toBeVisible();
+  expect((await order()).slice(0, 4), 'the new order is remembered').toEqual(['time', 'outcome', 'path', 'host']);
+  expect(Math.abs((await header('path').boundingBox())!.width - wide), 'and the new width').toBeLessThan(6);
+
+  // A header filter narrows the rows to the ones that match.
+  await page.getByPlaceholder(/Search IP/).fill('grid-keep');
+  await expect(gridRows(page)).toHaveCount(2);
+  await header('path').locator('.ag-header-cell-filter-button').click();
+  await page.getByRole('textbox', { name: /Filter Value/i }).first().fill('keep-b');
+  await expect(gridRows(page), 'only the matching row stays').toHaveCount(1);
+  await expect(gridRows(page).first()).toContainText('/grid-keep-b');
+  await page.keyboard.press('Escape');
+
+  // Put the layout back so no other test sees it.
+  await (await openColumns(page)).getByRole('button', { name: 'Reset layout' }).click();
+  await page.keyboard.press('Escape');
+  await expect.poll(async () => (await order()).slice(0, 4), 'Reset layout restores the order').toEqual(['time', 'outcome', 'host', 'path']);
+  await expect(gridRows(page), 'and clears the filter').toHaveCount(2);
+});
+
+test('18. A narrow page cuts long table values short; no cell grows its own scrollbar', async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 800 });
+  await openConsole(page);
+  for (const [menu, table] of [['Routes', 'routes'], ['Events', 'events']] as const) {
+    await nav(page, menu);
+    await expect(gridRows(page, table).first()).toBeVisible();
+    const scrolling = await page.getByTestId(`table-${table}`).evaluate((grid) =>
+      [...grid.querySelectorAll('.ag-cell *')]
+        .filter((el) => ['auto', 'scroll'].includes(getComputedStyle(el).overflowX) && el.scrollWidth > el.clientWidth + 1)
+        .map((el) => el.textContent),
+    );
+    expect(scrolling, `${menu}: values with a scrollbar of their own`).toEqual([]);
+  }
+});
+
+test('19. Faked input on the challenge page is noticed; a visitor who touches nothing is not', async ({ browser, page }) => {
+  type SolvedEvent = { kind: string; client_ip?: string; reason?: string };
+  const solve = async (ip: string, fake: boolean): Promise<string> => {
+    const ctx = await browser.newContext({ extraHTTPHeaders: { 'x-forwarded-for': ip } });
+    if (fake) {
+      // What a careless bot does: move the "mouse" by dispatching events from a script.
+      await ctx.addInitScript(() => {
+        let i = 0;
+        const t = setInterval(() => {
+          window.dispatchEvent(new PointerEvent('pointermove', { clientX: 10 + 5 * i, clientY: 10, pointerType: 'mouse' }));
+          if (++i > 20) clearInterval(t);
+        }, 5);
+      });
+    }
+    const visitor = await ctx.newPage();
+    const answered = visitor.waitForResponse((r) => r.url().includes('/verify'), { timeout: 45_000 });
+    await visitor.goto(`http://${SITE}:${state().proxyPort}/interaction-${fake ? 'fake' : 'still'}`);
+    expect((await answered).status(), 'observe never refuses the answer').toBeLessThan(400);
+    await ctx.close();
+    let reason = '';
+    await expect
+      .poll(async () => {
+        const { events } = await adminJSON<{ events: SolvedEvent[] }>('/api/v1/events?limit=500');
+        reason = events.find((e) => e.kind === 'challenge.solved' && e.client_ip === ip)?.reason ?? '';
+        return reason !== '';
+      }, { timeout: 15_000 })
+      .toBe(true);
+    return reason;
+  };
+  expect(await solve('198.51.100.21', false), 'no input is never held against a visitor').not.toContain('interaction-observed');
+  expect(await solve('198.51.100.22', true), 'scripted events are noticed').toMatch(/interaction-observed:[a-z_,]*untrusted_events/);
+
+  // The Console shows the setting with what is and is not collected.
+  await openConsole(page);
+  await nav(page, 'Protection');
+  await page.getByRole('tab', { name: /Scoring & challenges/ }).click();
+  const card = page.getByTestId('interaction-check');
+  await expect(card.getByText('Faked-input detection')).toBeVisible();
+  await expect(card.getByText(/Never collected: where the pointer was/)).toBeVisible();
+});
+
+test('20. Hold mode: a flagged visitor presses and holds to get through; a scripted press does not', async ({ browser, page }) => {
+  // Console: set Faked-input detection to Hold, the way an operator would.
+  await openConsole(page);
+  await nav(page, 'Protection');
+  await page.getByRole('tab', { name: /Scoring & challenges/ }).click();
+  const card = page.getByTestId('interaction-check');
+  await card.getByText('Hold', { exact: true }).click();
+  await expect(page.getByTestId('hold-time'), 'one shared hold setting').toHaveCount(1);
+  await expect(page.getByTestId('hold-time')).toBeVisible();
+  await saveAndApply(page);
+
+  // A careless bot fakes pointer moves while the first page works, so it is sent to the hold step.
+  const visit = async (ip: string, path: string) => {
+    const ctx = await browser.newContext({ extraHTTPHeaders: { 'x-forwarded-for': ip } });
+    await ctx.addInitScript(() => {
+      if (location.pathname.endsWith('/verify')) return; // the hold page: only the first page fakes moves
+      let i = 0;
+      const t = setInterval(() => {
+        window.dispatchEvent(new PointerEvent('pointermove', { clientX: 10 + 5 * i, clientY: 10, pointerType: 'mouse' }));
+        if (++i > 20) clearInterval(t);
+      }, 5);
+    });
+    const visitor = await ctx.newPage();
+    await visitor.goto(`http://${SITE}:${state().proxyPort}${path}`);
+    const hold = visitor.getByRole('button', { name: 'Press and hold' });
+    await expect(hold, 'the flagged visitor gets the hold step, not the site').toBeVisible({ timeout: 45_000 });
+    return { ctx, visitor, hold };
+  };
+  const reasonFor = async (ip: string, kind: string, like: RegExp) => {
+    let reason = '';
+    await expect
+      .poll(async () => {
+        const { events } = await adminJSON<{ events: { kind: string; client_ip?: string; reason?: string }[] }>('/api/v1/events?limit=500');
+        reason = events.find((e) => e.kind === kind && e.client_ip === ip && like.test(e.reason ?? ''))?.reason ?? '';
+        return reason;
+      }, { timeout: 15_000 })
+      .not.toBe('');
+    return reason;
+  };
+
+  // A real (trusted) press held for the whole time passes.
+  const real = await visit('198.51.100.23', '/hold-real');
+  const box = (await real.hold.boundingBox())!;
+  await real.visitor.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await real.visitor.mouse.down();
+  await real.visitor.waitForTimeout(2300);
+  await real.visitor.mouse.up();
+  await expect(real.visitor, 'held long enough: on to the site').toHaveURL(/\/hold-real$/, { timeout: 15_000 });
+  await real.ctx.close();
+  expect(await reasonFor('198.51.100.23', 'challenge.issued', /stepup/), 'sent to the hold step').toMatch(/^interaction-stepup:.*untrusted_events/);
+  expect(await reasonFor('198.51.100.23', 'challenge.solved', /hold/), 'passed it').toMatch(/^stepup:hold/);
+
+  // Keyboard: holding Space on the focused button works the same.
+  const keys = await visit('198.51.100.25', '/hold-keys');
+  await keys.hold.focus();
+  await keys.visitor.keyboard.down(' ');
+  await keys.visitor.waitForTimeout(2300);
+  await keys.visitor.keyboard.up(' ');
+  await expect(keys.visitor, 'held with the keyboard: on to the site').toHaveURL(/\/hold-keys$/, { timeout: 15_000 });
+  await keys.ctx.close();
+
+  // A script "pressing" the button sends untrusted events: the page never counts them as a hold.
+  const fake = await visit('198.51.100.24', '/hold-fake');
+  await fake.hold.evaluate((b) => b.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })));
+  await fake.visitor.waitForTimeout(2500);
+  await expect(fake.hold, 'a scripted press is not a hold').toBeEnabled();
+  await expect(fake.visitor).not.toHaveURL(/\/hold-fake$/);
+  await fake.ctx.close();
+
+  // The Overview shows the check asking to hold, and the hold step among the defences.
+  await nav(page, 'Overview');
+  await expect(page.getByText('Asks to hold').first()).toBeVisible();
+  await expect(page.getByText('Press and Hold / Code')).toBeVisible({ timeout: 15_000 });
+
+  // Put Observe back for any later test.
+  await nav(page, 'Protection');
+  await page.getByRole('tab', { name: /Scoring & challenges/ }).click();
+  await card.getByText('Observe', { exact: true }).click();
+  await saveAndApply(page);
+});
+
+test('21. Code step: the Console offers it after a failed hold; the page shows a picture and a recording, and wrong codes run out', async ({ browser, page }) => {
+  await openConsole(page);
+  await nav(page, 'Protection');
+  await page.getByRole('tab', { name: /Scoring & challenges/ }).click();
+  const card = page.getByTestId('interaction-check');
+  await card.getByText('Hold', { exact: true }).click();
+  const hold = page.getByTestId('hold-step');
+  await expect(hold.getByText('After a failed hold')).toBeVisible();
+  await expect(hold.getByText('Six-digit code', { exact: true })).toBeVisible();
+  await card.getByText('Observe', { exact: true }).click();
+  await saveAndApply(page);
+
+  // The self-test address sends anyone to the code, so the page can be checked in a real browser.
+  const ctx = await browser.newContext({ extraHTTPHeaders: { 'x-forwarded-for': '198.51.100.26' } });
+  const visitor = await ctx.newPage();
+  await visitor.goto(`http://${SITE}:${state().proxyPort}/.well-known/aegis/test?kind=code`);
+  await expect(visitor.getByRole('heading', { name: 'Type the code' })).toBeVisible({ timeout: 45_000 });
+  const picture = visitor.getByRole('img', { name: /six-digit code/ });
+  await expect(picture).toBeVisible();
+  expect(await picture.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth), 'the picture loads').toBe(240);
+  const audio = visitor.locator('audio');
+  await expect(audio).toBeVisible();
+  expect(
+    await audio.evaluate((a: HTMLAudioElement) => new Promise<number>((done) => { a.preload = 'auto'; a.onloadedmetadata = () => done(a.duration); a.onerror = () => done(-1); a.load(); })),
+    'the recording loads and lasts a few seconds',
+  ).toBeGreaterThan(3);
+
+  // Three wrong codes: a new code after each of the first two, then a refusal.
+  for (const attempt of [1, 2, 3]) {
+    await visitor.getByRole('textbox', { name: 'Code' }).fill('000000');
+    const answered = visitor.waitForResponse((r) => r.url().includes('/verify') && r.request().method() === 'POST');
+    await visitor.getByRole('button', { name: 'Continue' }).click();
+    const res = await answered;
+    if (attempt < 3) {
+      await expect(visitor.getByRole('alert')).toContainText('That wasn');
+    } else {
+      expect(res.status(), 'out of tries').toBe(403);
+    }
+  }
+  await ctx.close();
+});
+
+test('22. First step Code: a flagged visitor goes straight to the code, set in the Console', async ({ browser, page }) => {
+  await openConsole(page);
+  await nav(page, 'Protection');
+  await page.getByRole('tab', { name: /Scoring & challenges/ }).click();
+  const card = page.getByTestId('interaction-check');
+  await card.getByText('Hold', { exact: true }).click();
+  const step = page.getByTestId('hold-step');
+  await step.getByTestId('first-step').getByText('Code', { exact: true }).click();
+  await expect(step.getByText('Hold for (seconds)'), 'no hold time when the hold is skipped').toHaveCount(0);
+  await expect(step.getByText('After a failed hold')).toHaveCount(0);
+  await expect(card.getByText('Code', { exact: true }), 'the mode is named after the step').toBeVisible();
+  await saveAndApply(page);
+
+  // A careless bot fakes pointer moves on the first page: it gets the code, never the hold button.
+  const ctx = await browser.newContext({ extraHTTPHeaders: { 'x-forwarded-for': '198.51.100.27' } });
+  await ctx.addInitScript(() => {
+    if (location.pathname.endsWith('/verify')) return;
+    let i = 0;
+    const t = setInterval(() => {
+      window.dispatchEvent(new PointerEvent('pointermove', { clientX: 10 + 5 * i, clientY: 10, pointerType: 'mouse' }));
+      if (++i > 20) clearInterval(t);
+    }, 5);
+  });
+  const visitor = await ctx.newPage();
+  await visitor.goto(`http://${SITE}:${state().proxyPort}/code-first`);
+  await expect(visitor.getByRole('heading', { name: 'Type the code' })).toBeVisible({ timeout: 45_000 });
+  await expect(visitor.getByRole('button', { name: 'Press and hold' })).toHaveCount(0);
+  await ctx.close();
+  await expect
+    .poll(async () => {
+      const { events } = await adminJSON<{ events: { kind: string; client_ip?: string; reason?: string }[] }>('/api/v1/events?limit=500');
+      return events.find((e) => e.kind === 'challenge.issued' && e.client_ip === '198.51.100.27' && /stepup/.test(e.reason ?? ''))?.reason ?? '';
+    }, { timeout: 15_000 })
+    .toMatch(/^interaction-stepup-code:.*untrusted_events/);
+
+  // Put the hold first and Observe back.
+  await step.getByTestId('first-step').getByText('Press and hold', { exact: true }).click();
+  await card.getByText('Observe', { exact: true }).click();
+  await saveAndApply(page);
 });

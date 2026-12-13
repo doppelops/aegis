@@ -1,4 +1,4 @@
-import { expect, Page } from '@playwright/test';
+import { expect, Locator, Page } from '@playwright/test';
 import { consoleUrl } from './env';
 
 export async function openConsole(page: Page): Promise<void> {
@@ -42,4 +42,30 @@ export async function statBefore(page: Page, anchor: string, label: string): Pro
   const m = new RegExp(`(\\d[\\d,]*)\\s+${label}`).exec(text);
   if (!m) throw new Error(`no "<number> ${label}" in the "${anchor}" card: ${text}`);
   return Number(m[1].replace(/,/g, ''));
+}
+
+// The Console tables are AG Grid. A data row is one `.ag-row` element holding the ordinary cells and, at the
+// right edge, the pinned action cells (Ban, Rule, Remove) in `.ag-grid-pinned-right-cells`.
+
+/** Every data row of a Console table ("events", "routes", "decisions", ...) that is drawn right now. */
+export const gridRows = (page: Page, table = 'events'): Locator => page.getByTestId(`table-${table}`).locator('.ag-row');
+
+/** The first row of a table whose cells contain `text`. */
+export const gridRow = (page: Page, table: string, text: string): Locator => gridRows(page, table).filter({ hasText: text }).first();
+
+/** The pinned right-hand cells (Ban, Rule, ...) of a row. */
+export const rowActions = (row: Locator): Locator => row.locator('.ag-grid-pinned-right-cells');
+
+/** The ids of the columns pinned to the right edge, read from the first row. */
+export async function pinnedRight(page: Page, table = 'events'): Promise<string[]> {
+  const cells = rowActions(gridRows(page, table).first()).locator('[role="gridcell"]');
+  return (await cells.evaluateAll((els) => els.map((e) => e.getAttribute('col-id') ?? ''))).sort();
+}
+
+/** Open the Columns picker of a table (the button shows "Columns (shown/total)"). */
+export async function openColumns(page: Page): Promise<Locator> {
+  await page.getByRole('button', { name: /^Columns \(/ }).click();
+  const picker = page.locator('.mantine-Popover-dropdown', { hasText: 'Show columns' });
+  await expect(picker).toBeVisible();
+  return picker;
 }

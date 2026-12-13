@@ -8,11 +8,12 @@ import (
 	"golang.org/x/crypto/argon2"
 
 	"github.com/doppelops/aegis/internal/config"
+	"github.com/doppelops/aegis/pkg/engine"
 )
 
 const (
-	algSHA256   = "pow-sha256" // also what an empty "a" claim means
-	algArgon2id = "pow-argon2id"
+	algSHA256   = engine.KindPoWSHA256 // also what an empty "a" claim means
+	algArgon2id = engine.KindPoWArgon2id
 
 	argon2SaltPrefix = "aegis-pow-v1:"
 	argon2SaltBytes  = 16
@@ -56,15 +57,18 @@ type powVerifier interface {
 	Valid(p challengePayload, solution string) bool
 }
 
+// algorithms maps a signed "a" claim to its verifier. A new proof-of-work algorithm adds itself here
+// (an empty claim is pow-sha256, so tokens from before the claim existed still verify).
+var algorithms = map[string]powVerifier{
+	"":          sha256PoW{},
+	algSHA256:   sha256PoW{},
+	algArgon2id: argon2idPoW{},
+}
+
 // verifierFor returns the verifier for a signed "a" claim.
 func verifierFor(alg string) (powVerifier, bool) {
-	switch alg {
-	case "", algSHA256:
-		return sha256PoW{}, true
-	case algArgon2id:
-		return argon2idPoW{}, true
-	}
-	return nil, false
+	v, ok := algorithms[alg]
+	return v, ok
 }
 
 type sha256PoW struct{}

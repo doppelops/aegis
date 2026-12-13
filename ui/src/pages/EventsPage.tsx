@@ -49,7 +49,7 @@ import { RuleActionsMenu } from '../components/RuleActionsMenu';
 import type { RuleDraft } from '../utils/ruleBuilder';
 import { OUTCOME_OPTIONS, OutcomeFilter, matchesOutcome } from '../utils/outcome';
 import { parseUserAgent } from '../utils/userAgent';
-import { buildEventColumns, reasonBadge } from './eventsColumns';
+import { EVENT_COLUMN_GROUPS, buildEventColumns, reasonBadge } from './eventsColumns';
 import {
   EventHistoryConfig,
   effectiveAllowedSamplePercent,
@@ -120,6 +120,21 @@ function toDatetimeLocal(date: Date): string {
 
 function eventDedupKey(ev: AegisEvent): string {
   return `${ev.timestamp}|${ev.kind}|${ev.client_ip ?? ''}|${ev.route ?? ''}|${ev.host ?? ''}|${ev.method ?? ''}|${ev.path ?? ''}|${ev.score}`;
+}
+
+/** The recorded request details of an event on one line (empty when events.record_requests was off). */
+function requestDetailsLine(ev: AegisEvent): string {
+  const fetch = [ev.sec_fetch_site, ev.sec_fetch_mode].filter(Boolean).join('/');
+  return [
+    ev.http_proto,
+    ev.accept_language ? `language ${ev.accept_language}` : undefined,
+    fetch ? `fetch ${fetch}` : undefined,
+    ev.mcp_method ? `MCP ${[ev.mcp_method, ev.mcp_tool].filter(Boolean).join(' ')}` : undefined,
+    ev.request_bytes ? `${formatBytes(ev.request_bytes)} sent` : undefined,
+    ev.tls_sni ? `SNI ${ev.tls_sni}` : undefined,
+  ]
+    .filter(Boolean)
+    .join(' · ');
 }
 
 export function EventsPage({
@@ -677,8 +692,10 @@ export function EventsPage({
               id="events"
               data={visibleRows}
               columns={columns}
-              getRowId={(ev, idx) => `${ev._seq ?? eventDedupKey(ev)}-${idx}`}
+              getRowId={(ev) => String(ev._seq ?? eventDedupKey(ev))}
               onRowClick={setSelectedEvent}
+              groupOrder={EVENT_COLUMN_GROUPS}
+              height="clamp(480px, calc(100vh - 340px), 780px)"
             />
 
             {!isLive && (
@@ -785,6 +802,39 @@ export function EventsPage({
                   <div style={{ gridColumn: '1 / -1' }}>
                     <Text size="xs" c="dimmed">Referer</Text>
                     <Code style={{ overflowWrap: 'anywhere' }}>{selectedEvent.referer}</Code>
+                  </div>
+                )}
+                {(selectedEvent.profile || selectedEvent.protocol || selectedEvent.verified || selectedEvent.pass_tier) && (
+                  <div style={{ gridColumn: '1 / -1' }}>
+                    <Text size="xs" c="dimmed">Judged as</Text>
+                    <Code style={{ overflowWrap: 'anywhere' }}>
+                      {[
+                        selectedEvent.profile ? `profile ${selectedEvent.profile}` : undefined,
+                        selectedEvent.protocol,
+                        selectedEvent.verified ? `verified${selectedEvent.verified_caller ? ` (${selectedEvent.verified_caller})` : ''}` : undefined,
+                        selectedEvent.pass_tier ? `pass cookie cleared ${selectedEvent.pass_tier}` : undefined,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </Code>
+                  </div>
+                )}
+                {selectedEvent.tags && selectedEvent.tags.length > 0 && (
+                  <div style={{ gridColumn: '1 / -1' }}>
+                    <Text size="xs" c="dimmed">Signals that fired</Text>
+                    <Group gap={4} mt={2}>
+                      {selectedEvent.tags.map((t) => (
+                        <Badge key={t} size="xs" variant="light" color="gray" tt="none">
+                          {t}
+                        </Badge>
+                      ))}
+                    </Group>
+                  </div>
+                )}
+                {requestDetailsLine(selectedEvent) && (
+                  <div style={{ gridColumn: '1 / -1' }}>
+                    <Text size="xs" c="dimmed">Request details</Text>
+                    <Code style={{ overflowWrap: 'anywhere' }}>{requestDetailsLine(selectedEvent)}</Code>
                   </div>
                 )}
                 <div>

@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/doppelops/aegis/internal/config"
+	"github.com/doppelops/aegis/pkg/engine"
 )
 
 func TestPoWSettings(t *testing.T) {
@@ -75,6 +76,37 @@ func TestAutomationSettings(t *testing.T) {
 	for _, bad := range []string{"mode: block", "mode: \"\"", "threshold: 19", "threshold: 201"} {
 		if err := decode(bad); err == nil || !strings.Contains(err.Error(), "challenge.automation.") {
 			t.Errorf("%s: error = %v", bad, err)
+		}
+	}
+}
+
+// A program built on Aegis can add a challenge kind; challenge.default_kind accepts it only once added.
+func TestRegisteredChallengeKindIsAccepted(t *testing.T) {
+	yaml := validMinimalYAML + "challenge:\n  default_kind: plugin-kind-for-config-test\n"
+	if _, err := config.Decode(strings.NewReader(yaml)); err == nil || !strings.Contains(err.Error(), "challenge.default_kind") {
+		t.Fatalf("unknown kind: err = %v, want a challenge.default_kind error", err)
+	}
+	engine.RegisterChallengeKind("plugin-kind-for-config-test")
+	if _, err := config.Decode(strings.NewReader(yaml)); err != nil {
+		t.Fatalf("registered kind: %v", err)
+	}
+}
+
+func TestInteractionSettings(t *testing.T) {
+	if d := config.Default().Challenge.Interaction; d.Mode != "off" || d.Threshold != 80 {
+		t.Fatalf("default = %+v, want off and 80", d)
+	}
+	for yaml, want := range map[string]string{
+		"mode: observe":                     "",
+		"mode: enforce":                     "step_up",
+		"mode: step_up":                     "",
+		"mode: block":                       "challenge.interaction.mode",
+		"mode: observe\n    threshold: 19":  "threshold",
+		"mode: observe\n    threshold: 200": "",
+	} {
+		_, err := config.Decode(strings.NewReader(validMinimalYAML + "challenge:\n  interaction:\n    " + yaml + "\n"))
+		if (want == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), want)) {
+			t.Errorf("%q: err = %v, want %q", yaml, err, want)
 		}
 	}
 }

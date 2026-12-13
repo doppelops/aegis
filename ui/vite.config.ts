@@ -8,6 +8,7 @@ export default defineConfig({
       output: {
         manualChunks: {
           echarts: ['echarts/core', 'echarts/charts', 'echarts/components', 'echarts/renderers'],
+          'ag-grid': ['ag-grid-community', 'ag-grid-react'],
         },
       },
     },

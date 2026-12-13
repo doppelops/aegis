@@ -250,6 +250,23 @@ export interface AegisEvent {
   score: number;
   reason?: string;
   token_id?: string;
+  /** How the request was judged and routed (always kept). */
+  profile?: string;
+  protocol?: string;
+  verified?: boolean;
+  verified_caller?: string;
+  tags?: string[];
+  pass_tier?: string;
+  /** More request details; only when events.record_requests is on, like method and path. */
+  http_proto?: string;
+  mcp_method?: string;
+  mcp_tool?: string;
+  /** The primary language tag only (en-US), never the whole list. */
+  accept_language?: string;
+  sec_fetch_site?: string;
+  sec_fetch_mode?: string;
+  request_bytes?: number;
+  tls_sni?: string;
 }
 
 export interface SummaryWebStats {

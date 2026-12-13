@@ -98,6 +98,8 @@ type RequestMeta struct {
 	MCPMethod         string // JSON-RPC method of an agent route request, when known before the policy runs
 	MCPTool           string // tool or prompt name of a tools/call or prompts/get request
 	MCPSessionHash    string // salted hash of Mcp-Session-Id; never the raw value
+	HTTPProto         string // protocol version of the request (HTTP/1.1, HTTP/2.0, HTTP/3.0)
+	RequestBytes      int64  // declared request body size (Content-Length); 0 when unknown or empty
 }
 
 // IdentityExtractor derives normalized, trust-boundary-aware client attributes from a request.
@@ -190,6 +192,9 @@ type Decision struct {
 	ScopeShadow bool `json:"-"`
 	// SelfTest marks a challenge issued by the self-test address; its pass works only there.
 	SelfTest bool `json:"-"`
+	// SelfTestStep (self-test only) sends the answer on to this step of the challenge ladder ("hold")
+	// whatever the checks see, so an operator can try the step.
+	SelfTestStep string `json:"-"`
 }
 
 // ScoringPolicy sets action score thresholds and PoW difficulty bounds.
