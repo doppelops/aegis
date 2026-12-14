@@ -1,11 +1,16 @@
 package challenge
 
 import (
+	"bytes"
 	"crypto/hmac"
 	"crypto/rand"
 	"encoding/base64"
 	"html/template"
+	"image"
+	_ "image/gif" // code-step pictures may be PNG or GIF
+	_ "image/png"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/doppelops/aegis/pkg/engine"
@@ -15,11 +20,34 @@ import (
 // engine.ChallengeStep ("digits" built in) makes the code, Aegis keeps only keyed hashes of the
 // answers, serves its own page and checks the answer.
 const (
-	stepCode     = "code"
-	failWrong    = "code:wrong"
-	codePageCSP  = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; media-src data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
-	maxRawAnswer = 4 * engine.MaxStepAnswerLen
+	stepCode    = "code"
+	failWrong   = "code:wrong"
+	codePageCSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; media-src data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+	// codePageCSPAudio is the code page of a seeded step, whose recording comes from the verify path.
+	codePageCSPAudio = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; media-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+	maxRawAnswer     = 4 * engine.MaxStepAnswerLen
+	// Bounds on a code step's picture, so a faulty step cannot bloat the page.
+	maxPictureBytes = 512 << 10
+	maxPictureW     = 640
+	maxPictureH     = 320
 )
+
+// pictureOf checks a code step's picture from its header: PNG or GIF, within the bounds above. ok is
+// false for anything else; no picture is fine (a step may offer only audio).
+func pictureOf(b []byte) (mime string, w, h int, ok bool) {
+	if len(b) == 0 {
+		return "", 0, 0, true
+	}
+	if len(b) > maxPictureBytes {
+		return "", 0, 0, false
+	}
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(b))
+	if err != nil || (format != "png" && format != "gif") ||
+		cfg.Width < 1 || cfg.Width > maxPictureW || cfg.Height < 1 || cfg.Height > maxPictureH {
+		return "", 0, 0, false
+	}
+	return "image/" + format, cfg.Width, cfg.Height, true
+}
 
 var codePage = template.Must(template.New("code.html").Option("missingkey=error").ParseFS(assets, "assets/code.html"))
 
@@ -51,26 +79,35 @@ func (c *Challenger) serveCode(w http.ResponseWriter, r *http.Request, meta engi
 	default: // a 5xx, so a busy server never counts against the visitor
 		return fail(http.StatusServiceUnavailable, "verify-busy")
 	}
-	inst, err := func() (engine.StepInstance, error) {
-		defer func() { <-slots }() // freed even if a plugin's step panics
-		return step.New(meta)
-	}()
-	if err != nil || len(inst.Answer) > engine.MaxStepAnswerLen {
-		return fail(http.StatusServiceUnavailable, "code-step-error")
-	}
 	p := ticket // same expiry as the ticket: viewing codes never extends it
 	p.Nonce, p.TicketNonce = rand.Text(), ticket.Nonce
-	tok, err := c.codec.seal(challengeDomain, func(key []byte) any {
-		p.BH, p.AnswerHash = bindHash(key, bind), answerHash(key, p.Nonce, inst.Answer)
-		for _, d := range inst.Decoys {
-			p.DecoyHashes = append(p.DecoyHashes, answerHash(key, p.Nonce, d))
-		}
-		return p
-	})
-	if err != nil {
+	var inst engine.StepInstance
+	var stepErr error
+	var seeded bool
+	tok, err := func() (string, error) {
+		defer func() { <-slots }() // freed even if a plugin's step panics
+		// The instance is made inside seal, so a seeded step's seed comes from the key that signs the page.
+		return c.codec.seal(challengeDomain, func(key []byte) any {
+			inst, seeded, stepErr = newInstance(step, meta, codeSeed(key, p.Nonce))
+			p.BH, p.AnswerHash = bindHash(key, bind), answerHash(key, p.Nonce, inst.Answer)
+			for _, d := range inst.Decoys {
+				p.DecoyHashes = append(p.DecoyHashes, answerHash(key, p.Nonce, d))
+			}
+			return p
+		})
+	}()
+	mime, picW, picH, picOK := pictureOf(inst.Page.Image)
+	switch {
+	case stepErr != nil || len(inst.Answer) > engine.MaxStepAnswerLen || !picOK:
+		return fail(http.StatusServiceUnavailable, "code-step-error")
+	case err != nil:
 		return fail(http.StatusServiceUnavailable, "issue-error")
 	}
-	w.Header().Set("Content-Security-Policy", cspForNext(codePageCSP, p.Next))
+	audio, csp := dataURL("audio/wav", inst.Page.Audio), codePageCSP
+	if seeded { // the recording is fetched from Aegis only when the visitor asks for it
+		audio, csp = template.URL(c.VerifyPath()+"?"+audioParam+"="+url.QueryEscape(tok)), codePageCSPAudio //nolint:gosec // G203: Aegis's own path and token
+	}
+	w.Header().Set("Content-Security-Policy", cspForNext(csp, p.Next))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -79,7 +116,8 @@ func (c *Challenger) serveCode(w http.ResponseWriter, r *http.Request, meta engi
 	pg := inst.Page
 	data["Prompt"], data["ImageAlt"], data["Numeric"] = pg.Prompt, pg.ImageAlt, pg.Numeric
 	data["MaxLen"] = min(max(pg.MaxLen, 1), engine.MaxStepAnswerLen)
-	data["Image"], data["Audio"] = dataURL("image/png", pg.Image), dataURL("audio/wav", pg.Audio)
+	data["Image"], data["Audio"] = dataURL(mime, pg.Image), audio
+	data["ImageW"], data["ImageH"] = picW, picH
 	data["Retry"] = p.Attempt > 0
 	_ = codePage.Execute(w, data)
 	return engine.VerifyResult{Status: http.StatusOK, Page: true, At: now}
@@ -94,37 +132,37 @@ func dataURL(mime string, b []byte) template.URL {
 
 // judgeCode checks a code answer: right passes, a decoy is proof of automation (403 "<step>:proven"),
 // and a wrong one gets a new code until challenge.step_up.code_attempts runs out.
-func (c *Challenger) judgeCode(r *http.Request, p challengePayload) (status int, reason, observed, stepUp string) {
+func (c *Challenger) judgeCode(r *http.Request, p challengePayload) (status int, reason, stepUp string) {
 	step, ok := engine.ChallengeStepByName(p.CodeKind)
 	raw := r.Form.Get("answer")
 	if !ok || p.AnswerHash == "" {
-		return http.StatusForbidden, string(engine.TokenMalformed), "", ""
+		return http.StatusForbidden, string(engine.TokenMalformed), ""
 	}
 	// One answer per ticket, whatever the result, so reopening a ticket cannot add tries.
 	if status, reason := spendIn(c.nonces, challengePayload{Nonce: p.TicketNonce, EXP: p.EXP}); status != 0 {
-		return status, reason, "", ""
+		return status, reason, ""
 	}
 	if len(raw) <= maxRawAnswer {
 		ans := step.Normalize(raw)
 		if hmac.Equal([]byte(answerHash(p.key, p.Nonce, ans)), []byte(p.AnswerHash)) {
-			return 0, "", "", ""
+			return 0, "", ""
 		}
 		for _, d := range p.DecoyHashes {
 			if hmac.Equal([]byte(answerHash(p.key, p.Nonce, ans)), []byte(d)) {
-				return http.StatusForbidden, p.CodeKind + ":proven", "", ""
+				return http.StatusForbidden, p.CodeKind + ":proven", ""
 			}
 		}
 	}
 	if p.Attempt+1 < c.cfg.Load().StepUp.Attempts {
-		return 0, "", "", failWrong
+		return 0, "", failWrong
 	}
-	return http.StatusForbidden, failWrong, "", ""
+	return http.StatusForbidden, failWrong, ""
 }
 
 // afterFailedHold sends a failed or faked hold on to the code step, or refuses it when there is none.
-func (c *Challenger) afterFailedHold() (status int, reason, observed, stepUp string) {
+func (c *Challenger) afterFailedHold() (status int, reason, stepUp string) {
 	if _, ok := engine.ChallengeStepByName(c.cfg.Load().StepUp.Code); ok {
-		return 0, "", "", failNotHeld
+		return 0, "", failNotHeld
 	}
-	return http.StatusForbidden, failNotHeld, "", ""
+	return http.StatusForbidden, failNotHeld, ""
 }

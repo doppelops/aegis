@@ -17,6 +17,16 @@ type Writer interface {
 	Close() error
 }
 
+// HoldingWriter is a Writer that holds events between calls and sends them later in bigger pieces.
+// The Sink hands it batches with Hold instead of WriteBatch and calls Tick every FlushInterval, so held
+// events go out on time without new ones. sent reports whether a call really sent something. Close
+// must send what is still held, within a bounded time: the Sink calls it last, at shutdown.
+type HoldingWriter interface {
+	Writer
+	Hold(ctx context.Context, batch []engine.Event) (sent bool, err error)
+	Tick(ctx context.Context) (sent bool, err error)
+}
+
 // Options tunes a Sink. Zero values use the defaults.
 type Options struct {
 	Name          string        // sink name for metrics and logs
@@ -102,6 +112,11 @@ func (s *Sink) run() {
 			batch = s.add(batch, ev)
 		case <-ticker.C:
 			batch = s.flush(batch)
+			if hw, ok := s.w.(HoldingWriter); ok {
+				if _, err := hw.Tick(context.Background()); err != nil {
+					s.opts.OnError(err)
+				}
+			}
 		case <-s.stop:
 			s.drain(batch)
 			return
@@ -133,7 +148,13 @@ func (s *Sink) flush(batch []engine.Event) []engine.Event {
 	if len(batch) == 0 {
 		return batch
 	}
-	if err := s.w.WriteBatch(context.Background(), batch); err != nil {
+	var err error
+	if hw, ok := s.w.(HoldingWriter); ok {
+		_, err = hw.Hold(context.Background(), batch)
+	} else {
+		err = s.w.WriteBatch(context.Background(), batch)
+	}
+	if err != nil {
 		s.opts.OnError(err)
 	}
 	return batch[:0]

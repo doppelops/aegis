@@ -134,14 +134,12 @@ func TestV02ConfigValidateFailClosed503(t *testing.T) {
 
 	var wg sync.WaitGroup
 	for range 4 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			code, out := postValidateConfig(t, srv.URL, baseYAML, slice7bTok, "")
 			if code != http.StatusOK || out["valid"] != true {
 				t.Errorf("in-slot request = (%d, %v), want 200 valid:true", code, out)
 			}
-		}()
+		})
 	}
 	for range 4 {
 		<-entered

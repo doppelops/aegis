@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"text/template/parse"
 	"unicode/utf8"
 
@@ -249,21 +250,22 @@ func buildScriptCSP(outA, outB []byte) (string, error) {
 			return "", errors.New("inline <script> content must be static (pass VerifyURL/Token/Nonce/Difficulty via HTML data attributes or form inputs)")
 		}
 	}
-	csp := baseChallengeCSP + "; script-src"
+	var csp strings.Builder
+	csp.WriteString(baseChallengeCSP + "; script-src")
 	for _, pin := range scriptPins(scriptsA) {
-		csp += " " + pin
+		csp.WriteString(" " + pin)
 	}
 	if scriptsUse(scriptsA, "WebAssembly") {
-		csp += " 'wasm-unsafe-eval'"
+		csp.WriteString(" 'wasm-unsafe-eval'")
 	}
 	if scriptsUse(scriptsA, "new Worker(") {
-		csp += "; worker-src blob:"
+		csp.WriteString("; worker-src blob:")
 	}
 	if scriptsUse(scriptsA, "fetch(") {
 		// Same-origin only: the page posts its solution to the verify path it was served with.
-		csp += "; connect-src 'self'"
+		csp.WriteString("; connect-src 'self'")
 	}
-	return csp, nil
+	return csp.String(), nil
 }
 
 // scriptPins returns the distinct CSP SHA-256 sources for scripts, in order.

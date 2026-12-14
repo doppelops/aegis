@@ -4,6 +4,21 @@ All notable changes to Aegis are documented in this file. Format follows [Keep a
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-13
+
+### Added
+
+- Code steps from plugins may give a GIF picture as well as PNG, up to 640x320 pixels and 512 KiB; the code page shows it at its own size. Anything else is refused (`code-step-error`) rather than served.
+- For programs built on Aegis: a plugin detector can ask for a harder proof of work (`SignalResult.ExtraBits`, never easier, at most 8 bits, within `scoring.pow_difficulty` max for SHA-256 and the Argon2id maximum); a challenge check that steps a visitor up can send them straight to the code step (`VerifyCheckResult.StepTo`; with the code step off they get the hold); and plugins get Aegis's decision store (`plugin.Env.Store`) to write bans that show and lift like any other.
+- For programs built on Aegis: `plugin.RegisterEventWriters` sends every event (requests, challenges, firewall drops) to a plugin's own destinations, each in batches behind a bounded queue of its own, with drops and errors in the event sink metrics (`plugin-<name>`); a writer that builds bigger pieces over time can hold events (`plugin.EventHolder`). `pkg/netguard` is the outbound client Aegis's own outputs and feeds use, now public: it refuses link-local, metadata, loopback and private addresses as configured, at dial time, and never follows redirects.
+- For programs built on Aegis: a code step that implements `engine.SeededStep` makes its code from a secret seed, so its page links the recording instead of carrying it; Aegis makes the recording only when the visitor presses play (`<path_prefix>/verify?audio=`), for the same visitor while the code is unanswered, within the verify rate limit, and only if it belongs to the page's code. The built-in `digits` step is unchanged.
+- For programs built on Aegis: a plugin detector's block can ask the client to come back later (`SignalResult.RetryAfter`, at most an hour): the request is answered `429 Too Many Requests` with `Retry-After` in seconds, rounded up, instead of `403` (proxy, mcp/a2a/agent routes and forward-auth alike; a watch-only site still lets it through). A detector that implements `engine.PostAllowProvider` also runs after a safelist or a verified bot allowed the request (`EvalSnapshot.Allowed`), and may tag it or block it; nothing runs after a block.
+- For programs built on Aegis: `pkg/codestep` also gives the spoken digit clips (`DigitClips`, copies) and the WAV wrapper (`EncodeWAV`), so a code step can make a recording of its own from them.
+
+### Changed
+
+- Plugin detectors now score after the built-in load check instead of before it, so they see `load:backpressure`.
+
 ## [0.9.0] - 2026-12-13
 
 ### Added

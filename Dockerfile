@@ -19,7 +19,10 @@ ARG COMMIT=none
 ARG DATE=unknown
 ARG RENDER_GIT_COMMIT=""
 
+# The compile step keeps Go's build cache between builds on the same machine (the test server, a
+# laptop), so a small change recompiles little. Modules stay in the layer above, which CI caches.
 RUN --mount=type=bind,source=.,target=/ctx,ro \
+    --mount=type=cache,target=/root/.cache/go-build \
     set -eu; \
     ver="${VERSION:-dev}"; \
     rev="${COMMIT:-none}"; \

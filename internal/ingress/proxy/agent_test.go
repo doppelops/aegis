@@ -252,14 +252,14 @@ func TestDiscoveryPathsAreCountedOnAnyRoute(t *testing.T) {
 
 func TestAgentMetricLabelsStayBounded(t *testing.T) {
 	env := newAgentEnv(t, "mcp", "", scriptedPolicy{action: engine.ActionAllow})
-	for i := 0; i < 50; i++ {
+	for i := range 50 {
 		env.post("/mcp", `{"method":"evil/`+strings.Repeat("a", i+1)+`"}`, nil)
 	}
 	env.post("/mcp", toolCall, nil)
 	rec := httptest.NewRecorder()
 	env.metrics.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	var series int
-	for _, line := range strings.Split(rec.Body.String(), "\n") {
+	for line := range strings.SplitSeq(rec.Body.String(), "\n") {
 		if strings.HasPrefix(line, "aegis_agent_requests_total{") {
 			series++
 			if strings.Contains(line, "evil") {

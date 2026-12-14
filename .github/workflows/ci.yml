@@ -53,15 +53,15 @@ jobs:
         run: |
           set -euo pipefail
           found=0
-          for pkg in $(go list ./...); do
-            dir=$(go list -f '{{.Dir}}' "$pkg")
+          # One go list for every package's import path and folder (fd 3, so nothing inside reads it).
+          while read -r pkg dir <&3; do
             targets=$(grep -hE '^func Fuzz[A-Za-z0-9_]+\(' "$dir"/*_test.go 2>/dev/null | sed -E 's/^func (Fuzz[A-Za-z0-9_]+)\(.*/\1/' || true)
             for fn in $targets; do
               found=1
               echo "Fuzzing ${pkg}::${fn}"
               go test -run=^$ -fuzz="^${fn}\$" -fuzztime=3s "$pkg"
             done
-          done
+          done 3< <(go list -f '{{.ImportPath}} {{.Dir}}' ./...)
           if [ "$found" -eq 0 ]; then
             echo "No fuzz targets present yet."
           fi
@@ -114,7 +114,7 @@ jobs:
           context: .
           platforms: linux/amd64
           push: false
-          cache-from: type=gha
+          cache-from: type=gha,scope=aegis
       - name: Build multi-arch container image (main)
         if: github.event_name != 'pull_request'
         uses: docker/build-push-action@v6
@@ -122,5 +122,5 @@ jobs:
           context: .
           platforms: linux/amd64,linux/arm64
           push: false
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=aegis
+          cache-to: type=gha,mode=max,scope=aegis

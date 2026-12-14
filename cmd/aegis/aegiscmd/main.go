@@ -1089,13 +1089,13 @@ func buildProxy(ctx context.Context, cfg config.Config, metrics *telemetry.Metri
 	if err != nil {
 		return fail(err)
 	}
-	plugins, err = plugin.Build(plugin.Env{Logger: logger, Clock: engine.SystemClock{}})
+	plugins, err = plugin.Build(plugin.Env{Logger: logger, Clock: engine.SystemClock{}, Store: st})
 	if err != nil {
 		return fail(err)
 	}
-	// Manual operator Deny in StateStore runs ahead of safelist feeds and Web Bot Auth, then Feeds -> WebBotAuth -> Automated StateStore -> Behavior -> plugins -> Load -> Policy (docs/CONFIG.md §3).
-	providers := append([]engine.SignalProvider{store.NewDecisionProvider(st), feedStore, wba, store.NewAutomatedDecisionProvider(st), beh}, plugins.Providers...)
-	eng := engine.New(engine.SystemClock{}, pol, append(providers, loadTracker)...)
+	// Manual operator Deny in StateStore runs ahead of safelist feeds and Web Bot Auth, then Feeds -> WebBotAuth -> Automated StateStore -> Behavior -> Load -> plugins -> Policy (docs/CONFIG.md §3).
+	builtin := []engine.SignalProvider{store.NewDecisionProvider(st), feedStore, wba, store.NewAutomatedDecisionProvider(st), beh}
+	eng := engine.New(engine.SystemClock{}, pol, signalProviders(builtin, loadTracker, plugins.Providers)...)
 	chal := newChallenger(tokenCodec, metrics, cfg.Challenge, plugins.Checks)
 	commitTemplates, err := prepareChallengePages(chal, cfg)
 	if err != nil {

@@ -77,8 +77,9 @@ func (a automationCheck) Check(r *http.Request, _ engine.RequestMeta, sub engine
 
 // runChecks runs every VerifyCheck on an accepted answer. reject is the first refusing check's reason
 // ("<name>:<tags>"); stepUp the first step-up verdict ("<name>-stepup:<tags>"); observed lists what the
-// others saw ("<name>-observed:<tags>", joined by "; ").
-func (c *Challenger) runChecks(r *http.Request, meta engine.RequestMeta, p challengePayload) (observed, stepUp, reject string) {
+// others saw ("<name>-observed:<tags>", joined by "; "). toCode reports that a check stepping up asked
+// for the code step.
+func (c *Challenger) runChecks(r *http.Request, meta engine.RequestMeta, p challengePayload) (observed, stepUp, reject string, toCode bool) {
 	var seen []string
 	for _, chk := range *c.checks.Load() {
 		name := chk.Name()
@@ -94,14 +95,19 @@ func (c *Challenger) runChecks(r *http.Request, meta engine.RequestMeta, p chall
 		}
 		switch {
 		case res.Reject:
-			return "", "", label
-		case res.StepUp && stepUp == "":
-			stepUp = strings.Replace(label, name, name+"-stepup", 1)
+			return "", "", label, false
+		case res.StepUp:
+			toCode = toCode || res.StepTo == engine.StepToCode
+			if stepUp == "" {
+				stepUp = strings.Replace(label, name, name+"-stepup", 1)
+			} else {
+				seen = append(seen, strings.Replace(label, name, name+"-observed", 1))
+			}
 		default:
 			seen = append(seen, strings.Replace(label, name, name+"-observed", 1))
 		}
 	}
-	return strings.Join(seen, "; "), stepUp, ""
+	return strings.Join(seen, "; "), stepUp, "", toCode
 }
 
 // AddVerifyCheck adds a check that every accepted challenge answer must pass, after the built-in

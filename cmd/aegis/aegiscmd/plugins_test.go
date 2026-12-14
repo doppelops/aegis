@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -41,13 +42,17 @@ func (d *testDetector) Close() error                                            
 var (
 	registerTestDetector sync.Once
 	theTestDetector      = &testDetector{}
+	testDetectorStore    atomic.Pointer[engine.StateStore] // what the factory was handed
 )
 
 // A registered plugin is wired in by buildProxy: it scores requests, records their outcomes, and is
 // closed at shutdown, without any change to Aegis's own code.
 func TestRegisteredPluginIsWiredIn(t *testing.T) {
 	registerTestDetector.Do(func() {
-		plugin.RegisterSignalProvider("test_detector", func(plugin.Env) (*testDetector, error) { return theTestDetector, nil })
+		plugin.RegisterSignalProvider("test_detector", func(env plugin.Env) (*testDetector, error) {
+			testDetectorStore.Store(&env.Store)
+			return theTestDetector, nil
+		})
 	})
 	origin := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	defer origin.Close()
@@ -58,6 +63,9 @@ func TestRegisteredPluginIsWiredIn(t *testing.T) {
 	rt, err := buildProxy(t.Context(), cfg, telemetry.NewMetrics(), telemetry.NewLogger("json", io.Discard), nil)
 	if err != nil {
 		t.Fatalf("buildProxy: %v", err)
+	}
+	if st := testDetectorStore.Load(); st == nil || *st == nil {
+		t.Fatal("the plugin was not handed Aegis's decision store")
 	}
 	srv := httptest.NewServer(rt.publicHandler)
 	defer srv.Close()
@@ -111,5 +119,33 @@ func TestPluginRecordersAllSeeEveryCall(t *testing.T) {
 	base := countingRecorder{calls: &calls}
 	if got := withPluginRecorders(base, nil); got != engine.OutcomeRecorder(base) {
 		t.Fatal("with no plugin recorders the built-in one should be used as is")
+	}
+}
+
+type tagProvider struct {
+	name string
+	tag  string
+	saw  *[]string
+}
+
+func (p tagProvider) Name() string { return p.name }
+func (p tagProvider) Evaluate(_ context.Context, snap *engine.EvalSnapshot) (engine.SignalResult, error) {
+	if p.saw != nil {
+		*p.saw = append(*p.saw, snap.Tags...)
+	}
+	if p.tag == "" {
+		return engine.SignalResult{}, nil
+	}
+	return engine.SignalResult{Tags: []string{p.tag}}, nil
+}
+
+// Plugins score after the load provider, so they see load:backpressure.
+func TestPluginsSeeTheLoadTag(t *testing.T) {
+	var saw []string
+	providers := signalProviders([]engine.SignalProvider{tagProvider{name: "behavior", tag: "behavior:x"}},
+		tagProvider{name: "load", tag: "load:backpressure"}, []engine.SignalProvider{tagProvider{name: "plugin", saw: &saw}})
+	_ = engine.New(nil, nil, providers...).Evaluate(context.Background(), engine.RequestMeta{})
+	if !slices.Equal(saw, []string{"behavior:x", "load:backpressure"}) {
+		t.Fatalf("the plugin saw %v, want the built-in and load tags", saw)
 	}
 }

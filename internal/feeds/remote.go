@@ -117,8 +117,7 @@ func (h *HTTPSource) Fetch(ctx context.Context, etag, lastModified string) (Fetc
 	}
 	resp, err := h.client.Do(req)
 	if err != nil {
-		var ue *url.Error
-		if errors.As(err, &ue) {
+		if ue, ok := errors.AsType[*url.Error](err); ok {
 			return FetchResult{}, fmt.Errorf("http get: %w", ue.Err)
 		}
 		return FetchResult{}, errors.New("http get failed")

@@ -246,8 +246,7 @@ func loadToken(envName, filePath string) (string, error) {
 }
 
 func redactURLErr(op string, err error) error {
-	var ue *url.Error
-	if errors.As(err, &ue) {
+	if ue, ok := errors.AsType[*url.Error](err); ok {
 		return fmt.Errorf("cloudflare: %s: %w", op, ue.Err)
 	}
 	return fmt.Errorf("cloudflare: %s failed", op)

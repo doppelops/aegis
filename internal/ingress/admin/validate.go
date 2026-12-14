@@ -42,8 +42,7 @@ func readYAMLBody(w http.ResponseWriter, r *http.Request) ([]byte, int, string) 
 	r.Body = http.MaxBytesReader(w, r.Body, maxConfigValidateBytes)
 	raw, err := io.ReadAll(r.Body)
 	if err != nil {
-		var maxErr *http.MaxBytesError
-		if errors.As(err, &maxErr) {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 			return nil, http.StatusRequestEntityTooLarge, fmt.Sprintf("config payload exceeds %d KiB limit", maxConfigValidateBytes>>10)
 		}
 		return nil, http.StatusBadRequest, err.Error()

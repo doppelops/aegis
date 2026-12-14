@@ -122,6 +122,9 @@ type EvalSnapshot struct {
 	Tags        []string // read-only; providers must not mutate or sort in place
 	Score       int
 	Enforcement Mode // active global enforcement mode (ModeEnforce or ModeShadow)
+	// Allowed reports that an earlier provider already short-circuited ActionAllow. Only providers
+	// that implement PostAllowProvider run after that, so only they ever see it set.
+	Allowed bool
 }
 
 // CrawlerVerifiedTagPrefix starts the tag a request gets when it claims a built-in crawler's User-Agent
@@ -136,12 +139,34 @@ type SignalResult struct {
 	ShortCircuit Action // only ActionAllow and ActionDeny short-circuit the pipeline
 	BypassPass   bool   // when true, a valid pass cookie does not clear challenge tiers (e.g. severe behavioral burst)
 	Reason       string
+	// ExtraBits asks for a harder proof of work on this request: bits added to the difficulty the
+	// score sets, for both algorithms, within their configured maximums. Below zero counts as zero, so
+	// a provider can only make the work harder.
+	ExtraBits int
+	// RetryAfter, with ShortCircuit ActionDeny, asks the client to come back later instead of refusing
+	// it: the request is answered 429 Too Many Requests with a Retry-After header in place of 403. It
+	// is clamped to [0, MaxRetryAfter] and ignored with any other outcome.
+	RetryAfter time.Duration
 }
+
+// MaxRetryAfter bounds how long a deny may ask a client to wait (SignalResult.RetryAfter).
+const MaxRetryAfter = time.Hour
+
+// MaxExtraBits bounds the extra proof-of-work bits all providers together can ask for.
+const MaxExtraBits = 8
 
 // SignalProvider inspects a request snapshot and emits tags, score deltas, or short-circuit actions.
 type SignalProvider interface {
 	Name() string
 	Evaluate(ctx context.Context, snap *EvalSnapshot) (SignalResult, error)
+}
+
+// PostAllowProvider is an optional interface a SignalProvider may implement so the Engine still runs
+// it after an earlier provider short-circuits ActionAllow (never after ActionDeny). Such a provider
+// sees EvalSnapshot.Allowed set; it may add tags, or short-circuit ActionDeny to override the allow.
+// Any other short-circuit it returns then is ignored, and the policy still does not run.
+type PostAllowProvider interface {
+	RunAfterAllow() bool
 }
 
 // PolicyOutcome is a PolicyEvaluator's verdict; Audit entries are appended to the Decision verbatim.
@@ -187,6 +212,12 @@ type Decision struct {
 	Audit       []AuditEntry `json:"audit"`
 	EvaluatedAt time.Time    `json:"evaluated_at"`
 	Difficulty  int          `json:"difficulty"` // PoW leading-zero bits; set only for ActionPoW
+	// ExtraBits is what the providers asked to add to the proof of work (SignalResult.ExtraBits),
+	// at most MaxExtraBits. Difficulty already includes it; a pow-argon2id challenge adds it too.
+	ExtraBits int `json:"extra_bits,omitempty"`
+	// RetryAfter is the wait a provider's deny asked for (SignalResult.RetryAfter), within
+	// [0, MaxRetryAfter]; set only for ActionDeny. See RetryAfterSeconds.
+	RetryAfter time.Duration `json:"retry_after,omitempty"`
 	// ScopeShadow reports that the server, route or profile is watch-only. A single rule on trial
 	// (mode: shadow) does not set it, so traps and the firewall keep working for what it matches.
 	ScopeShadow bool `json:"-"`
@@ -195,6 +226,19 @@ type Decision struct {
 	// SelfTestStep (self-test only) sends the answer on to this step of the challenge ladder ("hold")
 	// whatever the checks see, so an operator can try the step.
 	SelfTestStep string `json:"-"`
+}
+
+// RetryAfterSeconds is the Retry-After header value of a deny that asked the client to wait: whole
+// seconds, rounded up, within [1, MaxRetryAfter]. It is 0 for any other decision, which keeps its
+// usual answer.
+func (d Decision) RetryAfterSeconds() int {
+	if d.Action != ActionDeny || d.RetryAfter <= 0 {
+		return 0
+	}
+	if d.RetryAfter >= MaxRetryAfter { // before rounding up, which could overflow
+		return int(MaxRetryAfter / time.Second)
+	}
+	return int((d.RetryAfter + time.Second - 1) / time.Second)
 }
 
 // ScoringPolicy sets action score thresholds and PoW difficulty bounds.
@@ -264,6 +308,7 @@ type Engine struct {
 	clock     Clock
 	policy    PolicyEvaluator
 	providers []SignalProvider
+	postAllow []bool // postAllow[i]: providers[i] runs after an ActionAllow short-circuit
 	snap      atomic.Pointer[RuntimeSnapshot]
 }
 
@@ -274,6 +319,11 @@ func New(clock Clock, policy PolicyEvaluator, providers ...SignalProvider) *Engi
 		clock = SystemClock{}
 	}
 	e := &Engine{clock: clock, policy: policy, providers: slices.DeleteFunc(slices.Clone(providers), func(p SignalProvider) bool { return p == nil })}
+	e.postAllow = make([]bool, len(e.providers))
+	for i, p := range e.providers {
+		pa, ok := p.(PostAllowProvider)
+		e.postAllow[i] = ok && pa.RunAfterAllow()
+	}
 	e.snap.Store(&RuntimeSnapshot{Enforcement: ModeEnforce, Scoring: DefaultScoringPolicy()})
 	return e
 }
@@ -406,33 +456,68 @@ func powDifficulty(dec Decision, sp ScoringPolicy) int {
 	if sp.Deny > sp.PoW && dec.Score > sp.PoW {
 		d = max(d, sp.PowMin+(dec.Score-sp.PoW)*(sp.PowMax-sp.PowMin)/(sp.Deny-sp.PoW))
 	}
-	return min(max(d, sp.PowMin), sp.PowMax)
+	return min(max(d, sp.PowMin)+dec.ExtraBits, sp.PowMax)
 }
 
+// runProviders runs the providers in order until one short-circuits. After ActionDeny nothing else
+// runs; after ActionAllow only the later providers that implement PostAllowProvider do.
 func (e *Engine) runProviders(ctx context.Context, snap *EvalSnapshot, dec *Decision) bool {
 	var bypassPass bool
-	for _, p := range e.providers {
-		res, err := p.Evaluate(ctx, snap)
-		if err != nil {
-			dec.Audit = append(dec.Audit, AuditEntry{Provider: p.Name(), Reason: ReasonProviderError, Err: err.Error()})
-			continue
+	for i, p := range e.providers {
+		res, sc := runProvider(ctx, p, snap, dec, &bypassPass)
+		if sc == ActionDeny {
+			setDeny(dec, res)
+			return bypassPass
 		}
-		appendReadOnlyTags(&snap.Tags, res.Tags)
-		snap.Score += res.ScoreDelta
-		bypassPass = bypassPass || res.BypassPass
-		var sc Action
-		if res.ShortCircuit == ActionAllow || res.ShortCircuit == ActionDeny {
-			sc = res.ShortCircuit
-		}
-		if len(res.Tags) > 0 || res.ScoreDelta != 0 || sc != "" {
-			dec.Audit = append(dec.Audit, AuditEntry{Provider: p.Name(), Tags: res.Tags, Delta: res.ScoreDelta, Action: sc, Reason: res.Reason})
-		}
-		if sc != "" {
-			dec.Action, dec.Reason = sc, res.Reason
+		if sc == ActionAllow {
+			dec.Action, dec.Reason = ActionAllow, res.Reason
+			snap.Allowed = true
+			e.runAfterAllow(ctx, i+1, snap, dec, &bypassPass)
 			return bypassPass
 		}
 	}
 	return bypassPass
+}
+
+// runAfterAllow runs the post-allow providers from index from on; the first ActionDeny overrides the allow.
+func (e *Engine) runAfterAllow(ctx context.Context, from int, snap *EvalSnapshot, dec *Decision, bypassPass *bool) {
+	for j := from; j < len(e.providers); j++ {
+		if !e.postAllow[j] {
+			continue
+		}
+		if res, sc := runProvider(ctx, e.providers[j], snap, dec, bypassPass); sc == ActionDeny {
+			setDeny(dec, res)
+			return
+		}
+	}
+}
+
+// runProvider applies one provider's result to snap and dec and returns it with its short-circuit
+// action: ActionAllow, ActionDeny, or "" for none (also when the provider failed).
+func runProvider(ctx context.Context, p SignalProvider, snap *EvalSnapshot, dec *Decision, bypassPass *bool) (SignalResult, Action) {
+	res, err := p.Evaluate(ctx, snap)
+	if err != nil {
+		dec.Audit = append(dec.Audit, AuditEntry{Provider: p.Name(), Reason: ReasonProviderError, Err: err.Error()})
+		return SignalResult{}, ""
+	}
+	appendReadOnlyTags(&snap.Tags, res.Tags)
+	snap.Score += res.ScoreDelta
+	*bypassPass = *bypassPass || res.BypassPass
+	dec.ExtraBits = min(dec.ExtraBits+min(max(res.ExtraBits, 0), MaxExtraBits), MaxExtraBits)
+	var sc Action
+	if res.ShortCircuit == ActionAllow || res.ShortCircuit == ActionDeny {
+		sc = res.ShortCircuit
+	}
+	if len(res.Tags) > 0 || res.ScoreDelta != 0 || sc != "" {
+		dec.Audit = append(dec.Audit, AuditEntry{Provider: p.Name(), Tags: res.Tags, Delta: res.ScoreDelta, Action: sc, Reason: res.Reason})
+	}
+	return res, sc
+}
+
+// setDeny records a provider's ActionDeny short-circuit, with the wait it asked for.
+func setDeny(dec *Decision, res SignalResult) {
+	dec.Action, dec.Reason = ActionDeny, res.Reason
+	dec.RetryAfter = min(max(res.RetryAfter, 0), MaxRetryAfter)
 }
 
 // runPolicy applies the evaluator's outcome to dec and returns it, failing open on evaluator errors.
@@ -464,7 +549,7 @@ func appendReadOnlyTags(dst *[]string, src []string) {
 		return
 	}
 	if len(*dst) == 0 {
-		*dst = src[:len(src):len(src)] // force alloc on later append
+		*dst = slices.Clip(src) // force alloc on later append
 		return
 	}
 	*dst = append(*dst, src...)

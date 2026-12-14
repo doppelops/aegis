@@ -16,6 +16,7 @@ import (
 	"math"
 	"math/big"
 	mrand "math/rand/v2"
+	"slices"
 	"strings"
 	"sync"
 
@@ -289,7 +290,7 @@ func disc(img *image.RGBA, cx, cy, r float64, c color.RGBA) {
 // Speak joins the digit clips into one 8 kHz 8-bit WAV with random gaps, loudness and a little noise,
 // so no two recordings of a code are the same bytes. code must be digits only.
 func Speak(code string, rng *mrand.Rand) ([]byte, error) {
-	const rate = 8000
+	const rate = SampleRate
 	pcm := make([]byte, 0, rate*6)
 	silence := func(sec float64) {
 		for range int(sec * rate) {
@@ -313,16 +314,38 @@ func Speak(code string, rng *mrand.Rand) ([]byte, error) {
 		}
 		silence(0.35 + rng.Float64()*0.35)
 	}
+	return EncodeWAV(pcm), nil
+}
+
+// SampleRate is the rate of DigitClips' samples and of EncodeWAV's files: 8 kHz, 8-bit unsigned, mono.
+const SampleRate = 8000
+
+// DigitClips returns the spoken digits 0 to 9 as SampleRate samples (128 is silence), for a step that
+// makes its own recording. Each call returns fresh copies.
+func DigitClips() ([10][]byte, error) {
+	clips, err := digitPCM()
+	if err != nil {
+		return clips, err
+	}
+	for i := range clips {
+		clips[i] = slices.Clone(clips[i])
+	}
+	return clips, nil
+}
+
+// EncodeWAV wraps SampleRate samples (8-bit unsigned, mono) in a WAV file, as engine.StepPage.Audio
+// takes it.
+func EncodeWAV(pcm []byte) []byte {
 	var buf bytes.Buffer
 	n := uint32(len(pcm)) //nolint:gosec // G115: a few seconds of 8 kHz audio, far below 4 GiB
 	hdr := []any{[4]byte{'R', 'I', 'F', 'F'}, 36 + n, [4]byte{'W', 'A', 'V', 'E'},
-		[4]byte{'f', 'm', 't', ' '}, uint32(16), uint16(1), uint16(1), uint32(rate), uint32(rate), uint16(1), uint16(8),
+		[4]byte{'f', 'm', 't', ' '}, uint32(16), uint16(1), uint16(1), uint32(SampleRate), uint32(SampleRate), uint16(1), uint16(8),
 		[4]byte{'d', 'a', 't', 'a'}, n}
 	for _, v := range hdr {
 		_ = binary.Write(&buf, binary.LittleEndian, v)
 	}
 	buf.Write(pcm)
-	return buf.Bytes(), nil
+	return buf.Bytes()
 }
 
 // digitPCM is the 8-bit samples of each digit's clip, read from the embedded files once.

@@ -15,6 +15,7 @@ import (
 	_ "github.com/doppelops/aegis/internal/events/sqlhistory/drivers" // SQLite and Postgres drivers (ADR-0014)
 	"github.com/doppelops/aegis/internal/telemetry"
 	"github.com/doppelops/aegis/pkg/engine"
+	"github.com/doppelops/aegis/pkg/plugin"
 )
 
 // eventStores holds the event history and outputs chosen in cfg.Events (ADR-0011).
@@ -61,6 +62,13 @@ func newEventStores(cfg config.Config, stdout io.Writer, metrics *telemetry.Metr
 			}
 		}
 		es.add(events.Scoped(w, o.Scope), fmt.Sprintf("output-%d-%s", i, o.Type), metrics, logger)
+	}
+	writers, err := plugin.BuildEventWriters(plugin.Env{Logger: logger, Clock: engine.SystemClock{}})
+	if err != nil {
+		return nil, errors.Join(err, es.close())
+	}
+	for _, nw := range writers {
+		es.add(nw.Writer, "plugin-"+nw.Name, metrics, logger) // each with its own queue: a slow one holds up no other
 	}
 	return es, nil
 }

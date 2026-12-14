@@ -63,7 +63,7 @@ flowchart TD
     CTL["cmd/aegisctl"] -. "/api/v1/*" .-> ING
 ```
 
-1. **`pkg/engine`, `pkg/ja4` and `pkg/plugin` import the Go standard library only** (`pkg/plugin` also uses `pkg/engine`). Neither imports config loaders, CLI flags, HTTP routers, or storage drivers.
+1. **`pkg/engine`, `pkg/ja4`, `pkg/netguard` and `pkg/plugin` import the Go standard library only** (`pkg/plugin` also uses `pkg/engine`). Neither imports config loaders, CLI flags, HTTP routers, or storage drivers.
 2. **Peer adapters do not import one another.** `internal/*` packages communicate through `pkg/engine` contracts, with explicit exceptions for `internal/config`, `internal/telemetry`, and parent-package helpers.
 3. **`cmd/aegis` stays headless.** Both `cmd/aegisctl` and the Web Console (`ui/`) are separate processes talking to `/api/v1/*` ([ADR-0006](adr/0006-crypto-agility-pq-readiness-and-admin-auth.md)).
 
@@ -80,7 +80,7 @@ flowchart LR
     SAFE -- "Allow" --> UP["Upstream / 200"]
     SAFE -- "None" --> TOK{"Pass Cookie\n(HS256 + Binding)"}
     TOK -- "Valid & Bound" --> FAST["Check Hard Bans &\nBypass-Pass Bursts"]
-    TOK -- "Mismatch / Absent" --> PIPE["Signal Pipeline\n(Feeds -> Auto Bans -> Behavior -> plugins -> Load -> Policy)"]
+    TOK -- "Mismatch / Absent" --> PIPE["Signal Pipeline\n(Feeds -> Auto Bans -> Behavior -> Load -> plugins -> Policy)"]
     FAST -- "Clear" --> UP
     FAST -- "Tripped" --> PIPE
     PIPE --> ACT{"Score / Action Ladder"}
@@ -125,9 +125,10 @@ A plugin package registers with `github.com/doppelops/aegis/pkg/plugin`:
 
 | Register | What it is | Where it runs |
 | --- | --- | --- |
-| `RegisterSignalProvider` | an `engine.SignalProvider`; if it is also an `engine.OutcomeRecorder` it is wired as both | after Behavior, before Load and Policy, in registration order |
+| `RegisterSignalProvider` | an `engine.SignalProvider`; if it is also an `engine.OutcomeRecorder` it is wired as both | after Behavior and Load (so it sees `load:backpressure`), before Policy, in registration order; its `ExtraBits` asks for a harder proof of work; a deny with `RetryAfter` is answered `429` + `Retry-After`; as an `engine.PostAllowProvider` it also runs after an earlier allow (safelist, Web Bot Auth) and may deny it, never after a deny |
 | `RegisterOutcomeRecorder` | an `engine.OutcomeRecorder` | beside Behavior: sees every outcome; any one can report a token replay or refuse a `/verify` |
-| `RegisterVerifyCheck` | an `engine.VerifyCheck` | on every accepted challenge answer, after the built-in `challenge.automation` check; a check can seal a value into the challenge (`engine.VerifyCheckPageData`) and get it back at `/verify` |
+| `RegisterEventWriters` | zero or more named `plugin.EventWriter`s (optionally `plugin.EventHolder`s, which hold events and send them later) | on every event on the bus, in batches, each behind its own bounded queue (sink `plugin-<name>` in the event sink metrics); built before the other plugins, without `Env.Store` |
+| `RegisterVerifyCheck` | an `engine.VerifyCheck` | on every accepted challenge answer, after the built-in `challenge.automation` check; a check can seal a value into the challenge (`engine.VerifyCheckPageData`) and get it back at `/verify`; a check that steps up may ask for the code step (`StepTo: engine.StepToCode`) |
 
 `engine.RegisterChallengeKind` adds a name `challenge.default_kind` accepts (the program must then serve
 that kind itself). `engine.RegisterChallengeStep` adds a code step for the challenge ladder (an
@@ -135,7 +136,18 @@ that kind itself). `engine.RegisterChallengeStep` adds a code step for the chall
 decoys, a picture and a recording); Aegis seals keyed hashes of the answers, serves its own page and checks
 the answer. An answer matching a decoy is reported as proof of automation (`<step>:proven`), apart from a
 wrong answer. The built-in step is `digits`; its building blocks are public in `pkg/codestep` (random
-codes, the distorted picture, `DrawLayer` to paint an additional layer of digits, the spoken recording), so a
-step of your own can reuse them. Plugins are built once at start-up, kept across reloads, closed at shutdown if they
+codes, the distorted picture, `DrawLayer` to paint an additional layer of digits, the spoken recording, and
+for a recording of your own the spoken digit clips, `DigitClips`, and `EncodeWAV`), so a
+step of your own can reuse them. A step that also implements `engine.SeededStep` makes its code from a
+seed (a keyed hash of the page's nonce under the signing key, never sent to the visitor): its page then
+links the recording (`<path_prefix>/verify?audio=<page token>`, CSP `media-src 'self'`) instead of
+carrying it. Aegis makes the recording again only when the player asks, with `NewAudio` (no picture),
+for the same client while the code is unanswered, within `challenge.pow.verify_rate_limit` and a heavy
+slot, and serves it only if its answer matches the page's (keyed hash) and it is a WAV of at most 1 MiB.
+Steps without it keep the recording inside the page, as `digits` does. Plugins are built once at start-up, kept across reloads, closed at shutdown if they
 implement `io.Closer`, and keep their own settings (the Aegis config file does not configure them).
+A plugin that connects out can use `pkg/netguard`, the client Aegis's own outputs use: it refuses
+link-local and metadata addresses (and loopback and private networks unless allowed) at dial time, and
+never follows redirects. A factory gets `plugin.Env`: a logger, the clock, and `Store`, Aegis's decision store, where a ban the
+plugin writes (off the request path) is enforced, listed and lifted like any other.
 Not yet pluggable: replacing the built-in Challenger, and remote feed sources.

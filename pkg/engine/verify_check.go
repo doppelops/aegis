@@ -46,7 +46,14 @@ type VerifyCheckResult struct {
 	// StepUp sends the visitor to the next step of the challenge ladder instead of passing them
 	// (the check's own mode decides this, e.g. step_up). Reject wins over StepUp.
 	StepUp bool
+	// StepTo, with StepUp, names the step to send the visitor to. StepToCode skips the press-and-hold
+	// step; "" (or any other value) means the configured next step, as does StepToCode when the code
+	// step is off. When several checks step up, StepToCode wins whatever the order.
+	StepTo string
 }
+
+// StepToCode is the StepTo value for the code step (challenge.step_up.code).
+const StepToCode = "code"
 
 // Built-in challenge kinds (challenge.default_kind).
 const (

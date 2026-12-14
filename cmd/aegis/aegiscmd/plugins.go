@@ -1,12 +1,20 @@
 package aegiscmd
 
 import (
+	"slices"
+
 	"github.com/doppelops/aegis/pkg/engine"
 )
 
 // recorders fans one outcome out to the built-in recorder and every plugin recorder. Each one sees
 // every call (none is skipped because an earlier one already decided), so their counters stay right.
 type recorders []engine.OutcomeRecorder
+
+// signalProviders is the scoring order: the built-in providers, then Load, then the plugins, so a
+// plugin sees the load:backpressure tag (pkg/plugin).
+func signalProviders(builtin []engine.SignalProvider, load engine.SignalProvider, plugins []engine.SignalProvider) []engine.SignalProvider {
+	return append(append(slices.Clip(builtin), load), plugins...)
+}
 
 // withPluginRecorders returns base alone when no plugin records outcomes.
 func withPluginRecorders(base engine.OutcomeRecorder, extra []engine.OutcomeRecorder) engine.OutcomeRecorder {

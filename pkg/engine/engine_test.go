@@ -379,3 +379,36 @@ func TestEnginePolicyChallengeEdgeCases(t *testing.T) {
 		t.Fatalf("explicit difficulty suppressed score escalation: got %+v, want pow difficulty 21", dec)
 	}
 }
+
+// A provider can only make the proof of work harder: ExtraBits adds to the score's difficulty within
+// pow_max, below zero counts as zero, and all providers together add at most MaxExtraBits.
+func TestEngineExtraBits(t *testing.T) {
+	sp := engine.ScoringPolicy{MetaRefresh: 20, PoW: 40, Deny: 90, PowMin: 14, PowMax: 30}
+	bits := func(n int) engine.SignalProvider {
+		return stubProvider{name: "bits", fn: func(*engine.EvalSnapshot) (engine.SignalResult, error) {
+			return engine.SignalResult{ScoreDelta: 20, ExtraBits: n}, nil
+		}}
+	}
+	for _, c := range []struct {
+		name      string
+		providers []engine.SignalProvider
+		sp        engine.ScoringPolicy
+		want      int
+		wantExtra int
+	}{
+		{"none", []engine.SignalProvider{bits(0), bits(0)}, sp, 14, 0},
+		{"two plus one", []engine.SignalProvider{bits(2), bits(1)}, sp, 17, 3},
+		{"negative is zero", []engine.SignalProvider{bits(-5), bits(1)}, sp, 15, 1},
+		{"summed cap", []engine.SignalProvider{bits(6), bits(1 << 30)}, sp, 14 + engine.MaxExtraBits, engine.MaxExtraBits},
+		{"pow_max cap", []engine.SignalProvider{bits(2)}, engine.ScoringPolicy{MetaRefresh: 10, PoW: 20, Deny: 90, PowMin: 14, PowMax: 15}, 15, 2},
+	} {
+		eng := engine.New(nil, nil, c.providers...)
+		if err := eng.Reload(engine.RuntimeSnapshot{Scoring: c.sp}); err != nil {
+			t.Fatal(err)
+		}
+		dec := eng.Evaluate(context.Background(), engine.RequestMeta{})
+		if dec.Action != engine.ActionPoW || dec.Difficulty != c.want || dec.ExtraBits != c.wantExtra {
+			t.Errorf("%s: %s difficulty %d extra %d, want pow %d extra %d", c.name, dec.Action, dec.Difficulty, dec.ExtraBits, c.want, c.wantExtra)
+		}
+	}
+}

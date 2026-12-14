@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync/atomic"
 
@@ -214,7 +215,12 @@ func (h *Handler) writeDecision(w http.ResponseWriter, r *http.Request, meta eng
 		return
 	}
 	w.Header().Set("X-Aegis-Action", string(dec.Action))
-	h.finish(w, engine.EventRequestDenied, meta, dec, http.StatusForbidden)
+	status := http.StatusForbidden
+	if secs := dec.RetryAfterSeconds(); secs > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(secs)) // the deny asked the client to wait
+		status = http.StatusTooManyRequests
+	}
+	h.finish(w, engine.EventRequestDenied, meta, dec, status)
 }
 
 func (h *Handler) finish(w http.ResponseWriter, kind engine.EventKind, meta engine.RequestMeta, dec engine.Decision, status int) {

@@ -367,8 +367,8 @@ func (s *snapshot) clientIPFromHeaders(h http.Header) (ip netip.Addr, matched, p
 func (s *snapshot) walkForwardedFor(values []string, peer netip.Addr) (netip.Addr, []netip.Addr) {
 	client, chain := peer, []netip.Addr{peer}
 	hops := 0
-	for i := len(values) - 1; i >= 0; i-- {
-		rest, more := values[i], true
+	for _, value := range slices.Backward(values) {
+		rest, more := value, true
 		for more {
 			var hop string
 			if j := strings.LastIndexByte(rest, ','); j >= 0 {

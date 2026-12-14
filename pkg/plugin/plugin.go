@@ -33,6 +33,9 @@ import (
 type Env struct {
 	Logger *slog.Logger
 	Clock  engine.Clock
+	// Store holds Aegis's decisions: bans written here (Automated: true, with an expiry) are enforced,
+	// listed and lifted like any other. Write off the request path, from a goroutine of the plugin's own.
+	Store engine.StateStore
 }
 
 type entry struct {
@@ -47,6 +50,7 @@ const (
 	kindSignal kind = iota
 	kindRecorder
 	kindCheck
+	kindWriters // built apart, by BuildEventWriters
 )
 
 var registry struct {
@@ -67,7 +71,7 @@ func register(name string, k kind, f func(Env) (any, error)) {
 }
 
 // RegisterSignalProvider adds a detector to the engine. Registered providers score after the built-in
-// Behavior provider and before Load and Policy. If the provider also implements engine.OutcomeRecorder
+// Behavior and Load providers (so they see the load:backpressure tag) and before Policy. If the provider also implements engine.OutcomeRecorder
 // it is wired as one too, so a stateful detector that learns from outcomes is a single value.
 func RegisterSignalProvider[T engine.SignalProvider](name string, f func(Env) (T, error)) {
 	register(name, kindSignal, func(e Env) (any, error) { return f(e) })
@@ -100,6 +104,9 @@ func Build(env Env) (*Set, error) {
 	registry.Unlock()
 	s := &Set{}
 	for _, e := range entries {
+		if e.kind == kindWriters {
+			continue
+		}
 		v, err := e.make(env)
 		if err != nil {
 			return nil, errors.Join(fmt.Errorf("plugin %q: %w", e.name, err), s.Close())
@@ -120,6 +127,7 @@ func (s *Set) add(k kind, v any) {
 		s.Recorders = append(s.Recorders, v.(engine.OutcomeRecorder))
 	case kindCheck:
 		s.Checks = append(s.Checks, v.(engine.VerifyCheck))
+	case kindWriters: // never here: Build skips them
 	}
 	if c, ok := v.(io.Closer); ok {
 		s.closers = append(s.closers, c)

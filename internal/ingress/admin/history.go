@@ -160,10 +160,5 @@ func parseTime(raw, name string) (time.Time, error) {
 }
 
 func isEventKind(k engine.EventKind) bool {
-	for _, known := range engine.AllEventKinds() {
-		if k == known {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(engine.AllEventKinds(), k)
 }

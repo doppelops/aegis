@@ -7,10 +7,32 @@ on:
 
 permissions: {}
 
+# verify runs first; then the release archives and both images build at the same time, so the images
+# no longer wait for GoReleaser. Nothing is published unless verify passed.
 jobs:
+  verify:
+    name: Verify Release Commit
+    if: github.server_url == 'https://github.com'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+          check-latest: true
+      - name: Run race-enabled test suite
+        run: go test -race -count=1 ./...
+      - name: Verify go.mod tidy, docs drift and the challenge WASM
+        run: make mod-tidy-check docs-drift wasm-check
+      - name: Run govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
+
   release:
     name: Build, Package & Sign Release
     if: github.server_url == 'https://github.com'
+    needs: verify
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -24,12 +46,6 @@ jobs:
         with:
           go-version: "1.26.x"
           check-latest: true
-      - name: Run race-enabled test suite
-        run: go test -race -count=1 ./...
-      - name: Verify go.mod tidy and docs drift
-        run: make mod-tidy-check docs-drift
-      - name: Run govulncheck
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
       - name: Install Cosign
         uses: sigstore/cosign-installer@v3
         with:
@@ -54,7 +70,7 @@ jobs:
   container:
     name: Build, Push & Sign Container Image
     if: github.server_url == 'https://github.com'
-    needs: release
+    needs: verify
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -96,6 +112,8 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           sbom: true
           provenance: ${{ github.event.repository.visibility != 'public' && 'mode=max' || 'false' }}
+          cache-from: type=gha,scope=aegis
+          cache-to: type=gha,mode=max,scope=aegis
           build-args: |
             VERSION=${{ github.ref_name }}
             COMMIT=${{ steps.buildmeta.outputs.short }}
@@ -117,7 +135,7 @@ jobs:
   container-ui:
     name: Build, Push & Sign Web Console Image
     if: github.server_url == 'https://github.com'
-    needs: release
+    needs: verify
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -155,6 +173,8 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           sbom: true
           provenance: ${{ github.event.repository.visibility != 'public' && 'mode=max' || 'false' }}
+          cache-from: type=gha,scope=aegis-ui
+          cache-to: type=gha,mode=max,scope=aegis-ui
       - name: Install Cosign
         uses: sigstore/cosign-installer@v3
         with:

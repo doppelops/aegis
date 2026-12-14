@@ -533,8 +533,7 @@ var (
 // extractClientIP parses client_ip directly from a stored Event JSON blob without unmarshaling the
 // entire struct, falling back to full JSON decoding only when the field is formatted unusually.
 func extractClientIP(v []byte) (netip.Addr, bool) {
-	if i := bytes.Index(v, clientIPField); i >= 0 {
-		rest := v[i+len(clientIPField):]
+	if _, rest, ok := bytes.Cut(v, clientIPField); ok {
 		if end := bytes.IndexByte(rest, '"'); end > 0 && bytes.IndexByte(rest[:end], '\\') < 0 {
 			var ip netip.Addr
 			if ip.UnmarshalText(rest[:end]) == nil {

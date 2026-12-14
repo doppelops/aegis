@@ -10,6 +10,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/doppelops/aegis/internal/ingress"
@@ -105,7 +106,7 @@ func (h *Handler) agentCall(r *http.Request, meta *engine.RequestMeta, proto str
 	}
 	meta.Protocol = proto
 	if id := r.Header.Get("Mcp-Session-Id"); id != "" && len(id) <= 256 {
-		sum := sha256.Sum256(append(sessionSalt[:len(sessionSalt):len(sessionSalt)], id...))
+		sum := sha256.Sum256(append(slices.Clip(sessionSalt), id...))
 		meta.MCPSessionHash = hex.EncodeToString(sum[:8])
 	}
 	meta.MCPMethod, meta.MCPTool = peekAgentCall(r, h.hasBan(r.Context(), meta))
@@ -234,16 +235,16 @@ const (
 )
 
 // rejectAgent answers an mcp, a2a or agent request that Aegis refuses with JSON, never an HTML page:
-// 429 with Retry-After where a browser would have been challenged, 403 for a block. MCP and A2A get a
-// JSON-RPC 2.0 error body.
-func rejectAgent(w http.ResponseWriter, proto string, status int) {
+// 429 with Retry-After (retryAfter seconds) where a browser would have been challenged or the block
+// asked the client to wait, 403 for a block. MCP and A2A get a JSON-RPC 2.0 error body.
+func rejectAgent(w http.ResponseWriter, proto string, status int, retryAfter string) {
 	h := w.Header()
 	h.Set("Content-Type", "application/json")
 	h.Set("Cache-Control", "no-store, private")
 	var code int
 	var msg, short string
 	if status == rejectRateLimited {
-		h.Set("Retry-After", agentRetryAfter)
+		h.Set("Retry-After", retryAfter)
 		code, msg, short = -32029, "rate limited", "rate_limited"
 	} else {
 		code, msg, short = -32003, "forbidden", "forbidden"

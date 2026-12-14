@@ -2,8 +2,10 @@ package codestep_test
 
 import (
 	"bytes"
+	"encoding/binary"
 	"image/color"
 	"image/png"
+	"slices"
 	"testing"
 
 	"github.com/doppelops/aegis/pkg/codestep"
@@ -53,5 +55,29 @@ func TestDrawLayer(t *testing.T) {
 func TestSpeakRefusesNonDigits(t *testing.T) {
 	if _, err := codestep.Speak("12a", codestep.NewRand()); err == nil {
 		t.Fatal("Speak accepted a letter")
+	}
+}
+
+// DigitClips gives every digit's samples as copies, so a step changing them cannot change the
+// built-in recordings; EncodeWAV makes the file Speak makes.
+func TestDigitClipsAndEncodeWAV(t *testing.T) {
+	clips, err := codestep.DigitClips()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for d, c := range clips {
+		if len(c) < codestep.SampleRate/10 {
+			t.Fatalf("digit %d: %d samples, want a spoken clip", d, len(c))
+		}
+	}
+	saved := slices.Clone(clips[7])
+	clear(clips[7])
+	if again, _ := codestep.DigitClips(); !bytes.Equal(again[7], saved) {
+		t.Fatal("changing a returned clip changed the clips")
+	}
+	wav := codestep.EncodeWAV([]byte{128, 129, 130})
+	if len(wav) != 47 || string(wav[:4]) != "RIFF" || string(wav[8:16]) != "WAVEfmt " || binary.LittleEndian.Uint32(wav[24:]) != codestep.SampleRate ||
+		string(wav[36:40]) != "data" || binary.LittleEndian.Uint32(wav[40:]) != 3 || !bytes.Equal(wav[44:], []byte{128, 129, 130}) {
+		t.Fatalf("EncodeWAV = % x", wav)
 	}
 }

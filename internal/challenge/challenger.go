@@ -253,7 +253,7 @@ func usesArgon2id(cfg *config.ChallengeConfig, dec engine.Decision) bool {
 // uses challenge.pow.argon2_bits and ignores dec.Difficulty.
 func difficultyFor(cfg *config.ChallengeConfig, dec engine.Decision) int {
 	if usesArgon2id(cfg, dec) {
-		return cfg.PoW.Argon2Bits
+		return min(cfg.PoW.Argon2Bits+dec.ExtraBits, config.MaxArgon2Bits)
 	}
 	return dec.Difficulty
 }
@@ -261,8 +261,8 @@ func difficultyFor(cfg *config.ChallengeConfig, dec engine.Decision) int {
 // Verify checks a submission's signature, expiry, binding, rate limit and PoW, spends its nonce, and mints a pass.
 func (c *Challenger) Verify(w http.ResponseWriter, r *http.Request, meta engine.RequestMeta) engine.VerifyResult {
 	w.Header().Set("Cache-Control", noStore)
-	if r.Method == http.MethodGet && r.URL.Query().Get(stepParam) != "" {
-		return c.serveStep(w, r, meta)
+	if res, ok := c.serveGet(w, r, meta); ok {
+		return res
 	}
 	now, cfg := c.codec.clock.Now(), c.cfg.Load()
 	bind, strong := BindingKey(meta, cfg.Token.BindFields)
@@ -270,8 +270,9 @@ func (c *Challenger) Verify(w http.ResponseWriter, r *http.Request, meta engine.
 	var observed string
 	if status == 0 {
 		var stepUp string
-		if status, reason, observed, stepUp = c.judge(r, meta, p, now); stepUp != "" {
-			return c.issueStep(w, r, cfg, p, bind, stepUp, now)
+		var toCode bool
+		if status, reason, observed, stepUp, toCode = c.judge(r, meta, p, now); stepUp != "" {
+			return c.issueStep(w, r, cfg, p, bind, stepUp, toCode, now)
 		}
 	}
 	claims := engine.TokenClaims{TokenID: rand.Text(), IssuedAt: now, ExpiresAt: now.Add(cfg.Token.TTL.Duration()), ClearedTier: p.clearedTier(), Difficulty: p.clearedBits(wantsFallback(r))}

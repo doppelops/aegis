@@ -1,8 +1,13 @@
 package challenge_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"html"
+	"image"
+	"image/gif"
+	"image/jpeg"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -314,5 +319,60 @@ func TestFirstStepCode(t *testing.T) {
 	}
 	if _, res := answerCode(h, form, "4242"); !res.Solved || res.Reason != "stepup:code" {
 		t.Fatalf("right code = %+v, want a pass", res)
+	}
+}
+
+// pictureStep is a code step whose picture is given, to check what the code page accepts.
+type pictureStep struct {
+	name string
+	pic  []byte
+}
+
+func (s pictureStep) Name() string            { return s.name }
+func (pictureStep) Normalize(s string) string { return s }
+func (s pictureStep) New(engine.RequestMeta) (engine.StepInstance, error) {
+	return engine.StepInstance{Answer: "1", Page: engine.StepPage{Prompt: "Type 1.", Image: s.pic, MaxLen: 2}}, nil
+}
+
+func encoded(t *testing.T, w, h int, enc func(*bytes.Buffer, image.Image) error) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := enc(&buf, image.NewRGBA(image.Rect(0, 0, w, h))); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+// A code step's picture may be PNG or GIF; the page states its type and size. Anything else, or a
+// picture over 640x320 or 512 KiB, is refused rather than served.
+func TestCodePictureTypeAndSize(t *testing.T) {
+	pngEnc := func(b *bytes.Buffer, m image.Image) error { return png.Encode(b, m) }
+	gifEnc := func(b *bytes.Buffer, m image.Image) error { return gif.Encode(b, m, nil) }
+	jpegEnc := func(b *bytes.Buffer, m image.Image) error { return jpeg.Encode(b, m, nil) }
+	for _, tc := range []struct {
+		name, want string
+		pic        []byte
+	}{
+		{"pic-gif", `src="data:image/gif;base64,`, encoded(t, 100, 40, gifEnc)},
+		{"pic-png", `src="data:image/png;base64,`, encoded(t, 640, 320, pngEnc)},
+		{"pic-wide", "", encoded(t, 641, 40, pngEnc)},
+		{"pic-jpeg", "", encoded(t, 100, 40, jpegEnc)},
+		{"pic-huge", "", append(encoded(t, 10, 10, pngEnc), make([]byte, 512<<10)...)},
+	} {
+		engine.RegisterChallengeStep(pictureStep{tc.name, tc.pic})
+		h := codeHarness(t, tc.name)
+		rec := httptest.NewRecorder()
+		res := h.chal.Verify(rec, httptest.NewRequest(http.MethodGet, failHold(t, h), nil), strongMeta)
+		body := rec.Body.String()
+		switch {
+		case tc.want == "" && (res.Status != http.StatusServiceUnavailable || res.Reason != "code-step-error"):
+			t.Errorf("%s: %+v, want 503 code-step-error", tc.name, res)
+		case tc.want != "" && (!res.Page || !strings.Contains(body, tc.want)):
+			t.Errorf("%s: %+v, page lacks %s", tc.name, res, tc.want)
+		}
+	}
+	h := codeHarness(t, "pic-gif")
+	if body, _ := codePage(t, h, failHold(t, h)); !strings.Contains(body, `width="100" height="40"`) {
+		t.Error("the page does not give the picture's own size")
 	}
 }

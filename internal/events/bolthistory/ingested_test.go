@@ -182,9 +182,7 @@ func TestPruneRouterLogsOnlyAndShrinkTheFile(t *testing.T) {
 
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() { // the console keeps reading while the file is swapped
-		defer wg.Done()
+	wg.Go(func() { // the console keeps reading while the file is swapped
 		for {
 			select {
 			case <-stop:
@@ -196,7 +194,7 @@ func TestPruneRouterLogsOnlyAndShrinkTheFile(t *testing.T) {
 				return
 			}
 		}
-	}()
+	})
 	res, err := h.Prune(context.Background(), engine.PruneRequest{IngestedOnly: true, Compact: true})
 	close(stop)
 	wg.Wait()

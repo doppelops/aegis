@@ -33,7 +33,7 @@ type StepInstance struct {
 // StepPage is what the visitor sees. Aegis renders it with its own page, so a step needs no HTML.
 type StepPage struct {
 	Prompt   string // one plain sentence, e.g. "Type the six digits you see or hear."
-	Image    []byte // PNG; optional
+	Image    []byte // PNG or GIF, at most 640x320 pixels and 512 KiB; optional
 	ImageAlt string
 	Audio    []byte // WAV, the spoken alternative to Image; optional
 	Numeric  bool   // the answer is digits (phones show a number pad)
@@ -42,6 +42,23 @@ type StepPage struct {
 
 // MaxStepAnswerLen bounds a code step's answer.
 const MaxStepAnswerLen = 32
+
+// SeededStep is a ChallengeStep that can make the same instance again from a seed, so Aegis serves
+// its recording only when the visitor asks for it, instead of inside every page. Aegis derives the
+// seed from its signing key and the page's random nonce; the visitor never sees it. The picture and
+// the recording are made apart, so serving one never pays for the other.
+type SeededStep interface {
+	ChallengeStep
+	// NewVisual makes the instance for seed. Its Page.Audio is ignored: the page links the recording
+	// instead.
+	NewVisual(meta RequestMeta, seed [32]byte) (StepInstance, error)
+	// NewAudio makes the recording of the same instance: for one seed it must return the Answer
+	// NewVisual gave, and the same WAV bytes every time (a player may fetch it in ranges).
+	NewAudio(meta RequestMeta, seed [32]byte) (answer string, wav []byte, err error)
+}
+
+// MaxStepAudioBytes bounds a recording a SeededStep returns.
+const MaxStepAudioBytes = 1 << 20
 
 var steps = struct {
 	sync.RWMutex

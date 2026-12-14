@@ -304,8 +304,7 @@ func writeEventsSection(b *bytes.Buffer, snap Snapshot, bold, dim, reset string)
 		return
 	}
 	fmt.Fprintf(b, "  %-10s %-22s %-18s %-12s %-6s %s\n", "TIME", "KIND", "CLIENT", "ACTION", "SCORE", "REASON")
-	for i := len(snap.Events) - 1; i >= 0; i-- {
-		ev := snap.Events[i]
+	for _, ev := range slices.Backward(snap.Events) {
 		ip := "-"
 		if ev.ClientIP.IsValid() {
 			ip = ev.ClientIP.String()

@@ -76,3 +76,33 @@ func TestVerifyRequestsSentByAnotherPageAreNotFailures(t *testing.T) {
 		}
 	}
 }
+
+// The code page's player fetches a recording (?audio=, Sec-Fetch-Dest audio) from the verify
+// address: that reaches the challenge. Anything else an audio element asks for, or a recording asked
+// for by another site, is still a probe.
+func TestAudioFetchIsNotAProbe(t *testing.T) {
+	chal := stubVerifyChallenger{res: engine.VerifyResult{Status: http.StatusOK, Page: true}}
+	for _, tc := range []struct {
+		query, site, dest string
+		probe             bool
+	}{
+		{"?audio=x", "same-origin", "audio", false},
+		{"?audio=x", "", "", false},
+		{"?token=x", "same-origin", "audio", true},
+		{"?step=x", "same-origin", "audio", true},
+		{"?audio=x", "cross-site", "audio", true},
+		{"?audio=x", "same-origin", "image", true},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/.well-known/aegis/verify"+tc.query, nil)
+		req.Header.Set("Sec-Fetch-Site", tc.site)
+		req.Header.Set("Sec-Fetch-Dest", tc.dest)
+		if got := ingress.IsVerifyProbe(req); got != tc.probe {
+			t.Errorf("%s %s/%s: probe = %v, want %v", tc.query, tc.site, tc.dest, got, tc.probe)
+		}
+		rec := &countingRecorder{}
+		ingress.HandleVerify(httptest.NewRecorder(), req, engine.RequestMeta{}, engine.ModeEnforce, chal, rec, engine.NewEventBus(8, nil), telemetry.NewMetrics())
+		if (len(rec.events) == 1 && rec.events[0] == engine.EventVerifyProbe) != tc.probe {
+			t.Errorf("%s %s/%s: events %v", tc.query, tc.site, tc.dest, rec.events)
+		}
+	}
+}

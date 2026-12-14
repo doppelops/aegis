@@ -200,8 +200,8 @@ func apiRoutes(path string) ([]string, error) {
 
 // routePrefix is the part of a route before any {parameter}, as the console writes it.
 func routePrefix(route string) string {
-	if i := strings.Index(route, "{"); i >= 0 {
-		return strings.TrimSuffix(route[:i], "/") + "/"
+	if before, _, ok := strings.Cut(route, "{"); ok {
+		return strings.TrimSuffix(before, "/") + "/"
 	}
 	return route
 }

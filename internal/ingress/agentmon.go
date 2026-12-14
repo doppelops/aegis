@@ -1,6 +1,7 @@
 package ingress
 
 import (
+	"maps"
 	"net/netip"
 	"net/url"
 	"slices"
@@ -256,9 +257,7 @@ func (m *AgentMonitor) Summary(trusted func(origin string) bool) AgentSummary {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	out.Since = m.since
-	for p, n := range m.protocols {
-		out.Protocols[p] = n
-	}
+	maps.Copy(out.Protocols, m.protocols)
 	for k, st := range m.methods {
 		row := AgentMethodRow{Protocol: k.protocol, Method: k.method, Tool: k.tool, Requests: st.requests, Errors: st.errors, Denied: st.denied, LastSeen: st.last}
 		if st.requests > 0 {

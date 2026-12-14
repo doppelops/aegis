@@ -202,14 +202,19 @@ func IsVerifyProbe(r *http.Request) bool {
 	case "cross-site", "same-site":
 		return true
 	}
+	q := r.URL.Query()
 	switch strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Dest"))) {
 	case "", "document", "empty", "iframe", "frame":
+	case "audio": // only the code page's player fetches from here, and only a recording
+		if q.Get("audio") == "" {
+			return true
+		}
 	default:
 		return true
 	}
-	// A GET with ?token= answers a metarefresh challenge; one with ?step= opens a step of the challenge ladder.
-	q := r.URL.Query()
-	return (r.Method == http.MethodGet || r.Method == http.MethodHead) && q.Get("token") == "" && q.Get("step") == ""
+	// A GET with ?token= answers a metarefresh challenge; one with ?step= opens a step of the challenge
+	// ladder; one with ?audio= fetches a code step's recording.
+	return (r.Method == http.MethodGet || r.Method == http.MethodHead) && q.Get("token") == "" && q.Get("step") == "" && q.Get("audio") == ""
 }
 
 // HandleVerify enforces the /verify abuse guard, validates the solution via chal, and records outcomes.

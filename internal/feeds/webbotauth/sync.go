@@ -190,8 +190,7 @@ func fetchDirectory(ctx context.Context, client *http.Client, rawURL, etag, last
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		var ue *url.Error
-		if errors.As(err, &ue) {
+		if ue, ok := errors.AsType[*url.Error](err); ok {
 			return nil, "", "", false, fmt.Errorf("http get: %w", ue.Err)
 		}
 		return nil, "", "", false, errors.New("http get failed")

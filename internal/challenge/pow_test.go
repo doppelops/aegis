@@ -175,3 +175,19 @@ func TestVerifyRateLimit(t *testing.T) {
 	h.clk.now = h.clk.now.Add(time.Minute)
 	solve("192.0.2.1", http.StatusSeeOther, "")
 }
+
+// Extra bits a provider asked for (Decision.ExtraBits) make an Argon2id challenge harder too, up to
+// the Argon2id maximum.
+func TestArgon2idExtraBits(t *testing.T) {
+	for _, c := range []struct{ base, extra, want int }{
+		{argonBits, 0, argonBits}, {argonBits, 3, argonBits + 3}, {8, engine.MaxExtraBits, config.MaxArgon2Bits},
+	} {
+		h := newHarness(t, 0, func(cfg *config.ChallengeConfig) { argonConfig(cfg); cfg.PoW.Argon2Bits = c.base })
+		dec := powDec
+		dec.ExtraBits = c.extra
+		rec, _ := h.issue(t, "/", strongMeta, dec)
+		if m := nonceRe.FindStringSubmatch(rec.Body.String()); m == nil || m[2] != strconv.Itoa(c.want) {
+			t.Errorf("argon2_bits %d + extra %d: page difficulty = %v, want %d", c.base, c.extra, m, c.want)
+		}
+	}
+}

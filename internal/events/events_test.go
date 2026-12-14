@@ -129,7 +129,7 @@ func readLines(t *testing.T, files ...string) int {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		for line := range strings.SplitSeq(strings.TrimSpace(string(b)), "\n") {
 			if line == "" {
 				continue
 			}

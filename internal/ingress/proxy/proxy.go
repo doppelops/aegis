@@ -14,6 +14,7 @@ import (
 	"net/netip"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -442,11 +443,7 @@ func (h *Handler) intercept(w http.ResponseWriter, r *http.Request, meta engine.
 	}
 	switch dec.Action {
 	case engine.ActionDeny:
-		out := h.localReply(w, start)
-		out.Header().Set("Cache-Control", "no-store, private")
-		http.Error(out, http.StatusText(http.StatusForbidden), http.StatusForbidden)
-		ingress.PublishEventWithResponse(h.bus, engine.EventRequestDenied, meta, dec, out.response())
-		h.metrics.ObserveRouteRequest(meta.Route, string(dec.Action), http.StatusForbidden)
+		h.deny(w, meta, dec, start)
 		return true
 	case engine.ActionMetaRefresh, engine.ActionPoW:
 		if h.chal == nil {
@@ -468,14 +465,32 @@ func (h *Handler) intercept(w http.ResponseWriter, r *http.Request, meta engine.
 	return false
 }
 
+// deny answers an enforced deny on a web route: 403, or 429 with Retry-After when the deny asked the
+// client to wait (engine.Decision.RetryAfter).
+func (h *Handler) deny(w http.ResponseWriter, meta engine.RequestMeta, dec engine.Decision, start time.Time) {
+	out := h.localReply(w, start)
+	out.Header().Set("Cache-Control", "no-store, private")
+	status := http.StatusForbidden
+	if secs := dec.RetryAfterSeconds(); secs > 0 {
+		status = http.StatusTooManyRequests
+		out.Header().Set("Retry-After", strconv.Itoa(secs))
+	}
+	http.Error(out, http.StatusText(status), status)
+	ingress.PublishEventWithResponse(h.bus, engine.EventRequestDenied, meta, dec, out.response())
+	h.metrics.ObserveRouteRequest(meta.Route, string(dec.Action), status)
+}
+
 // rejectAgentRequest refuses an enforced block or challenge on an mcp, a2a or agent route with JSON.
 func (h *Handler) rejectAgentRequest(w http.ResponseWriter, meta engine.RequestMeta, dec engine.Decision, proto string, start time.Time) bool {
-	status := rejectForbidden
-	if dec.Action != engine.ActionDeny {
+	status, retry := rejectForbidden, agentRetryAfter
+	switch secs := dec.RetryAfterSeconds(); {
+	case secs > 0:
+		status, retry = rejectRateLimited, strconv.Itoa(secs) // a deny that asked the client to wait
+	case dec.Action != engine.ActionDeny:
 		status = rejectRateLimited // a challenge needs a browser; a machine client is told to slow down
 	}
 	out := h.localReply(w, start)
-	rejectAgent(out, proto, status)
+	rejectAgent(out, proto, status, retry)
 	ingress.PublishEventWithResponse(h.bus, engine.EventRequestDenied, meta, dec, out.response())
 	h.metrics.ObserveRouteRequest(meta.Route, string(dec.Action), status)
 	return true
@@ -490,8 +505,7 @@ func (h *Handler) handleError(routeName string, w http.ResponseWriter, r *http.R
 		w.WriteHeader(statusClientClosedRequest)
 		return
 	}
-	var bodyErr clientBodyError
-	if errors.As(err, &bodyErr) {
+	if bodyErr, ok := errors.AsType[clientBodyError](err); ok {
 		h.logger.Debug("client request body read failed", "route", routeName, "method", r.Method, "path", r.URL.Path, "error", bodyErr.err)
 		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
 		return
