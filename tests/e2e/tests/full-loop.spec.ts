@@ -36,7 +36,7 @@ test('1. Datacenter action on the mysite profile challenges datacenter addresses
   await expect(page.getByTestId('hint-headless')).toBeVisible();
   await expect(page.getByTestId('hint-datacenter'), 'datacenter traffic is only tagged so far').toBeVisible();
   await nav(page, 'Protection');
-  await page.getByRole('tab', { name: /IP lists & crawlers/ }).click();
+  await page.getByRole('tab', { name: /IP lists/ }).click();
   await page.getByTestId('datacenter-action-mysite').getByText('Challenge (PoW)').click();
   await saveAndApply(page);
 
@@ -118,7 +118,7 @@ test('4. An MCP call from a datacenter address gets JSON, never a web page; the 
   await nav(page, 'Profiles & rules');
   await page.getByRole('textbox').first().click();
   await page.getByRole('option', { name: 'mysite' }).click();
-  const preset = page.getByText('Agent endpoints', { exact: true }).locator('xpath=ancestor::*[contains(@class,"mantine-Paper-root") or contains(@class,"mantine-Card-root")][1]');
+  const preset = page.getByText('Agent endpoints', { exact: true }).locator('xpath=ancestor::*[contains(@class,"aegis-setting-row")][1]');
   await preset.locator('.mantine-Switch-track').click();
   await expect(preset.getByRole('switch')).toBeChecked();
   await saveAndApply(page);
@@ -150,7 +150,7 @@ test('6. Every Console page loads without errors', async ({ page }) => {
     await page.waitForLoadState('networkidle');
     await expect(page.getByRole('main'), `${name} shows content`).not.toBeEmpty();
   }
-  for (const tab of ['Scoring & challenges', 'Rate limits', 'IP lists & crawlers', 'Trap paths', 'Web firewall', 'Bot signatures']) {
+  for (const tab of ['Scoring & challenges', 'Rate limits', 'IP lists', 'Trap paths', 'Web firewall', 'Bot signatures']) {
     await nav(page, 'Protection');
     await page.getByRole('tab', { name: new RegExp(tab) }).click();
     await page.waitForLoadState('networkidle');
@@ -394,14 +394,14 @@ test('13. The page is in the address: Back, Forward and Reload stay inside the C
   await nav(page, 'Events');
   await expect.poll(hash).toBe('#events');
   await nav(page, 'Protection');
-  await page.getByRole('tab', { name: /IP lists & crawlers/ }).click();
+  await page.getByRole('tab', { name: /IP lists/ }).click();
   await expect.poll(hash).toBe('#protection/feeds');
   await expect(page.getByTestId('datacenter-action-mysite')).toBeVisible();
 
   await page.reload();
   await expect(page.getByRole('heading', { name: 'Aegis Console' })).toBeVisible();
   expect(await hash(), 'reload keeps the page and its tab').toBe('#protection/feeds');
-  await expect(page.getByTestId('datacenter-action-mysite'), 'and shows IP lists & crawlers, not Overview').toBeVisible();
+  await expect(page.getByTestId('datacenter-action-mysite'), 'and shows IP lists, not Overview').toBeVisible();
 
   await page.goBack();
   await expect.poll(hash).toBe('#events');
@@ -463,7 +463,7 @@ test('15. Verified signed agents skip the datacenter challenge only when switche
   await openConsole(page);
   await nav(page, 'Protection');
   await page.getByRole('tab', { name: /Bot signatures/ }).click();
-  await page.getByText('Let verified signed agents skip datacenter challenges', { exact: true }).click();
+  await page.getByTestId('wba-skip-datacenter').locator('xpath=ancestor::*[contains(@class,"aegis-setting-row")][1]').locator('.mantine-Switch-track').click();
   await expect(page.getByTestId('wba-skip-datacenter')).toBeChecked();
   await saveAndApply(page);
 
@@ -472,8 +472,8 @@ test('15. Verified signed agents skip the datacenter challenge only when switche
   expect(await body(signedBot({ agent: 'https://wrong-directory.test' })), 'untrusted signing directory').not.toContain('origin ok');
   expect(await body({}), 'no signature').not.toContain('origin ok');
 
-  await page.getByRole('tab', { name: /IP lists & crawlers/ }).click();
-  await expect(page.getByText(/Still allowed:.*verified signed bots from test-signed-bot/)).toBeVisible();
+  await page.getByRole('tab', { name: /IP lists/ }).click();
+  await expect(page.getByText(/Always bypassed by:.*verified signed bots \(test-signed-bot\)/)).toBeVisible();
 });
 
 interface CanonicalEvent {
@@ -649,8 +649,8 @@ test('19. Faked input on the challenge page is noticed; a visitor who touches no
   await nav(page, 'Protection');
   await page.getByRole('tab', { name: /Scoring & challenges/ }).click();
   const card = page.getByTestId('interaction-check');
-  await expect(card.getByText('Faked-input detection')).toBeVisible();
-  await expect(card.getByText(/Never collected: where the pointer was/)).toBeVisible();
+  await expect(card.getByText('Scripted-input detection')).toBeVisible();
+  await expect(card.getByText(/no coordinates or keystrokes are stored/)).toBeVisible();
 });
 
 test('20. Hold mode: a flagged visitor presses and holds to get through; a scripted press does not', async ({ browser, page }) => {
@@ -724,13 +724,13 @@ test('20. Hold mode: a flagged visitor presses and holds to get through; a scrip
 
   // The Overview shows the check asking to hold, and the hold step among the defences.
   await nav(page, 'Overview');
-  await expect(page.getByText('Asks to hold').first()).toBeVisible();
+  await expect(page.getByText('Step-up: Hold').first()).toBeVisible();
   await expect(page.getByText('Press and Hold / Code')).toBeVisible({ timeout: 15_000 });
 
   // Put Observe back for any later test.
   await nav(page, 'Protection');
   await page.getByRole('tab', { name: /Scoring & challenges/ }).click();
-  await card.getByText('Observe', { exact: true }).click();
+  await card.getByText('Watch only', { exact: true }).click();
   await saveAndApply(page);
 });
 
@@ -741,9 +741,9 @@ test('21. Code step: the Console offers it after a failed hold; the page shows a
   const card = page.getByTestId('interaction-check');
   await card.getByText('Hold', { exact: true }).click();
   const hold = page.getByTestId('hold-step');
-  await expect(hold.getByText('After a failed hold')).toBeVisible();
+  await expect(hold.getByText('If hold fails')).toBeVisible();
   await expect(hold.getByText('Six-digit code', { exact: true })).toBeVisible();
-  await card.getByText('Observe', { exact: true }).click();
+  await card.getByText('Watch only', { exact: true }).click();
   await saveAndApply(page);
 
   // The self-test address sends anyone to the code, so the page can be checked in a real browser.
@@ -784,8 +784,8 @@ test('22. First step Code: a flagged visitor goes straight to the code, set in t
   await card.getByText('Hold', { exact: true }).click();
   const step = page.getByTestId('hold-step');
   await step.getByTestId('first-step').getByText('Code', { exact: true }).click();
-  await expect(step.getByText('Hold for (seconds)'), 'no hold time when the hold is skipped').toHaveCount(0);
-  await expect(step.getByText('After a failed hold')).toHaveCount(0);
+  await expect(step.getByText('Hold duration (seconds)'), 'no hold time when the hold is skipped').toHaveCount(0);
+  await expect(step.getByText('If hold fails')).toHaveCount(0);
   await expect(card.getByText('Code', { exact: true }), 'the mode is named after the step').toBeVisible();
   await saveAndApply(page);
 
@@ -812,7 +812,41 @@ test('22. First step Code: a flagged visitor goes straight to the code, set in t
     .toMatch(/^interaction-stepup-code:.*untrusted_events/);
 
   // Put the hold first and Observe back.
-  await step.getByTestId('first-step').getByText('Press and hold', { exact: true }).click();
-  await card.getByText('Observe', { exact: true }).click();
+  await step.getByTestId('first-step').getByText('Press & hold', { exact: true }).click();
+  await card.getByText('Watch only', { exact: true }).click();
   await saveAndApply(page);
+});
+
+test('23. Right-clicking an Events row opens full Allow/Challenge/Block actions and Block this IP blocks live traffic', async ({ page }) => {
+  const TARGET_IP = '192.0.2.91';
+  const OTHER_IP = '192.0.2.92';
+  expect((await Visitor.visit(TARGET_IP, '/ctx-menu-test', { ...HTML, 'user-agent': 'CtxBot/1.0' })).status).toBe(200);
+
+  await openConsole(page);
+  await nav(page, 'Events');
+  await page.getByPlaceholder(/Search IP/).fill('ctx-menu-test');
+  const row = gridRow(page, 'events', '/ctx-menu-test');
+  await expect(row).toBeVisible();
+
+  await row.locator('[role="gridcell"]').first().click({ button: 'right' });
+  const menu = page.getByRole('menu', { name: 'Row actions' });
+  await expect(menu).toBeVisible();
+  const box = await menu.boundingBox();
+  const vp = page.viewportSize()!;
+  expect(box && box.y >= 8 && box.y + box.height <= vp.height - 8, `context menu must stay fully inside viewport (box=${JSON.stringify(box)}, vp=${JSON.stringify(vp)})`).toBe(true);
+  await expect(menu.getByRole('menuitem', { name: 'Allow this IP' })).toBeVisible();
+  await expect(menu.getByRole('menuitem', { name: 'Challenge this IP' })).toBeVisible();
+  await expect(menu.getByRole('menuitem', { name: 'Block this IP' })).toBeVisible();
+  await expect(menu.getByRole('menuitem', { name: 'Allow this User-Agent' })).toBeVisible();
+  await expect(menu.getByRole('menuitem', { name: 'Ban IP now (1h)' })).toBeVisible();
+
+  await menu.getByRole('menuitem', { name: 'Block this IP' }).click();
+  await expect(page.getByRole('textbox', { name: /Active profile/ })).toHaveValue('mysite');
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByTestId('rule-summary')).toContainText(`When the IP is ${TARGET_IP}: Block (HTTP 403)`);
+  await dialog.getByRole('button', { name: 'Save rule' }).click();
+  await saveAndApply(page);
+
+  await expect.poll(async () => (await Visitor.visit(TARGET_IP, '/ctx-menu-test', HTML)).status, { timeout: 10_000 }).toBe(403);
+  expect((await Visitor.visit(OTHER_IP, '/ctx-menu-test', HTML)).status, 'other IPs are unaffected').toBe(200);
 });

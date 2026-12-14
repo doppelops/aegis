@@ -1,9 +1,20 @@
 import {
+  Alert,
+  Badge,
+  Button,
   CSSVariablesResolver,
   Card,
   MantineColorsTuple,
+  MultiSelect,
+  NumberInput,
+  Paper,
+  SegmentedControl,
+  Select,
+  Slider,
   Table,
   Tabs,
+  TagsInput,
+  TextInput,
   createTheme,
 } from '@mantine/core';
 
@@ -12,7 +23,7 @@ export type ThemeId = 'slate' | 'obsidian' | 'midnight' | 'emerald' | 'amethyst'
 export interface ThemePreset {
   id: ThemeId;
   name: string;
-  primaryColor: 'indigo' | 'cyan' | 'blue' | 'teal' | 'violet';
+  primaryColor: 'blue' | 'cyan' | 'indigo' | 'teal' | 'violet';
   swatchAccent: string;
   swatchDark: string;
   swatchLight: string;
@@ -24,131 +35,197 @@ export interface ThemePreset {
   lightSubtle: string;
 }
 
+// Restrained, enterprise-calibrated semantic palettes (desaturated vs Mantine's bright defaults).
+const SLATE_GRAY: MantineColorsTuple = [
+  '#f8fafc',
+  '#f1f5f9',
+  '#e2e8f0',
+  '#cbd5e1',
+  '#94a3b8',
+  '#64748b',
+  '#475569',
+  '#334155',
+  '#1e293b',
+  '#0f172a',
+];
+
+const PRECISION_BLUE: MantineColorsTuple = [
+  '#eff6ff',
+  '#dbeafe',
+  '#bfdbfe',
+  '#93c5fd',
+  '#60a5fa',
+  '#3b82f6',
+  '#2563eb',
+  '#1d4ed8',
+  '#1e40af',
+  '#1e3a8a',
+];
+
+const MUTED_TEAL: MantineColorsTuple = [
+  '#f0fdfa',
+  '#ccfbf1',
+  '#99f6e4',
+  '#5eead4',
+  '#2dd4bf',
+  '#14b8a6',
+  '#0f766e',
+  '#115e59',
+  '#134e4a',
+  '#042f2e',
+];
+
+const MUTED_AMBER: MantineColorsTuple = [
+  '#fffbeb',
+  '#fef3c7',
+  '#fde68a',
+  '#fcd34d',
+  '#f59e0b',
+  '#d97706',
+  '#b45309',
+  '#92400e',
+  '#78350f',
+  '#451a03',
+];
+
+const MUTED_CRIMSON: MantineColorsTuple = [
+  '#fef2f2',
+  '#fee2e2',
+  '#fecaca',
+  '#fca5a5',
+  '#f87171',
+  '#ef4444',
+  '#dc2626',
+  '#b91c1c',
+  '#991b1b',
+  '#7f1d1d',
+];
+
 export const THEME_PRESETS: ThemePreset[] = [
   {
     id: 'slate',
     name: 'Slate',
-    primaryColor: 'indigo',
-    swatchAccent: '#6366f1',
-    swatchDark: '#0f172a',
-    swatchLight: '#e2e8f4',
+    primaryColor: 'blue',
+    swatchAccent: '#2563eb',
+    swatchDark: '#0b0f17',
+    swatchLight: '#f6f7f9',
     darkColors: [
-      '#f1f5f9', // 0: primary text
+      '#e2e8f0', // 0: primary text
       '#cbd5e1', // 1: secondary text
       '#94a3b8', // 2: dimmed text
       '#64748b', // 3: muted / placeholders
-      '#334155', // 4: borders
-      '#243044', // 5: hover / subtle fills
-      '#172033', // 6: cards / inputs
-      '#0f172a', // 7: page canvas
-      '#0b1120', // 8: deep inset
-      '#070c18', // 9: deepest
+      '#242d3d', // 4: hairline borders
+      '#1a2230', // 5: hover / subtle fills
+      '#121822', // 6: cards / inputs
+      '#0b0f17', // 7: page canvas
+      '#0e131c', // 8: shell / sidebar
+      '#070a10', // 9: deepest
     ],
-    lightBody: '#eef2f9',
-    lightShell: '#e2e8f4',
+    lightBody: '#f6f7f9',
+    lightShell: '#ffffff',
     lightSurface: '#ffffff',
-    lightBorder: '#cbd5e1',
-    lightSubtle: '#e2e8f0',
+    lightBorder: '#e2e8f0',
+    lightSubtle: '#f1f5f9',
   },
   {
     id: 'obsidian',
     name: 'Obsidian',
-    primaryColor: 'cyan',
-    swatchAccent: '#06b6d4',
+    primaryColor: 'blue',
+    swatchAccent: '#18181b',
     swatchDark: '#09090b',
-    swatchLight: '#e4e5e9',
+    swatchLight: '#f4f4f5',
     darkColors: [
-      '#fafafa',
+      '#f4f4f5',
       '#d4d4d8',
       '#a1a1aa',
       '#71717a',
-      '#2e2e34',
-      '#1f1f24',
-      '#141418',
+      '#27272a',
+      '#1f1f23',
+      '#131316',
       '#09090b',
-      '#050507',
-      '#020203',
+      '#0d0d10',
+      '#040406',
     ],
-    lightBody: '#f1f2f4',
-    lightShell: '#e4e5e9',
+    lightBody: '#f4f4f5',
+    lightShell: '#ffffff',
     lightSurface: '#ffffff',
-    lightBorder: '#d1d5db',
-    lightSubtle: '#e5e7eb',
+    lightBorder: '#e4e4e7',
+    lightSubtle: '#f4f4f5',
   },
   {
     id: 'midnight',
     name: 'Midnight',
     primaryColor: 'blue',
-    swatchAccent: '#3b82f6',
+    swatchAccent: '#1d4ed8',
     swatchDark: '#0a1122',
-    swatchLight: '#dbe7fd',
+    swatchLight: '#f1f5fb',
     darkColors: [
       '#eff6ff',
       '#c7d7f5',
       '#8fa7d4',
       '#5c73a1',
-      '#283b60',
-      '#1b2a47',
-      '#121d33',
+      '#233454',
+      '#182640',
+      '#111b30',
       '#0a1122',
-      '#070c18',
+      '#0d1528',
       '#040811',
     ],
-    lightBody: '#e8f0fe',
-    lightShell: '#dbe7fd',
+    lightBody: '#f1f5fb',
+    lightShell: '#ffffff',
     lightSurface: '#ffffff',
-    lightBorder: '#bfd4f8',
-    lightSubtle: '#dce8fc',
+    lightBorder: '#d8e2f0',
+    lightSubtle: '#ebf1fa',
   },
   {
     id: 'emerald',
     name: 'Emerald',
     primaryColor: 'teal',
-    swatchAccent: '#14b8a6',
+    swatchAccent: '#0f766e',
     swatchDark: '#0a1516',
-    swatchLight: '#d5efe8',
+    swatchLight: '#f2f7f6',
     darkColors: [
       '#ecfdf5',
       '#bfe3dc',
       '#86b2aa',
       '#567f78',
-      '#254242',
-      '#193031',
-      '#112224',
+      '#203838',
+      '#16292a',
+      '#101f20',
       '#0a1516',
-      '#071011',
+      '#0c191a',
       '#040a0b',
     ],
-    lightBody: '#e7f6f2',
-    lightShell: '#d5efe8',
+    lightBody: '#f2f7f6',
+    lightShell: '#ffffff',
     lightSurface: '#ffffff',
-    lightBorder: '#b2dfd4',
-    lightSubtle: '#d8f1ea',
+    lightBorder: '#d5e4e1',
+    lightSubtle: '#e9f2f0',
   },
   {
     id: 'amethyst',
     name: 'Amethyst',
-    primaryColor: 'violet',
-    swatchAccent: '#8b5cf6',
+    primaryColor: 'indigo',
+    swatchAccent: '#4f46e5',
     swatchDark: '#100d1c',
-    swatchLight: '#e4ddfc',
+    swatchLight: '#f5f4f9',
     darkColors: [
       '#f5f3ff',
       '#d4ccf2',
       '#a498cc',
       '#71659c',
-      '#362d54',
-      '#251f3d',
-      '#19152b',
+      '#2e2647',
+      '#211b36',
+      '#171228',
       '#100d1c',
-      '#0b0914',
+      '#130f22',
       '#07050d',
     ],
-    lightBody: '#f0ecfd',
-    lightShell: '#e4ddfc',
+    lightBody: '#f5f4f9',
+    lightShell: '#ffffff',
     lightSurface: '#ffffff',
-    lightBorder: '#cfc2f6',
-    lightSubtle: '#e6e0fb',
+    lightBorder: '#e2dff0',
+    lightSubtle: '#efedf7',
   },
 ];
 
@@ -179,7 +256,8 @@ export function getThemePreset(id: ThemeId): ThemePreset {
 export function buildMantineTheme(preset: ThemePreset) {
   return createTheme({
     primaryColor: preset.primaryColor,
-    defaultRadius: 'md',
+    primaryShade: { light: 6, dark: 5 },
+    defaultRadius: 'sm',
     fontFamily: 'Inter, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif',
     fontFamilyMonospace: 'JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, monospace',
     headings: {
@@ -187,11 +265,17 @@ export function buildMantineTheme(preset: ThemePreset) {
     },
     colors: {
       dark: preset.darkColors,
+      gray: SLATE_GRAY,
+      blue: PRECISION_BLUE,
+      teal: MUTED_TEAL,
+      yellow: MUTED_AMBER,
+      red: MUTED_CRIMSON,
     },
     components: {
       Card: Card.extend({
         defaultProps: {
-          radius: 'md',
+          radius: 'sm',
+          shadow: 'none',
         },
         styles: {
           root: {
@@ -199,15 +283,63 @@ export function buildMantineTheme(preset: ThemePreset) {
           },
         },
       }),
+      Paper: Paper.extend({
+        defaultProps: {
+          radius: 'sm',
+        },
+      }),
+      Badge: Badge.extend({
+        defaultProps: {
+          radius: 'sm',
+        },
+        styles: {
+          root: {
+            fontWeight: 500,
+            textTransform: 'none',
+            letterSpacing: '0.01em',
+          },
+        },
+      }),
+      Button: Button.extend({
+        defaultProps: {
+          radius: 'sm',
+        },
+        styles: {
+          root: {
+            fontWeight: 500,
+          },
+        },
+      }),
+      SegmentedControl: SegmentedControl.extend({
+        defaultProps: {
+          radius: 'sm',
+        },
+      }),
+      Slider: Slider.extend({
+        defaultProps: {
+          size: 'xs',
+          thumbSize: 14,
+        },
+      }),
+      TextInput: TextInput.extend({ defaultProps: { radius: 'sm' } }),
+      NumberInput: NumberInput.extend({ defaultProps: { radius: 'sm' } }),
+      Select: Select.extend({ defaultProps: { radius: 'sm' } }),
+      MultiSelect: MultiSelect.extend({ defaultProps: { radius: 'sm' } }),
+      TagsInput: TagsInput.extend({ defaultProps: { radius: 'sm' } }),
+      Alert: Alert.extend({
+        defaultProps: {
+          radius: 'sm',
+        },
+      }),
       Table: Table.extend({
         defaultProps: {
-          verticalSpacing: 'sm',
+          verticalSpacing: 'xs',
           horizontalSpacing: 'sm',
         },
       }),
       Tabs: Tabs.extend({
         defaultProps: {
-          variant: 'outline',
+          variant: 'default',
         },
       }),
     },

@@ -235,3 +235,32 @@ func TestEventBusRecordRequestsSwitchesLive(t *testing.T) {
 		}
 	})
 }
+
+func TestAlwaysRecordAllowed(t *testing.T) {
+	cases := []struct {
+		name string
+		ev   engine.Event
+		want bool
+	}{
+		{"plain web", engine.Event{Kind: engine.EventRequestAllowed, Protocol: "web", Action: engine.ActionAllow, Mode: engine.ModeEnforce}, false},
+		{"safelisted crawler", engine.Event{Kind: engine.EventRequestAllowed, Protocol: "web", Tags: []string{"feed:safelist", "crawler_verified:googlebot"}}, false},
+		{"datacenter zero score", engine.Event{Kind: engine.EventRequestAllowed, Protocol: "web", Tags: []string{"feed:datacenter"}}, false},
+		{"mcp protocol", engine.Event{Kind: engine.EventRequestAllowed, Protocol: "mcp"}, true},
+		{"a2a protocol", engine.Event{Kind: engine.EventRequestAllowed, Protocol: "a2a"}, true},
+		{"agent protocol", engine.Event{Kind: engine.EventRequestAllowed, Protocol: "agent"}, true},
+		{"mcp tool on web route", engine.Event{Kind: engine.EventRequestAllowed, Protocol: "web", MCPMethod: "tools/call", MCPTool: "search"}, true},
+		{"shadow mode", engine.Event{Kind: engine.EventRequestAllowed, Mode: engine.ModeShadow}, true},
+		{"non-allow trial action", engine.Event{Kind: engine.EventRequestAllowed, Action: engine.ActionPoW}, true},
+		{"positive risk score", engine.Event{Kind: engine.EventRequestAllowed, Score: 15}, true},
+		{"web bot auth tag", engine.Event{Kind: engine.EventRequestAllowed, Tags: []string{"web_bot_auth:verified"}}, true},
+		{"crawler throttle observe", engine.Event{Kind: engine.EventRequestAllowed, Tags: []string{"crawler_verified:applebot", "crawler_throttle:search"}}, true},
+		{"robots observe", engine.Event{Kind: engine.EventRequestAllowed, Tags: []string{"robots:disallowed"}}, true},
+		{"behavior tag", engine.Event{Kind: engine.EventRequestAllowed, Tags: []string{"behavior:mcp_burst"}}, true},
+		{"plugin custom tag", engine.Event{Kind: engine.EventRequestAllowed, Tags: []string{"cohort:network"}}, true},
+	}
+	for _, tc := range cases {
+		if got := engine.AlwaysRecordAllowed(tc.ev); got != tc.want {
+			t.Errorf("%s: AlwaysRecordAllowed = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

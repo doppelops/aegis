@@ -13,7 +13,7 @@ aegis/
 │   └── aegisctl/               # Standalone CLI and live ANSI `top` TUI for /api/v1/*
 ├── pkg/
 │   ├── engine/                 # Embeddable decision engine, core interfaces, and EventBus (stdlib only)
-│   ├── plugin/                 # Registry for detectors, outcome recorders and challenge checks (§4)
+│   ├── plugin/                 # Registry for detectors, outcome recorders, challenge checks and Console panels (§4)
 │   └── ja4/                    # Pure-Go JA4 fingerprinter over stdlib tls.ClientHelloInfo (ADR-0007)
 ├── internal/
 │   ├── apiclient/              # Control API client shared by cmd/aegisctl and internal/tui
@@ -129,12 +129,15 @@ A plugin package registers with `github.com/doppelops/aegis/pkg/plugin`:
 | `RegisterOutcomeRecorder` | an `engine.OutcomeRecorder` | beside Behavior: sees every outcome; any one can report a token replay or refuse a `/verify` |
 | `RegisterEventWriters` | zero or more named `plugin.EventWriter`s (optionally `plugin.EventHolder`s, which hold events and send them later) | on every event on the bus, in batches, each behind its own bounded queue (sink `plugin-<name>` in the event sink metrics); built before the other plugins, without `Env.Store` |
 | `RegisterVerifyCheck` | an `engine.VerifyCheck` | on every accepted challenge answer, after the built-in `challenge.automation` check; a check can seal a value into the challenge (`engine.VerifyCheckPageData`) and get it back at `/verify`; a check that steps up may ask for the code step (`StepTo: engine.StepToCode`) |
+| `RegisterPanel` | a `plugin.Panel` that is nothing else (a status card, say) | in the Console's Add-ons page (see below) |
 
 `engine.RegisterChallengeKind` adds a name `challenge.default_kind` accepts (the program must then serve
 that kind itself). `engine.RegisterChallengeStep` adds a code step for the challenge ladder (an
 `engine.ChallengeStep`, named by `challenge.step_up.code`): the step only makes a code (answer, optional
 decoys, a picture and a recording); Aegis seals keyed hashes of the answers, serves its own page and checks
-the answer. An answer matching a decoy is reported as proof of automation (`<step>:proven`), apart from a
+the answer. A step that also implements `engine.DescribedStep` (`Label`, `Summary`) is named that way in
+the Console: `GET /api/v1/capabilities` lists every step in `code_steps` (`digits` first), and when there
+is more than one, Protection > Scoring & challenges offers a "Code challenge style" picker. An answer matching a decoy is reported as proof of automation (`<step>:proven`), apart from a
 wrong answer. The built-in step is `digits`; its building blocks are public in `pkg/codestep` (random
 codes, the distorted picture, `DrawLayer` to paint an additional layer of digits, the spoken recording, and
 for a recording of your own the spoken digit clips, `DigitClips`, and `EncodeWAV`), so a
@@ -150,4 +153,17 @@ A plugin that connects out can use `pkg/netguard`, the client Aegis's own output
 link-local and metadata addresses (and loopback and private networks unless allowed) at dial time, and
 never follows redirects. A factory gets `plugin.Env`: a logger, the clock, and `Store`, Aegis's decision store, where a ban the
 plugin writes (off the request path) is enforced, listed and lifted like any other.
+Any plugin of the kinds above, and any event writer, that also implements `plugin.Panel` gets a card on
+the Console's **Add-ons** page (`GET /api/v1/plugins`): its status, counters, settings and buttons,
+described by `plugin.PanelState`. A `plugin.PanelWriter` takes changes to the fields it lists
+(`PUT /api/v1/plugins/{id}`) and a `plugin.PanelActor` runs the actions it lists
+(`POST /api/v1/plugins/{id}/actions/{action}`); both need `server.admin.writable: true` and, in the
+Console, the admin role. Aegis lets a change through only for fields the panel's current state lists
+as changeable, each checked against its kind (mode `off`/`observe`/`enforce`, bool, whole number within
+`min`/`max`, one of a select's options, text up to 1 KiB, and the lists `multi_select` (distinct options)
+and `string_list` (up to 256 distinct texts of up to 256 bytes), which reach `Apply` as `[]string`), one change or action at
+a time, within 20 s. A field's optional `group` puts it under a heading in its card; `unit` is shown after
+a number.
+Panel ids must be unique (start-up fails otherwise). With no panels the list is empty and the Console
+shows no Add-ons page.
 Not yet pluggable: replacing the built-in Challenger, and remote feed sources.

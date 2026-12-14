@@ -5,13 +5,11 @@ import {
   Anchor,
   Badge,
   Button,
-  Card,
   Code,
   Divider,
   Drawer,
   Group,
   List,
-  Paper,
   SegmentedControl,
   Select,
   SimpleGrid,
@@ -43,6 +41,7 @@ import { CatchAllNotice } from '../components/CatchAllNotice';
 import { DataTable, dataCol } from '../components/DataTable';
 import { FieldLabel } from '../components/FieldLabel';
 import { ConfigPageHeader } from '../components/PageHeader';
+import { EmptyState, SectionCard, StatusBadge } from '../components/ui';
 import { catchAllTrafficHits, isCatchAllHosts } from '../utils/catchAll';
 import { plainHostname, pointsAtItself, websiteAddressProblem } from '../utils/input';
 
@@ -352,7 +351,7 @@ export function SitesPage({
         <Text size="sm" fw={600} truncate="end">{r.name}</Text>
         {isAgentProtocol(r.protocol) && (
           <Tooltip label={PROTOCOL_LABELS[r.protocol]} withArrow>
-            <Badge size="xs" variant="light" color="grape">{r.protocol.toUpperCase()}</Badge>
+            <Badge size="xs" variant="light" color="gray">{r.protocol.toUpperCase()}</Badge>
           </Tooltip>
         )}
       </Group>
@@ -362,26 +361,26 @@ export function SitesPage({
       return (
         <Group gap={4} wrap="nowrap">
           <Code>{r.hosts?.length ? r.hosts.join(', ') : '*'}</Code>
-          {isCatchAllHosts(r.hosts) && (act?.requests ?? 0) > 0 && <Badge size="xs" variant="light" color="gray" style={{ flexShrink: 0 }}>catch-all traffic</Badge>}
+          {isCatchAllHosts(r.hosts) && (act?.requests ?? 0) > 0 && <Badge size="xs" variant="default" className="aegis-no-shrink">catch-all traffic</Badge>}
         </Group>
       );
     }, { defaultVisible: true, width: 160, title: ({ r }) => (r.hosts?.length ? r.hosts.join(', ') : '*') }),
     rc('paths', 'Paths', ({ r }) => (r.paths?.length ? r.paths.join(', ') : '/*'), ({ r }) => <Code>{r.paths?.length ? r.paths.join(', ') : '/*'}</Code>, { defaultVisible: true, width: 100 }),
     rc('upstream', 'Upstream', ({ r }) => r.upstream, ({ r }) => <Code>{r.upstream}</Code>, { defaultVisible: true, width: 170, title: ({ r }) => r.upstream }),
-    rc('profile', 'Profile', ({ r }) => r.profile || 'default', ({ r }) => <Badge size="xs" variant="light" color="indigo">{r.profile || 'default'}</Badge>, { defaultVisible: true, width: 100 }),
+    rc('profile', 'Profile', ({ r }) => r.profile || 'default', ({ r }) => <Badge size="xs" variant="light" color="gray">{r.profile || 'default'}</Badge>, { defaultVisible: true, width: 100 }),
     rc('mode', 'Mode', ({ r }) => activityFor(r.name)?.mode ?? 'pending', ({ r }) => {
       const act = activityFor(r.name);
       return act ? (
-        <Badge size="xs" variant="light" color={act.mode === 'shadow' ? 'yellow' : 'teal'}>{act.mode === 'shadow' ? 'Watch' : 'Enforce'}</Badge>
+        <Badge size="xs" variant="light" color={act.mode === 'shadow' ? 'blue' : 'teal'}>{act.mode === 'shadow' ? 'Watch' : 'Enforce'}</Badge>
       ) : (
-        <Badge size="xs" variant="outline" color="yellow">Pending</Badge>
+        <Badge size="xs" variant="outline" color="gray">Pending</Badge>
       );
     }, { defaultVisible: true, width: 120 }),
     rc('last', 'Last request', ({ r }) => activityFor(r.name)?.last_request_at ?? '', ({ r }) => {
       const act = activityFor(r.name);
       if (!act) return <Text size="xs" c="dimmed">not live yet</Text>;
       return (
-        <Text size="xs" c={isQuiet(r.name) ? 'orange' : undefined}>
+        <Text size="xs" c={isQuiet(r.name) ? 'dimmed' : undefined}>
           {act.last_request_at ? formatAge(act.last_request_at) : 'none since start'}
           {isQuiet(r.name) ? ' · quiet 24h' : ''}
         </Text>
@@ -440,10 +439,10 @@ export function SitesPage({
   ];
 
   return (
-    <Stack gap="md">
+    <div className="aegis-page">
       <ConfigPageHeader
         title="Routes"
-        description="A route is a website or path Aegis protects, and the upstream it forwards to. It can answer to several domains. Click any route to configure routing, protection, and headers."
+        description="Websites, APIs, and paths Aegis protects, along with where passing traffic is forwarded."
         dirty={dirty}
         canApply={canApply}
         canValidate={isAdmin}
@@ -455,45 +454,27 @@ export function SitesPage({
 
       <CatchAllNotice hits={catchAllHits} onAddHost={(host) => openAdd(host)} />
 
-      <Card withBorder padding="md">
-        <Group justify="space-between" align="center" mb="sm" wrap="wrap" gap="sm">
-          <div>
-            <Text fw={600}>Configured sites</Text>
-            <Text size="xs" c="dimmed">
-              First match wins. Put specific domains above any catch-all (<Code>*</Code>).
-            </Text>
-          </div>
-          <Group gap="xs">
-            {routes.length > 4 && (
-              <TextInput
-                size="xs"
-                w={220}
-                placeholder="Filter sites..."
-                leftSection={<IconSearch size={14} />}
-                value={query}
-                onChange={(e) => setQuery(e.currentTarget.value)}
-              />
-            )}
-            <Button size="xs" leftSection={<IconPlus size={14} />} onClick={() => openAdd()}>
-              Add site
-            </Button>
-          </Group>
-        </Group>
-
+      <SectionCard
+        title="Configured routes"
+        description={
+          <>
+            Checked top to bottom (first match wins). Put specific domains above any catch-all (<Code>*</Code>).
+          </>
+        }
+        rightSection={
+          <Button size="xs" leftSection={<IconPlus size={14} />} onClick={() => openAdd()}>
+            Add route
+          </Button>
+        }
+      >
         {routes.length === 0 ? (
           draft.server.mode !== 'forward-auth' ? (
             <Alert color="yellow" variant="light">
-              No sites configured. Add at least one site for <Code>{draft.server.mode}</Code> mode.
+              No routes configured. Add at least one route for <Code>{draft.server.mode}</Code> mode.
             </Alert>
           ) : (
-            <Text size="sm" c="dimmed">
-              No sites configured. Routes are optional in forward-auth mode.
-            </Text>
+            <EmptyState title="No routes configured" description="Routes are optional in forward-auth mode." />
           )
-        ) : filteredRoutes.length === 0 ? (
-          <Text size="sm" c="dimmed">
-            No routes match &quot;{query}&quot;.
-          </Text>
         ) : (
           <DataTable
             id="routes"
@@ -501,6 +482,22 @@ export function SitesPage({
             getRowId={({ r, idx }) => `${r.name}-${idx}`}
             onRowClick={({ idx }) => openEdit(idx)}
             columns={routeColumns}
+            empty={<EmptyState title={`No routes match "${query}"`} />}
+            toolbar={
+              <>
+                <TextInput
+                  size="xs"
+                  w={240}
+                  placeholder="Filter routes by name, host, or upstream..."
+                  leftSection={<IconSearch size={14} />}
+                  value={query}
+                  onChange={(e) => setQuery(e.currentTarget.value)}
+                />
+                <Text size="xs" c="dimmed">
+                  {filteredRoutes.length} of {routes.length} {routes.length === 1 ? 'route' : 'routes'}
+                </Text>
+              </>
+            }
           />
         )}
 
@@ -533,7 +530,7 @@ export function SitesPage({
             ))}
           </Stack>
         )}
-      </Card>
+      </SectionCard>
 
       <Drawer
         opened={drawerOpen}
@@ -543,36 +540,36 @@ export function SitesPage({
         title={
           <Group gap="xs">
             <Text fw={600} size="md">
-              {editIdx === null ? 'Add site' : rName || 'Edit site'}
+              {editIdx === null ? 'Add route' : rName || 'Edit route'}
             </Text>
             {selectedAct && (
-              <Badge size="xs" variant="light" color={selectedAct.mode === 'shadow' ? 'gray' : 'teal'}>
-                {selectedAct.mode === 'shadow' ? 'watch only' : 'enforce'}
-              </Badge>
+              <StatusBadge size="xs" tone={selectedAct.mode === 'shadow' ? 'watch' : 'enforce'}>
+                {selectedAct.mode === 'shadow' ? 'Watch only' : 'Enforce'}
+              </StatusBadge>
             )}
             {editIdx !== null && !selectedAct && (
-              <Badge size="xs" variant="outline" color="yellow">
-                unsaved
-              </Badge>
+              <StatusBadge size="xs" tone="warn">
+                Unsaved
+              </StatusBadge>
             )}
           </Group>
         }
       >
-        <form onSubmit={saveRoute} style={{ display: 'flex', flexDirection: 'column', height: 'calc(100vh - 90px)' }}>
-          <Stack gap="md" style={{ flex: 1, overflowY: 'auto' }} pr={4}>
+        <form onSubmit={saveRoute} className="aegis-drawer-form">
+          <Stack gap="md" className="aegis-drawer-body">
             {selectedRoute && (
-              <Paper withBorder p="xs" radius="md">
+              <div className="aegis-banner-row">
                 <Group justify="space-between" align="center" wrap="wrap" gap="xs">
                   <Text size="xs" c="dimmed">
                     {selectedAct
                       ? `${selectedAct.requests} requests since start · last ${selectedAct.last_request_at ? formatAge(selectedAct.last_request_at) : 'never'}`
-                      : 'Apply changes to activate live traffic stats and checks.'}
+                      : 'Save & Apply to activate live traffic stats and checks.'}
                   </Text>
                   <Group gap="xs">
                     {selectedAct && (
                       <Button
                         size="compact-xs"
-                        variant="light"
+                        variant="default"
                         leftSection={<IconActivity size={13} />}
                         onClick={() => {
                           close();
@@ -585,19 +582,18 @@ export function SitesPage({
                     {selectedAct && checkableHosts(selectedRoute).length > 0 && (
                       <Button
                         size="compact-xs"
-                        variant="light"
-                        color="teal"
+                        variant="default"
                         disabled={!isAdmin}
                         loading={checking === selectedRoute.name}
                         leftSection={<IconWorldCheck size={13} />}
                         onClick={() => void runCheck(selectedRoute)}
                       >
-                        Check site
+                        Check route
                       </Button>
                     )}
                   </Group>
                 </Group>
-              </Paper>
+              </div>
             )}
 
             {formErr && (
@@ -694,7 +690,7 @@ export function SitesPage({
                     </div>
                   )}
                   {pointsAtItself(rUpstream, rHosts) && (
-                    <Alert color="orange" variant="light" py="xs">
+                    <Alert color="yellow" variant="light" py="xs">
                       <Text size="xs">
                         That is your own domain, so Aegis would send visitors back to itself. Use the address of the server or
                         hosting service behind it.
@@ -750,7 +746,7 @@ export function SitesPage({
                     onChange={(v) => setRProtocol(v === 'mcp' || v === 'a2a' || v === 'agent' ? v : '')}
                   />
                   {isAgentProtocol(rProtocol) && (
-                    <Alert color="grape" variant="light" py="xs">
+                    <Alert color="blue" variant="light" py="xs">
                       <Text size="xs">
                         Never shows browser puzzles (returns JSON 429/403 instead), skips web-form firewall rules by default, and tracks
                         methods and tools on the Traffic &amp; agents page.
@@ -758,29 +754,28 @@ export function SitesPage({
                     </Alert>
                   )}
                   {editIdx === null && (
-                    <Paper withBorder p="sm" radius="md">
+                    <div className="aegis-banner-row">
                       <Text size="sm" fw={600} mb={4}>
-                        What happens next
+                        Next steps
                       </Text>
                       <List type="ordered" size="xs" spacing={4}>
                         <List.Item>
                           Click <strong>Add to draft</strong>, then <strong>Save &amp; Apply</strong> at the top right.
                         </List.Item>
                         <List.Item>
-                          Send your domain to Aegis, if it does not come here yet: add it to your Cloudflare Tunnel, or point its DNS
-                          at the proxy in front of Aegis.
+                          Route your domain to Aegis via Cloudflare Tunnel or DNS if it does not arrive here yet.
                         </List.Item>
                         <List.Item>
-                          Press <strong>Check site</strong> (the globe button next to it) to confirm visitors arrive.
+                          Click <strong>Check route</strong> (globe icon) to verify requests reach Aegis.
                         </List.Item>
                         <List.Item>
-                          It starts as watch-only, so nothing is blocked. When you are happy, switch to Enforce under Protection.
+                          New routes start in Watch only mode. Switch to Enforce under Protection when ready.
                         </List.Item>
                       </List>
                       <Anchor size="xs" href={SETUP_GUIDE_URL} target="_blank" rel="noreferrer" mt={6} display="inline-block">
                         Full setup guide
                       </Anchor>
-                    </Paper>
+                    </div>
                   )}
                   {selectedCheckResults.length > 0 && (
                     <Stack gap="xs" mt="xs">
@@ -858,7 +853,7 @@ export function SitesPage({
                     onChange={(v) => v && setRProfile(v)}
                   />
 
-                  <Paper withBorder p="sm" radius="md">
+                  <div className="aegis-banner-row">
                     <Group justify="space-between" align="center" wrap="wrap" gap="xs">
                       <div>
                         <Text size="xs" fw={600}>
@@ -866,12 +861,12 @@ export function SitesPage({
                         </Text>
                         <Text size="xs" c="dimmed">
                           {(selectedProfile.presets ?? []).length} starter preset(s) · {(selectedProfile.rules ?? []).length} custom rule(s)
-                          {selectedProfile.enforcement ? ` · mode ${selectedProfile.enforcement}` : ''}
+                          {selectedProfile.enforcement ? ` · ${selectedProfile.enforcement === 'shadow' ? 'watch only' : 'enforce'}` : ''}
                         </Text>
                       </div>
                       <Button
                         size="compact-xs"
-                        variant="light"
+                        variant="default"
                         rightSection={<IconArrowRight size={13} />}
                         onClick={() => {
                           close();
@@ -881,7 +876,7 @@ export function SitesPage({
                         Edit profile
                       </Button>
                     </Group>
-                  </Paper>
+                  </div>
 
                   <TextInput
                     label={
@@ -947,7 +942,7 @@ export function SitesPage({
                     leftSection={<IconTrash size={14} />}
                     onClick={() => setConfirmDelete(true)}
                   >
-                    Delete site
+                    Delete route
                   </Button>
                 )
               ) : (
@@ -965,6 +960,6 @@ export function SitesPage({
           </div>
         </form>
       </Drawer>
-    </Stack>
+    </div>
   );
 }

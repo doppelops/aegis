@@ -372,7 +372,10 @@ func TestSampling(t *testing.T) {
 	}
 	defer func() { _ = h.Close() }()
 	batch := []engine.Event{
-		{Kind: engine.EventRequestAllowed, Timestamp: t0}, {Kind: engine.EventRequestAllowed, Timestamp: t0},
+		{Kind: engine.EventRequestAllowed, Timestamp: t0}, {Kind: engine.EventRequestAllowed, Timestamp: t0, Tags: []string{"feed:safelist"}},
+		{Kind: engine.EventRequestAllowed, Timestamp: t0, Protocol: "mcp", Path: "/mcp/search"},
+		{Kind: engine.EventRequestAllowed, Timestamp: t0, Score: 15, Path: "/scored"},
+		{Kind: engine.EventRequestAllowed, Timestamp: t0, Tags: []string{"crawler_throttle:search"}, Path: "/paced"},
 		{Kind: engine.EventChallengeSolved, Timestamp: t0}, {Kind: engine.EventRequestDenied, Timestamp: t0},
 	}
 	if err := h.WriteBatch(context.Background(), batch); err != nil {
@@ -384,8 +387,8 @@ func TestSampling(t *testing.T) {
 	for _, c := range counts {
 		total += c.Count
 	}
-	if len(got) != 2 || total != 4 {
-		t.Fatalf("kept %d events and counted %d, want 2 (one allowed of two, the denial) and all 4 counted", len(got), total)
+	if len(got) != 5 || total != 7 {
+		t.Fatalf("kept %d events and counted %d, want 5 (1 sampled web allowed + mcp + scored + tagged + denial) and all 7 counted", len(got), total)
 	}
 }
 

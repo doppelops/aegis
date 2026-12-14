@@ -204,7 +204,7 @@ func (h *History) put(tx *bolt.Tx, batch []engine.Event) (web, ingested int, err
 		counted := ev
 		counted.Host = h.hosts.Host(ev.Timestamp, ev.Kind, strings.ToLower(ev.Host))
 		counts[string(countKey(counted))]++
-		bucket := h.bucketFor(ev.Kind)
+		bucket := h.bucketFor(ev)
 		if bucket == nil {
 			continue
 		}
@@ -225,15 +225,15 @@ func (h *History) put(tx *bolt.Tx, batch []engine.Event) (web, ingested int, err
 	return web, ingested, addCounts(tx.Bucket(countsBucket), counts)
 }
 
-// bucketFor is where an event of this kind is stored, or nil if it is not stored one by one.
-func (h *History) bucketFor(kind engine.EventKind) []byte {
-	if engine.IsIngestedEventKind(kind) {
-		if h.policy.Saves(h.keep[kind]) {
+// bucketFor is where an event is stored, or nil if it is not stored one by one.
+func (h *History) bucketFor(ev engine.Event) []byte {
+	if engine.IsIngestedEventKind(ev.Kind) {
+		if h.policy.Saves(h.keep[ev.Kind]) {
 			return ingestedBucket
 		}
 		return nil
 	}
-	if h.chosen(kind) {
+	if h.chosen(ev) {
 		return eventsBucket
 	}
 	return nil
@@ -246,12 +246,19 @@ func (h *History) overCap() bool {
 	return h.web+h.ingested > h.opts.MaxEvents
 }
 
-// chosen applies events.history.record: listed kinds always, allowed visits by percentage.
-func (h *History) chosen(kind engine.EventKind) bool {
-	if h.keep[kind] {
+// chosen applies events.history.record: listed kinds and notable allowed visits (agent protocols,
+// scored, shadow/trial, or tagged signals) always; routine allowed visits by percentage.
+func (h *History) chosen(ev engine.Event) bool {
+	if h.keep[ev.Kind] {
 		return true
 	}
-	if kind != engine.EventRequestAllowed || h.opts.AllowedSamplePercent <= 0 {
+	if ev.Kind != engine.EventRequestAllowed {
+		return false
+	}
+	if engine.AlwaysRecordAllowed(ev) {
+		return true
+	}
+	if h.opts.AllowedSamplePercent <= 0 {
 		return false
 	}
 	h.sampleAcc += h.opts.AllowedSamplePercent

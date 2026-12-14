@@ -51,6 +51,7 @@ const (
 	kindRecorder
 	kindCheck
 	kindWriters // built apart, by BuildEventWriters
+	kindPanel
 )
 
 var registry struct {
@@ -94,6 +95,7 @@ type Set struct {
 	Providers []engine.SignalProvider
 	Recorders []engine.OutcomeRecorder
 	Checks    []engine.VerifyCheck
+	Panels    []Panel // every built plugin that implements Panel, in build order (see CollectPanels)
 	closers   []io.Closer
 }
 
@@ -127,7 +129,10 @@ func (s *Set) add(k kind, v any) {
 		s.Recorders = append(s.Recorders, v.(engine.OutcomeRecorder))
 	case kindCheck:
 		s.Checks = append(s.Checks, v.(engine.VerifyCheck))
-	case kindWriters: // never here: Build skips them
+	case kindWriters, kindPanel: // writers never come here (Build skips them); a panel is added below
+	}
+	if p, ok := v.(Panel); ok {
+		s.Panels = append(s.Panels, p)
 	}
 	if c, ok := v.(io.Closer); ok {
 		s.closers = append(s.closers, c)

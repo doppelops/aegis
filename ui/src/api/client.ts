@@ -2,6 +2,8 @@ import { CreationOptionsEnvelope, RequestOptionsEnvelope } from '../utils/webaut
 
 export interface NodeStatus {
   ready: boolean;
+  version?: string;
+  commit?: string;
   mode: string;
   enforcement: string;
   routes: number;
@@ -183,6 +185,84 @@ export function formatAge(iso: string | undefined, now: number = Date.now()): st
   return `${Math.round(secs / 86400)}d ago`;
 }
 
+export type PluginCategory = 'system' | 'protection' | 'integrations';
+export type PluginStatus = 'ok' | 'observe' | 'off' | 'warn' | 'error';
+export type PluginFieldKind = 'mode' | 'bool' | 'int' | 'select' | 'string' | 'multi_select' | 'string_list' | 'table';
+
+export type PluginScalar = string | number | boolean | string[] | null;
+export type PluginTableRow = Record<string, PluginScalar>;
+
+export interface PluginColumn {
+  key: string;
+  label: string;
+  help?: string;
+  kind: Exclude<PluginFieldKind, 'table'>;
+  default?: PluginScalar;
+  options?: { value: string; label: string }[];
+  min?: number;
+  max?: number;
+  unit?: string;
+}
+
+export interface PluginMetric {
+  label: string;
+  value: string;
+  detail?: string;
+}
+
+export interface PluginField {
+  key: string;
+  label: string;
+  help?: string;
+  kind: PluginFieldKind;
+  value: PluginScalar | PluginTableRow[];
+  options?: { value: string; label: string }[];
+  columns?: PluginColumn[];
+  min?: number;
+  max?: number;
+  /** Shown after a number, e.g. "h" or "items". */
+  unit?: string;
+  /** Fields with the same group are shown together under it. */
+  group?: string;
+  read_only?: boolean;
+}
+
+export interface PluginAction {
+  id: string;
+  label: string;
+  help?: string;
+  confirm?: string;
+}
+
+/** One plugin's card on the Add-ons page (GET /api/v1/plugins). */
+export interface PluginPanel {
+  id: string;
+  title: string;
+  summary?: string;
+  category: PluginCategory;
+  order: number;
+  status: PluginStatus;
+  badge?: string;
+  metrics: PluginMetric[];
+  fields: PluginField[];
+  actions: PluginAction[];
+  writable: boolean;
+  read_only_reason?: string;
+}
+
+export interface PluginActionResult {
+  ok: boolean;
+  message: string;
+  state?: PluginPanel;
+}
+
+/** A code step challenge.step_up.code accepts: the built-in "digits", or one a plugin added. */
+export interface CodeStepInfo {
+  id: string;
+  label: string;
+  summary?: string;
+}
+
 export interface Capabilities {
   api_version: string;
   writable: boolean;
@@ -190,6 +270,8 @@ export interface Capabilities {
   managed_secrets?: boolean;
   scopes: string[];
   endpoints: string[];
+  /** Absent from an Aegis that predates it. */
+  code_steps?: CodeStepInfo[];
 }
 
 export interface CloudflareConnectionRequest {
@@ -617,6 +699,23 @@ export const api = {
     if (params?.listName) qs.set('list_name', params.listName);
     return reqJSON<CloudflareExport>(`/api/v1/export/cloudflare?${qs.toString()}`, { signal });
   },
+  /** The plugins' panels; none (an empty list) from an Aegis that has no plugins or predates them. */
+  getPlugins: async (signal?: AbortSignal): Promise<PluginPanel[]> => {
+    try {
+      return (await reqJSON<{ plugins: PluginPanel[] | null }>('/api/v1/plugins', { signal })).plugins ?? [];
+    } catch (err) {
+      if (err instanceof APIError && err.status === 404) return [];
+      throw err;
+    }
+  },
+  updatePlugin: (id: string, values: Record<string, PluginField['value']>) =>
+    reqJSON<PluginPanel>(`/api/v1/plugins/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ values }),
+    }),
+  invokePluginAction: (id: string, action: string) =>
+    reqJSON<PluginActionResult>(`/api/v1/plugins/${encodeURIComponent(id)}/actions/${encodeURIComponent(action)}`, { method: 'POST' }),
   getAgentsSummary: (signal?: AbortSignal) => reqJSON<AgentSummary>('/api/v1/agents/summary', { signal }),
   getDomains: (params?: { since?: string; until?: string }, signal?: AbortSignal) => {
     const qs = new URLSearchParams();
@@ -685,7 +784,6 @@ export function actionColor(action?: string): string {
     case 'pow':
     case 'pow-sha256':
     case 'pow-argon2id':
-      return 'orange';
     case 'metarefresh':
       return 'yellow';
     default:
@@ -701,16 +799,14 @@ export function eventKindColor(kind: string): string {
     case 'request.denied':
     case 'token.replayed':
     case 'challenge.failed':
+    case 'firewall.drop':
       return 'red';
     case 'challenge.issued':
     case 'token.binding_mismatch':
-      return 'orange';
+      return 'yellow';
     case 'verify.probe':
-      return 'gray';
-    case 'firewall.drop':
-      return 'grape';
     default:
-      return 'blue';
+      return 'gray';
   }
 }
 

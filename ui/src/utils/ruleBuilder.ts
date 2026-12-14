@@ -5,7 +5,7 @@ import { parseASNs } from './input';
 // them back. Only rules this file would write itself are opened in the builder; anything else (a custom
 // score, raw tags, hand-written CEL) stays editable in Advanced exactly as it is in the YAML.
 
-export type CondType = 'datacenter' | 'botsig' | 'asn' | 'country' | 'path' | 'method' | 'ua' | 'mcp_method' | 'mcp_tool';
+export type CondType = 'ip' | 'datacenter' | 'botsig' | 'asn' | 'country' | 'path' | 'method' | 'ua' | 'mcp_method' | 'mcp_tool';
 export type Outcome = 'challenge' | 'block' | 'allow' | 'skip';
 
 export interface Condition {
@@ -32,7 +32,8 @@ export const BOT_SIGNATURE_STATES: { value: string; label: string; words: string
 ];
 
 export const CONDITION_OPTIONS: { value: CondType; label: string; placeholder: string; tip: string }[] = [
-  { value: 'datacenter', label: 'Datacenter traffic', placeholder: '', tip: 'Addresses on a datacenter list (turn one on in Protection, IP lists & crawlers).' },
+  { value: 'ip', label: 'IP or CIDR', placeholder: '203.0.113.10, 198.51.100.0/24', tip: 'Exact IPv4/IPv6 addresses or CIDR ranges, separated by commas.' },
+  { value: 'datacenter', label: 'Datacenter traffic', placeholder: '', tip: 'Addresses on a cloud/datacenter list (turn one on in Protection → IP lists).' },
   { value: 'botsig', label: 'Bot signature', placeholder: '', tip: 'What Web Bot Auth found on a signed request. Turn it on in Protection, Bot signatures; unsigned requests never match.' },
   { value: 'asn', label: 'Network (ASN)', placeholder: 'AS24651, 14061', tip: 'The network the visitor connects from. AS prefix optional; separate several with commas.' },
   { value: 'country', label: 'Country', placeholder: 'NL, DE', tip: 'Two-letter country codes, separated by commas.' },
@@ -84,7 +85,12 @@ export function draftProblem(draft: RuleDraft): string {
       if (!BOT_SIGNATURE_STATES.some((st) => st.value === c.value)) return 'Bot signature: choose a result.';
       continue;
     }
-    if (c.type === 'asn') {
+    if (c.type === 'ip') {
+      const ips = list(c.value);
+      if (ips.length === 0) return 'IP or CIDR: enter an IP address or CIDR range.';
+      const bad = ips.filter((x) => !/^[0-9a-fA-F:.]+(\/\d{1,3})?$/.test(x));
+      if (bad.length) return `IP or CIDR: "${bad.join(', ')}" does not look like an IP or CIDR.`;
+    } else if (c.type === 'asn') {
       const { asns, invalid } = parseASNs(c.value);
       if (invalid.length) return `Network (ASN): "${invalid.join(', ')}" is not a network number (try AS24651).`;
       if (asns.length === 0) return `${label}: enter a value.`;
@@ -122,6 +128,10 @@ export function compileDraft(draft: RuleDraft, powThreshold?: number): Omit<Rule
   if (tags.length) r.tags = tags;
 
   const parts: string[] = [];
+  const ips = values(draft, 'ip');
+  if (ips.length) {
+    parts.push(ips.map((ip) => (ip.includes('/') ? `in_cidr(req.ip, ${q(ip)})` : `req.ip == ${q(ip)}`)).join(' || '));
+  }
   const countries = values(draft, 'country').map((c) => c.toUpperCase());
   if (countries.length) parts.push(countries.length === 1 ? `req.country == ${q(countries[0])}` : `req.country in ${celList(countries)}`);
   const uas = values(draft, 'ua').map((u) => u.toLowerCase());
@@ -190,6 +200,18 @@ function parseStrings(src: string): string[] | null {
 }
 
 function parsePart(part: string): Condition | null {
+  if (part.startsWith('req.ip == ') || part.startsWith('in_cidr(req.ip, ')) {
+    const pieces = part.split(' || ');
+    const vs: string[] = [];
+    for (const piece of pieces) {
+      const eq = /^req\.ip == (".*")$/.exec(piece);
+      const cidr = /^in_cidr\(req\.ip, (".*")\)$/.exec(piece);
+      const v = eq ? parseStrings(eq[1]) : cidr ? parseStrings(cidr[1]) : null;
+      if (!v) return null;
+      vs.push(v[0]);
+    }
+    return { type: 'ip', value: vs.join(', ') };
+  }
   let m = /^req\.country (?:== (".*")|in (\[.*\]))$/.exec(part);
   if (m) return { type: 'country', value: (parseStrings(m[1] ?? m[2]) ?? []).join(', ') };
   m = /^req\.(mcp_method|mcp_tool) (?:== (".*")|in (\[.*\]))$/.exec(part);
@@ -251,6 +273,7 @@ function withoutId(rule: RuleConfig): Omit<RuleConfig, 'id'> {
 }
 
 const CONDITION_WORDS: Record<CondType, (v: string[]) => string> = {
+  ip: (v) => `the IP is ${v.join(' or ')}`,
   datacenter: () => 'the visitor is on a datacenter or cloud network',
   botsig: (v) => BOT_SIGNATURE_STATES.find((st) => st.value === v[0])?.words ?? 'the bot signature is (choose a result)',
   asn: (v) => `the network is ${v.join(' or ')}`,

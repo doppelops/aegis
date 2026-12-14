@@ -3,7 +3,6 @@ import {
   ActionIcon,
   Badge,
   Button,
-  Card,
   Code,
   Divider,
   Group,
@@ -22,6 +21,7 @@ import { useDisclosure } from '@mantine/hooks';
 import { IconEdit, IconPlus, IconTrash } from '@tabler/icons-react';
 import { AegisConfig, BucketConfig } from '../../api/configTypes';
 import { FieldLabel } from '../../components/FieldLabel';
+import { EmptyState, SectionCard, StatusBadge } from '../../components/ui';
 
 interface Props {
   draft: AegisConfig;
@@ -51,7 +51,7 @@ export function RateLimitsPanel({ draft, onChange }: Props) {
 
   const openAdd = () => {
     setEditIdx(null);
-    setBName(`bucket_${buckets.length + 1}`);
+    setBName(`limit_${buckets.length + 1}`);
     setBScope('ip');
     setBTrigger('rate');
     setBStatuses('404');
@@ -132,99 +132,89 @@ export function RateLimitsPanel({ draft, onChange }: Props) {
   };
 
   return (
-    <Stack gap="md">
-      <Card withBorder padding="md">
-        <Stack gap="md">
-          <Group justify="space-between" align="center" wrap="wrap" gap="sm">
-            <div>
-              <Text fw={600}>Rate &amp; anomaly engine</Text>
-              <Text size="xs" c="dimmed">
-                Tracks request bursts, 404 storms, challenge failures, and cookie reuse per IP, subnet, ASN, or JA4.
-              </Text>
-            </div>
-            <Switch
-              size="md"
-              checked={bh.enabled}
-              onChange={(e) => {
-                const checked = e.currentTarget.checked;
-                onChange((c) => {
-                  c.behavior.enabled = checked;
-                });
-              }}
-              label={bh.enabled ? 'Enabled' : 'Disabled'}
-            />
-          </Group>
-          <SimpleGrid cols={{ base: 1, sm: 3 }} spacing="md">
-            <NumberInput
-              label={<FieldLabel label="Max tracked entries" tip="Upper cap on active counters kept in memory." />}
-              min={1024}
-              max={5000000}
-              value={bh.max_entries}
-              onChange={(v) =>
-                typeof v === 'number' &&
-                onChange((c) => {
-                  c.behavior.max_entries = v;
-                })
-              }
-            />
-            <NumberInput
-              label={
-                <FieldLabel
-                  label="Replay threshold"
-                  tip="How many distinct client bindings sharing one pass cookie trigger a token.replayed event."
-                />
-              }
-              min={2}
-              max={16}
-              value={bh.replay_threshold}
-              onChange={(v) =>
-                typeof v === 'number' &&
-                onChange((c) => {
-                  c.behavior.replay_threshold = v;
-                })
-              }
-            />
-            <TextInput
-              label={<FieldLabel label="Replay window" tip="Time window for counting distinct bindings on the same pass cookie." />}
-              placeholder="10m"
-              value={bh.replay_window}
-              onChange={(e) => {
-                const v = e.currentTarget.value;
-                onChange((c) => {
-                  c.behavior.replay_window = v;
-                });
-              }}
-            />
-          </SimpleGrid>
-        </Stack>
-      </Card>
+    <div className="aegis-page">
+      <SectionCard
+        title="Rate limits & anomaly detection"
+        description="Counts request bursts, 404 storms, failed challenges, and shared pass cookies per IP, subnet, network (ASN), or TLS fingerprint."
+        rightSection={
+          <Switch
+            checked={bh.enabled}
+            onChange={(e) => {
+              const checked = e.currentTarget.checked;
+              onChange((c) => {
+                c.behavior.enabled = checked;
+              });
+            }}
+            label={bh.enabled ? 'On' : 'Off'}
+          />
+        }
+      >
+        <SimpleGrid cols={{ base: 1, sm: 3 }} spacing="md">
+          <NumberInput
+            label={<FieldLabel label="Max tracked entries" tip="Maximum active counters kept in memory." />}
+            min={1024}
+            max={5000000}
+            value={bh.max_entries}
+            onChange={(v) =>
+              typeof v === 'number' &&
+              onChange((c) => {
+                c.behavior.max_entries = v;
+              })
+            }
+          />
+          <NumberInput
+            label={
+              <FieldLabel
+                label="Cookie reuse threshold"
+                tip="How many different visitors sharing one pass cookie triggers a token.replayed alert."
+              />
+            }
+            min={2}
+            max={16}
+            value={bh.replay_threshold}
+            onChange={(v) =>
+              typeof v === 'number' &&
+              onChange((c) => {
+                c.behavior.replay_threshold = v;
+              })
+            }
+          />
+          <TextInput
+            label={<FieldLabel label="Cookie reuse window" tip="Time window for detecting one pass cookie shared across clients." />}
+            placeholder="10m"
+            value={bh.replay_window}
+            onChange={(e) => {
+              const v = e.currentTarget.value;
+              onChange((c) => {
+                c.behavior.replay_window = v;
+              });
+            }}
+          />
+        </SimpleGrid>
+      </SectionCard>
 
-      <Card withBorder padding="md">
-        <Group justify="space-between" align="flex-start" mb="sm" wrap="wrap">
-          <div>
-            <Text fw={600}>Buckets</Text>
-            <Text size="xs" c="dimmed">
-              Each bucket adds score points when a client exceeds its limit within the window.
-            </Text>
-          </div>
+      <SectionCard
+        title="Rate-limit rules"
+        description="Adds score points (and optional auto-bans) when a visitor crosses a limit within its time window."
+        rightSection={
           <Button size="xs" leftSection={<IconPlus size={14} />} onClick={openAdd}>
-            Add bucket
+            Add rate limit
           </Button>
-        </Group>
+        }
+        flush
+      >
         {buckets.length === 0 ? (
-          <Text size="sm" c="dimmed">
-            No rate-limit buckets configured.
-          </Text>
+          <EmptyState title="No rate-limit rules configured" description="Add a rule to catch request bursts, 404 storms, or repeated failed checks." />
         ) : (
-          <Table.ScrollContainer minWidth={720}>
-            <Table striped highlightOnHover verticalSpacing="xs">
+          <div className="aegis-table-wrap">
+            <Table highlightOnHover>
               <Table.Thead>
                 <Table.Tr>
                   <Table.Th>Name</Table.Th>
-                  <Table.Th>Scope</Table.Th>
+                  <Table.Th>Group by</Table.Th>
                   <Table.Th>Counts</Table.Th>
                   <Table.Th>Limit</Table.Th>
-                  <Table.Th>Score</Table.Th>
+                  <Table.Th>Score added</Table.Th>
                   <Table.Th>Options</Table.Th>
                   <Table.Th w={90}>Actions</Table.Th>
                 </Table.Tr>
@@ -236,29 +226,31 @@ export function RateLimitsPanel({ draft, onChange }: Props) {
                       <Code>{b.name}</Code>
                     </Table.Td>
                     <Table.Td>
-                      <Badge size="xs" variant="light">
+                      <Badge size="xs" variant="default">
                         {b.scope}
                       </Badge>
                     </Table.Td>
                     <Table.Td>
                       {b.event ? (
-                        <Badge size="xs" color="orange" variant="outline">
+                        <Badge size="xs" variant="default">
                           {b.event}
                         </Badge>
                       ) : b.match_status && b.match_status.length > 0 ? (
-                        <Badge size="xs" color="yellow" variant="outline">
+                        <Badge size="xs" variant="default">
                           HTTP {b.match_status.join(', ')}
                         </Badge>
                       ) : (
-                        <Badge size="xs" color="blue" variant="outline">
-                          request rate
+                        <Badge size="xs" variant="default">
+                          All requests
                         </Badge>
                       )}
-                      {!b.event && !(b.match_status && b.match_status.length > 0) && ((b.match_mcp_methods?.length ?? 0) + (b.match_mcp_tools?.length ?? 0) > 0) && (
-                        <Text size="xs" c="dimmed">
-                          {[...(b.match_mcp_methods ?? []), ...(b.match_mcp_tools ?? [])].join(', ')}
-                        </Text>
-                      )}
+                      {!b.event &&
+                        !(b.match_status && b.match_status.length > 0) &&
+                        (b.match_mcp_methods?.length ?? 0) + (b.match_mcp_tools?.length ?? 0) > 0 && (
+                          <Text size="xs" c="dimmed" mt={2}>
+                            {[...(b.match_mcp_methods ?? []), ...(b.match_mcp_tools ?? [])].join(', ')}
+                          </Text>
+                        )}
                     </Table.Td>
                     <Table.Td>
                       <Code>
@@ -266,32 +258,32 @@ export function RateLimitsPanel({ draft, onChange }: Props) {
                       </Code>
                     </Table.Td>
                     <Table.Td>
-                      <Badge size="xs" color="red" variant="light">
+                      <Badge size="xs" variant="default">
                         +{b.score_delta}
                       </Badge>
                     </Table.Td>
                     <Table.Td>
                       <Group gap={4}>
                         {b.bypass_pass && (
-                          <Badge size="xs" color="indigo" variant="light">
-                            bypass pass
+                          <Badge size="xs" variant="default">
+                            Ignores pass cookie
                           </Badge>
                         )}
                         {b.ban_ttl && b.ban_ttl !== '0s' && (
-                          <Badge size="xs" color="red" variant="filled">
-                            auto-ban {b.ban_ttl}
-                          </Badge>
+                          <StatusBadge size="xs" tone="block">
+                            Auto-ban {b.ban_ttl}
+                          </StatusBadge>
                         )}
                       </Group>
                     </Table.Td>
                     <Table.Td>
                       <Group gap={2} wrap="nowrap">
-                        <Tooltip label="Edit bucket" withArrow>
+                        <Tooltip label="Edit rate limit" withArrow>
                           <ActionIcon aria-label="Edit bucket" size="sm" variant="subtle" onClick={() => openEdit(idx)}>
                             <IconEdit size={14} />
                           </ActionIcon>
                         </Tooltip>
-                        <Tooltip label="Delete bucket" withArrow>
+                        <Tooltip label="Delete rate limit" withArrow>
                           <ActionIcon
                             aria-label="Delete bucket"
                             size="sm"
@@ -312,45 +304,45 @@ export function RateLimitsPanel({ draft, onChange }: Props) {
                 ))}
               </Table.Tbody>
             </Table>
-          </Table.ScrollContainer>
+          </div>
         )}
-      </Card>
+      </SectionCard>
 
-      <Modal opened={modalOpen} onClose={close} title={editIdx === null ? 'Add bucket' : 'Edit bucket'} size="md">
+      <Modal opened={modalOpen} onClose={close} title={editIdx === null ? 'Add rate limit' : 'Edit rate limit'} size="md">
         <form onSubmit={saveBucket}>
           <Stack gap="sm">
             <SimpleGrid cols={2}>
               <TextInput
-                label={<FieldLabel label="Name" tip="Identifier shown in logs and explain traces." />}
+                label={<FieldLabel label="Name" tip="Identifier shown in logs and test-request traces." />}
                 value={bName}
                 onChange={(e) => setBName(e.currentTarget.value)}
                 required
               />
               <Select
-                label={<FieldLabel label="Scope" tip="Key used to group requests into the same counter." />}
+                label={<FieldLabel label="Group by" tip="How requests are grouped into the same counter." />}
                 data={[
-                  'ip',
-                  'prefix',
-                  'asn',
-                  'ja4',
-                  'ip+ja4',
-                  { value: 'mcp_session', label: 'mcp_session (MCP session id)' },
+                  { value: 'ip', label: 'IP address' },
+                  { value: 'prefix', label: 'Subnet (/24 or /56)' },
+                  { value: 'asn', label: 'Network (ASN)' },
+                  { value: 'ja4', label: 'TLS fingerprint (JA4)' },
+                  { value: 'ip+ja4', label: 'IP + TLS fingerprint' },
+                  { value: 'mcp_session', label: 'MCP session ID' },
                 ]}
                 value={bScope}
                 allowDeselect={false}
                 onChange={(v) => {
                   if (!v) return;
                   setBScope(v);
-                  if (v === 'mcp_session') setBTrigger('rate'); // an MCP session can only count requests
+                  if (v === 'mcp_session') setBTrigger('rate');
                 }}
               />
             </SimpleGrid>
             <Select
-              label={<FieldLabel label="Trigger" tip="What increments this bucket." />}
+              label={<FieldLabel label="What to count" tip="Which traffic increments this counter." />}
               data={[
                 { value: 'rate', label: 'All requests (burst)' },
-                { value: 'status', label: 'Origin HTTP status (404 / 401 storms)' },
-                { value: 'event', label: 'Challenge or token event' },
+                { value: 'status', label: 'Origin HTTP status codes (such as 404 or 401)' },
+                { value: 'event', label: 'Challenge failure or cookie replay event' },
               ]}
               value={bTrigger}
               allowDeselect={false}
@@ -360,13 +352,13 @@ export function RateLimitsPanel({ draft, onChange }: Props) {
             {bTrigger === 'rate' && (
               <SimpleGrid cols={2}>
                 <TextInput
-                  label={<FieldLabel label="Only these MCP methods" tip="Optional, comma-separated, for MCP, A2A, or agent sites. For example tools/call. Blank counts every request." />}
+                  label={<FieldLabel label="Only these MCP methods" tip="Optional comma-separated list (for example tools/call). Blank counts every request." />}
                   placeholder="tools/call"
                   value={bMethods}
                   onChange={(e) => setBMethods(e.currentTarget.value)}
                 />
                 <TextInput
-                  label={<FieldLabel label="Only these tools" tip="Optional, comma-separated tool or prompt names of tools/call and prompts/get requests." />}
+                  label={<FieldLabel label="Only these tools" tip="Optional comma-separated tool or prompt names." />}
                   placeholder="search_deals"
                   value={bTools}
                   onChange={(e) => setBTools(e.currentTarget.value)}
@@ -375,7 +367,7 @@ export function RateLimitsPanel({ draft, onChange }: Props) {
             )}
             {bTrigger === 'status' && (
               <TextInput
-                label={<FieldLabel label="Status codes" tip="Comma-separated HTTP status codes from the origin." />}
+                label={<FieldLabel label="Status codes" tip="Comma-separated HTTP status codes from your origin." />}
                 value={bStatuses}
                 error={bStatusError}
                 onChange={(e) => {
@@ -387,7 +379,7 @@ export function RateLimitsPanel({ draft, onChange }: Props) {
             )}
             {bTrigger === 'event' && (
               <Select
-                label={<FieldLabel label="Event" tip="Aegis challenge or cookie event to count." />}
+                label={<FieldLabel label="Event" tip="Challenge or pass-cookie event to count." />}
                 data={['challenge.failed', 'challenge.abandoned', 'token.replayed']}
                 value={bEvent}
                 allowDeselect={false}
@@ -395,7 +387,7 @@ export function RateLimitsPanel({ draft, onChange }: Props) {
               />
             )}
 
-            <Divider label="Threshold & action" labelPosition="left" mt="xs" />
+            <Divider label="Limit & action" labelPosition="left" mt="xs" />
 
             <SimpleGrid cols={3}>
               <NumberInput
@@ -413,7 +405,7 @@ export function RateLimitsPanel({ draft, onChange }: Props) {
                 required
               />
               <NumberInput
-                label={<FieldLabel label="Score delta" tip="Points added while the bucket is over limit." />}
+                label={<FieldLabel label="Score added" tip="Points added while the client stays over the limit." />}
                 min={1}
                 max={200}
                 value={bDelta}
@@ -424,7 +416,7 @@ export function RateLimitsPanel({ draft, onChange }: Props) {
               label={
                 <FieldLabel
                   label="Ignore valid pass cookies"
-                  tip="Runs this bucket even when a visitor holds a valid pass cookie, stopping solve-once scrapers."
+                  tip="Still enforce this limit after a visitor solves a challenge, stopping solve-once scrapers."
                 />
               }
               checked={bBypass}
@@ -432,12 +424,7 @@ export function RateLimitsPanel({ draft, onChange }: Props) {
             />
             {bTrigger === 'event' && bScope === 'ip' && (bEvent === 'challenge.failed' || bEvent === 'token.replayed') && (
               <TextInput
-                label={
-                  <FieldLabel
-                    label="Auto-ban TTL"
-                    tip="Optional duration (such as 15m or 1h) to store an automatic IP ban when tripped."
-                  />
-                }
+                label={<FieldLabel label="Auto-ban duration" tip="Optional duration (such as 15m or 1h) to ban the IP automatically when tripped." />}
                 placeholder="15m"
                 value={bBanTTL}
                 onChange={(e) => setBBanTTL(e.currentTarget.value)}
@@ -447,11 +434,11 @@ export function RateLimitsPanel({ draft, onChange }: Props) {
               <Button variant="default" onClick={close}>
                 Cancel
               </Button>
-              <Button type="submit">Save bucket</Button>
+              <Button type="submit">Save rate limit</Button>
             </Group>
           </Stack>
         </form>
       </Modal>
-    </Stack>
+    </div>
   );
 }

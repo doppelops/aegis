@@ -4,6 +4,27 @@ All notable changes to Aegis are documented in this file. Format follows [Keep a
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-14
+
+### Added
+
+- **Console right-click & Rule actions:** Right-clicking any row in **Events** or **Traffic & agents** (or clicking the row **Rule** button / Event Details **Actions...**) opens a compact, viewport-clamped menu offering **Ban IP now (1h / 24h)**, one-click **Allow / Challenge / Block** rules for **IP / CIDR**, **Network (ASN)**, **User-Agent**, and **Path**, plus **Inspect details**, **Test in request simulator**, and **Filter by host**.
+- **Visual rule builder IP / CIDR matcher:** Added `IP or CIDR` condition (`req.ip == "..."` and `in_cidr(req.ip, "...")`) with full round-trip parsing back into the guided builder.
+- **Functional table toolbars across the Console:** Unified the **Events** filter bar and table into one card with **Pause / Resume**, **Clear** (or **Refresh** in history), **Outcome filter**, **Datacenter only**, **CSV export**, and live row count right next to the `Columns` picker; moved search, filters, and counts into the toolbar slot on **Bans & blocks**, **Routes**, and **Traffic & agents** as well.
+- **Build version visibility:** `/api/v1/status` now exposes `version` and `commit`, displayed in the Console sidebar footer.
+- **Generic plugin Console panels (`pkg/plugin`):** Added `Panel`, `PanelWriter`, `PanelAction`, and `KindTable` (`PanelColumn`) field types backed by `/api/v1/plugins` and `/api/v1/plugins/{id}/actions/{action}`, rendered on the Console **Add-ons** page (hidden when no plugins are registered), plus a plugin code-step picker in **Scoring & challenges**.
+
+### Changed
+
+- **Site-wide Console template & copy polish:** Unified cards, typography, tables, and plain-English labels across every Console page; reorganized **Protection → IP lists** by intent (Threat blocklists, Cloud & datacenter IPs with per-profile actions, and Allowed crawlers & safelists).
+- **Fluid wide layout:** Data and monitoring pages (**Overview**, **Events**, **Bans & blocks**, **Traffic & agents**, **Domains**, **Routes**) expand smoothly on wide monitors while form/settings pages remain capped at a readable width (`1360px`); widened `Time`, `Outcome`, `Ban`, and `Rule` columns so headers never clip.
+- **Documentation:** Refreshed `README.md` with updated quickstart instructions and 5 high-DPI screenshots of the redesigned Web Console.
+
+### Fixed
+
+- **Table layout persistence (`DataTable`):** Switched AG Grid `ColDef` defaults to `initialHide`/`initialWidth`/`initialFlex`/`initialPinned`/`initialSort` with `maintainColumnOrder` so saved columns and dragged column order never reset while rows load.
+- **Notable allowed events:** Requests carrying notable tags (such as verified crawlers, MCP/A2A agent traffic, or observed checks) are always recorded in event history instead of being dropped by routine allowed-visit sampling.
+
 ## [0.10.0] - 2026-12-13
 
 ### Added

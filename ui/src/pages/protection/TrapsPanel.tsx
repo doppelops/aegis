@@ -1,8 +1,6 @@
 import {
   Alert,
-  Card,
   Code,
-  Paper,
   SegmentedControl,
   Select,
   SimpleGrid,
@@ -11,11 +9,11 @@ import {
   Text,
   Textarea,
   TextInput,
-  Group,
 } from '@mantine/core';
 import { IconAlertTriangle } from '@tabler/icons-react';
 import { AegisConfig, TrapsConfig } from '../../api/configTypes';
 import { FieldLabel } from '../../components/FieldLabel';
+import { SectionCard, SettingRow } from '../../components/ui';
 
 interface Props {
   draft: AegisConfig;
@@ -25,13 +23,13 @@ interface Props {
 const TRAP_PRESETS = [
   {
     id: 'wordpress',
-    label: 'WordPress scanner probes',
-    desc: 'Matches /wp-login.php, /xmlrpc.php, /wp-admin/*, and /wp-includes/*. Never use in front of a real WordPress site.',
+    label: 'WordPress scanner paths',
+    desc: 'Catches /wp-login.php, /xmlrpc.php, /wp-admin/*, and /wp-includes/*. Do not enable on a real WordPress site.',
   },
   {
     id: 'dotfiles',
-    label: 'Secrets & dotfiles',
-    desc: 'Matches /.env, /.git/*, /.svn/*, /.htaccess, and /.DS_Store.',
+    label: 'Hidden files & secrets',
+    desc: 'Catches /.env, /.git/*, /.svn/*, /.htaccess, and /.DS_Store.',
   },
 ];
 
@@ -74,61 +72,50 @@ export function TrapsPanel({ draft, onChange }: Props) {
   };
 
   return (
-    <Stack gap="md">
-      <Alert color="yellow" variant="light" icon={<IconAlertTriangle size={18} />} title="Check before turning trap paths on">
+    <div className="aegis-page">
+      <Alert color="yellow" variant="light" icon={<IconAlertTriangle size={18} />} title="Before turning trap paths on">
         <Text size="xs">
-          Never enable the WordPress preset in front of a real WordPress site. Add your own public IP to <Code>Never ban</Code> below before
-          testing a trap path so you do not lock yourself out.
+          Never enable WordPress trap paths on a real WordPress site. Add your own public IP to <Code>Never ban IPs</Code> below before testing so
+          you do not lock yourself out.
         </Text>
       </Alert>
 
-      <Card withBorder padding="md">
+      <SectionCard
+        title="Trap paths"
+        description="Blocks and optionally auto-bans scanners that request fake or sensitive URLs (proxy mode only; watch-only routes log without blocking)."
+        rightSection={
+          <Switch
+            label={traps.enabled ? 'On' : 'Off'}
+            checked={Boolean(traps.enabled)}
+            onChange={(e) => {
+              const v = e.currentTarget.checked;
+              updateTraps((t) => {
+                t.enabled = v;
+              });
+            }}
+          />
+        }
+      >
         <Stack gap="md">
-          <Group justify="space-between" align="center" wrap="wrap" gap="sm">
-            <div>
-              <Text fw={600}>Built-in trap paths</Text>
-              <Text size="xs" c="dimmed">
-                Turns decoy probe URLs into immediate refusals and optional IP bans in proxy mode. Watch-only sites record hits without blocking.
-              </Text>
-            </div>
-            <Switch
-              label={<FieldLabel label="Enabled" tip="Enable built-in trap paths (requires at least one preset or custom path)." />}
-              checked={Boolean(traps.enabled)}
-              onChange={(e) => {
-                const v = e.currentTarget.checked;
-                updateTraps((t) => {
-                  t.enabled = v;
-                });
-              }}
-            />
-          </Group>
-
-          <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm">
+          <div className="aegis-setting-list">
             {TRAP_PRESETS.map((p) => {
               const checked = activePresets.includes(p.id);
               return (
-                <Paper key={p.id} withBorder p="sm" radius="md">
-                  <Group justify="space-between" wrap="nowrap" gap="sm">
-                    <div>
-                      <Text size="sm" fw={600}>
-                        {p.label}
-                      </Text>
-                      <Text size="xs" c="dimmed">
-                        {p.desc}
-                      </Text>
-                    </div>
-                    <Switch checked={checked} onChange={(e) => togglePreset(p.id, e.currentTarget.checked)} />
-                  </Group>
-                </Paper>
+                <SettingRow
+                  key={p.id}
+                  label={p.label}
+                  description={p.desc}
+                  control={<Switch aria-label={p.label} checked={checked} onChange={(e) => togglePreset(p.id, e.currentTarget.checked)} />}
+                />
               );
             })}
-          </SimpleGrid>
+          </div>
 
           <Textarea
             label={
               <FieldLabel
                 label="Custom trap paths"
-                tip="Exact paths (for example /backup.sql) or /prefix/* wildcard paths, one per line. Must start with /."
+                tip="Exact paths (such as /backup.sql) or /prefix/* wildcards, one per line. Each path must start with /."
               />
             }
             placeholder={'/phpmyadmin/*\n/backup.sql'}
@@ -147,8 +134,8 @@ export function TrapsPanel({ draft, onChange }: Props) {
             <div>
               <Text size="sm" fw={500} mb={6}>
                 <FieldLabel
-                  label="On trap hit"
-                  tip="Ban IP refuses the probe and bans the sender IP for the duration below (skipped for cross-site fetches). Refuse only rejects the single request."
+                  label="When triggered"
+                  tip="Ban IP rejects the request and bans the IP for the duration below. Block only rejects that single request."
                 />
               </Text>
               <SegmentedControl
@@ -161,13 +148,13 @@ export function TrapsPanel({ draft, onChange }: Props) {
                 }
                 data={[
                   { value: 'ban', label: 'Ban IP' },
-                  { value: 'deny', label: 'Refuse only' },
+                  { value: 'deny', label: 'Block only' },
                 ]}
               />
             </div>
 
             <TextInput
-              label={<FieldLabel label="Ban duration" tip="How long a trap auto-ban lasts (1m to 720h, default 24h)." />}
+              label={<FieldLabel label="Ban duration" tip="How long an automatic trap ban lasts (1m to 720h, default 24h)." />}
               placeholder="24h"
               disabled={traps.action === 'deny'}
               value={traps.ban_ttl || '24h'}
@@ -180,7 +167,7 @@ export function TrapsPanel({ draft, onChange }: Props) {
             />
 
             <Select
-              label={<FieldLabel label="HTTP status" tip="HTTP status returned to the trapped request." />}
+              label={<FieldLabel label="HTTP status returned" tip="Status code sent back when a trap path is hit." />}
               value={String(traps.status_code || 404)}
               allowDeselect={false}
               data={[
@@ -201,8 +188,8 @@ export function TrapsPanel({ draft, onChange }: Props) {
           <Textarea
             label={
               <FieldLabel
-                label="Never ban CIDRs"
-                tip="Public IPs or CIDRs that trap hits never ban. Private, loopback, carrier-grade NAT, and trusted proxies are already excluded automatically."
+                label="Never ban IPs / CIDRs"
+                tip="Public IPs or CIDR ranges that trap hits will never ban. Local/private IPs and trusted proxies are already excluded."
               />
             }
             placeholder={'203.0.113.10/32\n198.51.100.0/24'}
@@ -217,7 +204,7 @@ export function TrapsPanel({ draft, onChange }: Props) {
             }}
           />
         </Stack>
-      </Card>
-    </Stack>
+      </SectionCard>
+    </div>
   );
 }

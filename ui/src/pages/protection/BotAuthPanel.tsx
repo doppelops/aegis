@@ -5,7 +5,6 @@ import {
   Anchor,
   Badge,
   Button,
-  Card,
   Code,
   Group,
   Modal,
@@ -22,6 +21,7 @@ import { useDisclosure } from '@mantine/hooks';
 import { IconEdit, IconLock, IconPlus, IconTrash } from '@tabler/icons-react';
 import { AegisConfig, WebBotAuthConfig, WebBotAuthDirectoryConfig } from '../../api/configTypes';
 import { FieldLabel } from '../../components/FieldLabel';
+import { EmptyState, KeyValueList, SectionCard, SettingRow, StatusBadge } from '../../components/ui';
 
 interface Props {
   draft: AegisConfig;
@@ -35,13 +35,12 @@ export const defaultWebBotAuth = (): WebBotAuthConfig => ({
   directories: [],
 });
 
-// Starter directories: one click adds a known bot operator's published key directory.
 const DIRECTORY_PRESETS: { name: string; label: string; url: string; desc: string }[] = [
   {
     name: 'openai-chatgpt-agent',
     label: 'OpenAI ChatGPT Agent',
     url: 'https://chatgpt.com/.well-known/http-message-signatures-directory',
-    desc: 'Requests that ChatGPT Agent signs, so they are recognised as verified.',
+    desc: 'Verifies requests cryptographically signed by ChatGPT Agent.',
   },
 ];
 
@@ -121,10 +120,7 @@ export function BotAuthPanel({ draft, onChange }: Props) {
       setModalErr(`Name and ${dSource === 'url' ? 'URL' : 'file path'} are required.`);
       return;
     }
-    const entry: WebBotAuthDirectoryConfig = {
-      name,
-      action: dAction,
-    };
+    const entry: WebBotAuthDirectoryConfig = { name, action: dAction };
     if (dAgent.trim()) entry.agent = dAgent.trim();
     if (dSource === 'url') {
       entry.url = sourceVal;
@@ -142,36 +138,32 @@ export function BotAuthPanel({ draft, onChange }: Props) {
   };
 
   return (
-    <Stack gap="md">
-      <Card withBorder padding="md">
+    <div className="aegis-page">
+      <SectionCard
+        title="Bot signature verification (Web Bot Auth)"
+        description="Checks cryptographic request signatures against synced public key directories so you can verify real bots regardless of IP."
+        rightSection={
+          <Switch
+            checked={wba.enabled}
+            onChange={(e) => {
+              const checked = e.currentTarget.checked;
+              updateWba((w) => {
+                w.enabled = checked;
+              });
+            }}
+            label={wba.enabled ? 'On' : 'Off'}
+          />
+        }
+      >
         <Stack gap="md">
-          <Group justify="space-between" align="center" wrap="wrap" gap="sm">
-            <div>
-              <Text fw={600}>Web Bot Auth (RFC 9421)</Text>
-              <Text size="xs" c="dimmed">
-                Verifies Ed25519 HTTP message signatures against pre-synced key directories without making requests on the hot path.
-              </Text>
-            </div>
-            <Switch
-              size="md"
-              checked={wba.enabled}
-              onChange={(e) => {
-                const checked = e.currentTarget.checked;
-                updateWba((w) => {
-                  w.enabled = checked;
-                });
-              }}
-              label={wba.enabled ? 'Enabled' : 'Disabled'}
-            />
-          </Group>
           {wba.enabled && dirs.length === 0 && (
             <Alert color="yellow" variant="light">
-              Verification is enabled, but no key directories are configured yet. Add a directory below to match signed bots.
+              Verification is on, but no key directories are added yet. Add a directory below to verify signed bots.
             </Alert>
           )}
           <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="md">
             <TextInput
-              label={<FieldLabel label="Max clock skew" tip="Allowed drift on signature created and expires timestamps (0s to 5m)." />}
+              label={<FieldLabel label="Max clock skew" tip="Allowed clock difference on signature timestamps (0s to 5m)." />}
               placeholder="1m"
               value={wba.max_clock_skew ?? ''}
               onChange={(e) => {
@@ -182,7 +174,7 @@ export function BotAuthPanel({ draft, onChange }: Props) {
               }}
             />
             <TextInput
-              label={<FieldLabel label="Max signature age" tip="Maximum allowed expires minus created window (10s to 1h)." />}
+              label={<FieldLabel label="Max signature age" tip="Maximum time between signature creation and expiry (10s to 1h)." />}
               placeholder="10m"
               value={wba.max_signature_age ?? ''}
               onChange={(e) => {
@@ -193,84 +185,92 @@ export function BotAuthPanel({ draft, onChange }: Props) {
               }}
             />
           </SimpleGrid>
-          <Switch
-            data-testid="wba-skip-datacenter"
-            aria-label="Let verified signed agents skip datacenter challenges"
-            label="Let verified signed agents skip datacenter challenges"
-            description="Verified agents from a trusted directory (for example ChatGPT Agent, which runs in the cloud) are not sent to the proof of work by the Datacenter action. Off by default; unsigned, invalid and unknown visitors are still challenged."
-            checked={Boolean(wba.skip_datacenter_challenge)}
-            onChange={(e) => {
-              const checked = e.currentTarget.checked;
-              updateWba((w) => {
-                if (checked) w.skip_datacenter_challenge = true;
-                else delete w.skip_datacenter_challenge;
-              });
-            }}
-          />
-          <Stack gap={4} data-testid="wba-states">
-            <Text size="xs" fw={600}>
-              What a signed request can turn out to be
+
+          <div className="aegis-setting-list">
+            <SettingRow
+              label="Let verified signed agents skip datacenter challenges"
+              description="Skips the Datacenter Proof-of-Work challenge for agents verified against a trusted directory below. Unsigned, invalid, and unknown bots are still challenged."
+              control={
+                <Switch
+                  data-testid="wba-skip-datacenter"
+                  aria-label="Let verified signed agents skip datacenter challenges"
+                  checked={Boolean(wba.skip_datacenter_challenge)}
+                  onChange={(e) => {
+                    const checked = e.currentTarget.checked;
+                    updateWba((w) => {
+                      if (checked) w.skip_datacenter_challenge = true;
+                      else delete w.skip_datacenter_challenge;
+                    });
+                  }}
+                />
+              }
+            />
+          </div>
+
+          <Stack gap={6} data-testid="wba-states">
+            <Text size="xs" fw={600} c="dimmed">
+              Signature verification results
             </Text>
-            <Text size="xs" c="dimmed">
-              <b>verified</b>: a trusted directory&apos;s key signed it, for your site, in time. <b>invalid</b>: it names a trusted directory (or
-              another host of yours) but is malformed, made for another site, or the signature does not check out, which can be spoofing.{' '}
-              <b>expired</b>: a genuine signature, but past its validity window (or its key&apos;s). <b>unknown</b>: well formed, but signed by a
-              directory you have not added. Only <i>verified</i> lets a bot through; the others add a label you can act on in Profiles &amp; rules
-              (<i>Bot signature</i> in the rule builder). Nothing is blocked or scored for them unless you add a rule.
-            </Text>
+            <KeyValueList
+              items={[
+                { label: 'verified', value: 'Valid signature from a trusted directory below. Can bypass challenges when set to Allow.' },
+                { label: 'invalid', value: 'Malformed signature, wrong target host, or failed check (possible spoofing). Tagged for rules.' },
+                { label: 'expired', value: 'Valid signature that is past its expiry window. Tagged for rules.' },
+                { label: 'unknown', value: 'Signed by a directory not listed below. Tagged for rules.' },
+              ]}
+            />
           </Stack>
         </Stack>
-      </Card>
+      </SectionCard>
 
-      <Card withBorder padding="md">
-        <Group justify="space-between" align="flex-start" mb="sm" wrap="wrap">
-          <div>
-            <Text fw={600}>Trusted key directories</Text>
-            <Text size="xs" c="dimmed">
-              Verified requests receive <Code>web_bot_auth:verified</Code> and <Code>web_bot_auth:&lt;name&gt;</Code> tags.
-            </Text>
-          </div>
-          <Button size="xs" leftSection={<IconPlus size={14} />} onClick={openAdd}>
-            Add directory
-          </Button>
-        </Group>
-        <Alert color="blue" variant="light" mb="sm">
-          <Text size="xs">
-            A signed bot publishes its public keys at <Code>https://&lt;bot-domain&gt;/.well-known/http-message-signatures-directory</Code>.
-            Add that address here and Aegis can tell the real bot from someone copying its name. To find bots that sign their requests, see
-            Cloudflare Radar's{' '}
+      <SectionCard
+        title="Trusted key directories"
+        description="Public key directories synced in the background. Verified bots can be allowed automatically or tagged for custom rules."
+        rightSection={
+          <Group gap="xs">
+            {DIRECTORY_PRESETS.map((pr) => {
+              const present = dirs.some((d) => d.url === pr.url);
+              return (
+                <Tooltip key={pr.name} label={present ? 'Already added' : pr.desc} withArrow>
+                  <Button size="xs" variant="default" disabled={present} leftSection={<IconPlus size={14} />} onClick={() => addPreset(pr)}>
+                    {pr.label}
+                  </Button>
+                </Tooltip>
+              );
+            })}
+            <Button size="xs" leftSection={<IconPlus size={14} />} onClick={openAdd}>
+              Add directory
+            </Button>
+          </Group>
+        }
+        flush
+      >
+        <div className="aegis-subsection-header">
+          <Text size="xs" c="dimmed">
+            Signed bots publish keys at <Code>https://&lt;bot-domain&gt;/.well-known/http-message-signatures-directory</Code>. Find participating bots
+            in Cloudflare Radar&apos;s{' '}
             <Anchor href="https://radar.cloudflare.com/bots/directory" target="_blank" rel="noopener noreferrer" size="xs">
               verified bots directory
             </Anchor>
             .
           </Text>
-        </Alert>
-        <Group gap="xs" mb="sm" wrap="wrap">
-          {DIRECTORY_PRESETS.map((pr) => {
-            const present = dirs.some((d) => d.url === pr.url);
-            return (
-              <Tooltip key={pr.name} label={present ? 'Already added' : pr.desc} withArrow>
-                <Button size="xs" variant="light" disabled={present} leftSection={<IconPlus size={14} />} onClick={() => addPreset(pr)}>
-                  {pr.label}
-                </Button>
-              </Tooltip>
-            );
-          })}
-        </Group>
+        </div>
+
         {dirs.length === 0 ? (
-          <Text size="sm" c="dimmed">
-            No key directories configured.
-          </Text>
+          <EmptyState
+            title="No key directories configured"
+            description="Add a preset above or enter a bot operator's HTTPS directory URL."
+          />
         ) : (
-          <Table.ScrollContainer minWidth={720}>
-            <Table striped highlightOnHover verticalSpacing="xs">
+          <div className="aegis-table-wrap">
+            <Table highlightOnHover>
               <Table.Thead>
                 <Table.Tr>
                   <Table.Th>Name</Table.Th>
-                  <Table.Th>Source</Table.Th>
-                  <Table.Th>Signature-Agent</Table.Th>
-                  <Table.Th>Action</Table.Th>
-                  <Table.Th>Refresh</Table.Th>
+                  <Table.Th>Directory source</Table.Th>
+                  <Table.Th>Expected agent</Table.Th>
+                  <Table.Th>When verified</Table.Th>
+                  <Table.Th>Sync</Table.Th>
                   <Table.Th w={90}>Actions</Table.Th>
                 </Table.Tr>
               </Table.Thead>
@@ -288,24 +288,26 @@ export function BotAuthPanel({ draft, onChange }: Props) {
                             {d.url || d.path}
                           </Text>
                           {isServerOnlyFile && (
-                            <Badge size="xs" variant="outline" color="gray">
-                              server only
+                            <Badge size="xs" variant="default">
+                              server-only
                             </Badge>
                           )}
                         </Group>
                       </Table.Td>
                       <Table.Td>
                         <Text size="xs" ff="monospace" truncate="end" maw={220}>
-                          {d.agent || (d.url ? 'Defaults to URL' : 'Any')}
+                          {d.agent || (d.url ? 'Directory URL' : 'Any')}
                         </Text>
                       </Table.Td>
                       <Table.Td>
-                        <Badge size="xs" color={(d.action || 'allow') === 'allow' ? 'teal' : 'indigo'} variant="light">
-                          {d.action || 'allow'}
-                        </Badge>
+                        <StatusBadge size="xs" tone={(d.action || 'allow') === 'allow' ? 'allow' : 'tag'}>
+                          {(d.action || 'allow') === 'allow' ? 'Always allow' : 'Tag only'}
+                        </StatusBadge>
                       </Table.Td>
                       <Table.Td>
-                        <Code>{d.url ? (d.refresh_interval && d.refresh_interval !== '0s' ? d.refresh_interval : '1h') : 'file'}</Code>
+                        <Text size="xs" ff="monospace" c="dimmed">
+                          {d.url ? (d.refresh_interval && d.refresh_interval !== '0s' ? d.refresh_interval : '1h') : 'file'}
+                        </Text>
                       </Table.Td>
                       <Table.Td>
                         <Group gap={2} wrap="nowrap">
@@ -315,7 +317,7 @@ export function BotAuthPanel({ draft, onChange }: Props) {
                             </ActionIcon>
                           </Tooltip>
                           <Tooltip
-                            label={isServerOnlyFile ? 'Remove local JWKS file directories in aegis.yaml on the server' : 'Delete directory'}
+                            label={isServerOnlyFile ? 'Remove local key files in aegis.yaml on the server' : 'Delete directory'}
                             withArrow
                           >
                             <span>
@@ -342,9 +344,9 @@ export function BotAuthPanel({ draft, onChange }: Props) {
                 })}
               </Table.Tbody>
             </Table>
-          </Table.ScrollContainer>
+          </div>
         )}
-      </Card>
+      </SectionCard>
 
       <Modal opened={modalOpen} onClose={close} title={editIdx === null ? 'Add key directory' : 'Edit key directory'} size="md">
         <form onSubmit={saveDirectory}>
@@ -355,7 +357,7 @@ export function BotAuthPanel({ draft, onChange }: Props) {
               </Alert>
             )}
             <TextInput
-              label={<FieldLabel label="Name" tip="Identifier used in logs and web_bot_auth:<name> tags." />}
+              label={<FieldLabel label="Name" tip="Identifier shown in logs and policy rules." />}
               placeholder="chatgpt-agent"
               value={dName}
               onChange={(e) => setDName(e.currentTarget.value)}
@@ -364,7 +366,7 @@ export function BotAuthPanel({ draft, onChange }: Props) {
             {dSource === 'url' ? (
               <>
                 <TextInput
-                  label={<FieldLabel label="Directory URL" tip="HTTPS endpoint serving the bot's Ed25519 JWK set." />}
+                  label={<FieldLabel label="Directory URL" tip="HTTPS URL serving the bot's public key set." />}
                   placeholder="https://bot.example.com/.well-known/http-message-signatures-directory"
                   value={dURL}
                   onChange={(e) => setDURL(e.currentTarget.value)}
@@ -372,15 +374,15 @@ export function BotAuthPanel({ draft, onChange }: Props) {
                 />
                 <SimpleGrid cols={2}>
                   <TextInput
-                    label={<FieldLabel label="Refresh interval" tip="How often to sync keys, between 1m and 24h." />}
+                    label={<FieldLabel label="Sync interval" tip="How often to refresh keys (1m to 24h)." />}
                     placeholder="1h"
                     value={dRefresh}
                     onChange={(e) => setDRefresh(e.currentTarget.value)}
                   />
                   <Select
-                    label={<FieldLabel label="On match" tip="Allow bypasses challenges. Tag only lets policy rules decide." />}
+                    label={<FieldLabel label="When verified" tip="Always allow bypasses challenges. Tag only lets custom rules decide." />}
                     data={[
-                      { value: 'allow', label: 'Allow (safelist)' },
+                      { value: 'allow', label: 'Always allow' },
                       { value: 'tag', label: 'Tag only' },
                     ]}
                     value={dAction}
@@ -389,27 +391,27 @@ export function BotAuthPanel({ draft, onChange }: Props) {
                   />
                 </SimpleGrid>
                 <Switch
-                  label={<FieldLabel label="Allow plaintext HTTP" tip="Permit http:// URLs for local or LAN testing only." />}
+                  label={<FieldLabel label="Allow plaintext HTTP" tip="Allow http:// URLs for local testing only." />}
                   checked={dInsecure}
                   onChange={(e) => setDInsecure(e.currentTarget.checked)}
                 />
                 <Text size="xs" c="dimmed">
-                  Local JWKS file directories are server-only and must be added in <Code>aegis.yaml</Code> on the server.
+                  Local key files are server-only and must be added in <Code>aegis.yaml</Code> on the server.
                 </Text>
               </>
             ) : (
               <>
                 <TextInput
-                  label={<FieldLabel label="JWKS file path" tip="Path to a local JSON Web Key Set file." />}
-                  description="Change in aegis.yaml on the server"
+                  label={<FieldLabel label="Key file path" tip="Path to a local JSON Web Key Set file." />}
+                  description="Change in aegis.yaml on the server."
                   value={dPath}
                   disabled
                   rightSection={<IconLock size={14} />}
                 />
                 <Select
-                  label={<FieldLabel label="On match" tip="Allow bypasses challenges. Tag only lets policy rules decide." />}
+                  label={<FieldLabel label="When verified" tip="Always allow bypasses challenges. Tag only lets custom rules decide." />}
                   data={[
-                    { value: 'allow', label: 'Allow (safelist)' },
+                    { value: 'allow', label: 'Always allow' },
                     { value: 'tag', label: 'Tag only' },
                   ]}
                   value={dAction}
@@ -424,8 +426,8 @@ export function BotAuthPanel({ draft, onChange }: Props) {
                   label="Expected Signature-Agent"
                   tip={
                     dSource === 'url'
-                      ? 'Optional origin or URL to pin. Defaults to the directory URL when left blank.'
-                      : 'Optional HTTPS origin or URL to pin. Leave blank to skip agent pinning.'
+                      ? 'Optional agent origin or URL to require. Defaults to the directory URL when left blank.'
+                      : 'Optional HTTPS origin or URL to require. Leave blank to accept any.'
                   }
                 />
               }
@@ -442,6 +444,6 @@ export function BotAuthPanel({ draft, onChange }: Props) {
           </Stack>
         </form>
       </Modal>
-    </Stack>
+    </div>
   );
 }

@@ -3,7 +3,6 @@ import {
   Alert,
   Badge,
   Button,
-  Card,
   Checkbox,
   Code,
   Divider,
@@ -11,7 +10,6 @@ import {
   Modal,
   MultiSelect,
   NumberInput,
-  Paper,
   Select,
   SimpleGrid,
   Stack,
@@ -42,6 +40,7 @@ import {
   isPersistentHistoryBackend,
 } from '../api/configTypes';
 import { FieldLabel } from './FieldLabel';
+import { SectionCard, StatGrid } from './ui';
 
 interface Props {
   draft: AegisConfig;
@@ -213,101 +212,79 @@ export function EventHistoryPanel({ draft, canPrune = false, onChange, onEventsP
   const liveFileOrSQLite = liveBackend === 'file' || liveBackend === 'sqlite';
 
   return (
-    <Stack gap="md">
-      <Card withBorder padding="md">
-        <Stack gap="sm">
-          <Group justify="space-between" align="center" wrap="wrap" gap="sm">
-            <div>
-              <Text fw={600}>Live storage</Text>
-              <Text size="xs" c="dimmed">
-                Current event counts and disk space used by this Aegis node.
-              </Text>
-            </div>
-            <Group gap="xs">
-              <Button
-                size="xs"
-                variant="subtle"
-                loading={loadingStats}
-                leftSection={<IconRefresh size={14} />}
-                onClick={() => void loadStats()}
-              >
-                Refresh
-              </Button>
-              <Tooltip
-                label={canPrune ? 'Delete old or saved logs and reclaim space' : 'Requires admin write access'}
-                withArrow
-              >
-                <span>
-                  <Button
-                    size="xs"
-                    variant="light"
-                    color="red"
-                    disabled={!canPrune}
-                    leftSection={<IconTrash size={14} />}
-                    onClick={() => handleOpenPrune('ingested')}
-                  >
-                    Prune logs...
-                  </Button>
-                </span>
-              </Tooltip>
-            </Group>
+    <div className="aegis-page">
+      <SectionCard
+        title="Live storage"
+        description="Current event counts and disk space used by this Aegis node."
+        rightSection={
+          <Group gap="xs">
+            <Button
+              size="xs"
+              variant="default"
+              loading={loadingStats}
+              leftSection={<IconRefresh size={14} />}
+              onClick={() => void loadStats()}
+            >
+              Refresh
+            </Button>
+            <Tooltip
+              label={canPrune ? 'Delete old logs and reclaim disk space' : 'Requires admin write access'}
+              withArrow
+            >
+              <span>
+                <Button
+                  size="xs"
+                  variant="light"
+                  color="red"
+                  disabled={!canPrune}
+                  leftSection={<IconTrash size={14} />}
+                  onClick={() => handleOpenPrune('ingested')}
+                >
+                  Prune logs...
+                </Button>
+              </span>
+            </Tooltip>
           </Group>
-
+        }
+      >
+        <Stack gap="sm">
           {stats ? (
-            <SimpleGrid cols={{ base: 1, sm: stats.disk_bytes !== undefined ? 3 : 2 }} spacing="sm">
-              {stats.disk_bytes !== undefined && (
-                <Paper withBorder p="sm" radius="md">
-                  <Text size="xs" c="dimmed">
-                    Disk usage ({historyBackendLabel(stats.backend)})
-                  </Text>
-                  <Text size="lg" fw={700}>
-                    {formatBytes(stats.disk_bytes)}
-                  </Text>
-                  <Text size="xs" c="dimmed">
-                    Local history file
-                  </Text>
-                </Paper>
-              )}
-              <Paper withBorder p="sm" radius="md">
-                <Text size="xs" c="dimmed">
-                  Website events saved
-                </Text>
-                <Text size="lg" fw={700}>
-                  {stats.web_events.toLocaleString()}
-                  {stats.web_max_events ? (
-                    <Text span size="xs" fw={400} c="dimmed">
-                      {' '}
-                      / {stats.web_max_events.toLocaleString()}
-                    </Text>
-                  ) : null}
-                </Text>
-                <Text size="xs" c="dimmed">
-                  {stats.oldest_web ? `Oldest: ${formatAge(stats.oldest_web)}` : 'No website events saved'}
-                </Text>
-              </Paper>
-              <Paper withBorder p="sm" radius="md">
-                <Group justify="space-between" align="center" gap="xs">
-                  <Text size="xs" c="dimmed">
-                    Ingested logs saved
-                  </Text>
-                  <Badge size="xs" variant="light" color={stats.ingested_enabled ? 'teal' : 'gray'}>
-                    {stats.ingested_enabled ? 'Saving' : 'Paused'}
-                  </Badge>
-                </Group>
-                <Text size="lg" fw={700}>
-                  {stats.ingested_events.toLocaleString()}
-                  {stats.ingested_max_events ? (
-                    <Text span size="xs" fw={400} c="dimmed">
-                      {' '}
-                      / {stats.ingested_max_events.toLocaleString()}
-                    </Text>
-                  ) : null}
-                </Text>
-                <Text size="xs" c="dimmed">
-                  {stats.oldest_ingested ? `Oldest: ${formatAge(stats.oldest_ingested)}` : 'No ingested logs saved'}
-                </Text>
-              </Paper>
-            </SimpleGrid>
+            <StatGrid
+              nested
+              items={[
+                ...(stats.disk_bytes !== undefined
+                  ? [{ label: `Disk usage (${historyBackendLabel(stats.backend)})`, value: formatBytes(stats.disk_bytes), hint: 'Local history file' }]
+                  : []),
+                {
+                  label: 'Website events saved',
+                  value: (
+                    <>
+                      {stats.web_events.toLocaleString()}
+                      {stats.web_max_events ? (
+                        <Text span size="xs" fw={400} c="dimmed">
+                          {' '}/ {stats.web_max_events.toLocaleString()}
+                        </Text>
+                      ) : null}
+                    </>
+                  ),
+                  hint: stats.oldest_web ? `Oldest: ${formatAge(stats.oldest_web)}` : 'No website events saved',
+                },
+                {
+                  label: `Ingested logs (${stats.ingested_enabled ? 'Saving' : 'Paused'})`,
+                  value: (
+                    <>
+                      {stats.ingested_events.toLocaleString()}
+                      {stats.ingested_max_events ? (
+                        <Text span size="xs" fw={400} c="dimmed">
+                          {' '}/ {stats.ingested_max_events.toLocaleString()}
+                        </Text>
+                      ) : null}
+                    </>
+                  ),
+                  hint: stats.oldest_ingested ? `Oldest: ${formatAge(stats.oldest_ingested)}` : 'No ingested logs saved',
+                },
+              ]}
+            />
           ) : (
             <Text size="xs" c="dimmed">
               Live storage stats are not reported by this node yet.
@@ -316,7 +293,7 @@ export function EventHistoryPanel({ draft, canPrune = false, onChange, onEventsP
 
           {pruneResult && (
             <Alert
-              color={pruneResult.compact_error ? 'orange' : 'teal'}
+              color={pruneResult.compact_error ? 'yellow' : 'teal'}
               variant="light"
               withCloseButton
               onClose={() => setPruneResult(null)}
@@ -336,29 +313,22 @@ export function EventHistoryPanel({ draft, canPrune = false, onChange, onEventsP
                 </Text>
                 {pruneResult.compact_error && (
                   <Text size="xs">
-                    Deleted rows are already removed, but compacting the file did not finish: {pruneResult.compact_error}
+                    Deleted rows are removed, but compacting the file did not finish: {pruneResult.compact_error}
                   </Text>
                 )}
               </Stack>
             </Alert>
           )}
         </Stack>
-      </Card>
+      </SectionCard>
 
-      <Card withBorder padding="md">
-        <Group justify="space-between" align="flex-start" wrap="wrap" gap="sm">
-          <div>
-            <Text fw={600}>Request details</Text>
-            <Text size="xs" c="dimmed">
-              Show which page and which client each event was for: the method and path (for example <Code>GET /checkout</Code>), the
-              User-Agent, the page that linked to it (the referrer), the server name asked for, the first browser language, the HTTP
-              version, the browser's fetch hints, MCP method and tool names, request and response sizes, status, content type and
-              response time. The query string (everything after <Code>?</Code>), cookies, passwords and page contents are never kept.
-              Off by default because these can contain names or other identifiers. Applies immediately on Save &amp; Apply.
-            </Text>
-          </div>
+      <SectionCard
+        title="Request details"
+        description="Records method, path, User-Agent, referrer, headers, MCP method/tool, and response metadata on each event. Query strings, cookies, credentials, and bodies are never stored."
+        rightSection={
           <Switch
-            label="Record request details (path, User-Agent, referrer and more)"
+            label={draft.events?.record_requests ? 'On' : 'Off'}
+            aria-label="Record request details (path, User-Agent, referrer and more)"
             checked={Boolean(draft.events?.record_requests)}
             onChange={(e) => {
               const v = e.currentTarget.checked;
@@ -368,42 +338,42 @@ export function EventHistoryPanel({ draft, canPrune = false, onChange, onEventsP
               });
             }}
           />
-        </Group>
-      </Card>
+        }
+        plainHeader
+      >
+        <Text size="xs" c="dimmed">
+          Off by default because request paths can include usernames or identifiers. Applies immediately on Save &amp; Apply.
+        </Text>
+      </SectionCard>
 
       {isPersistent && (
-        <Card withBorder padding="md">
+        <SectionCard
+          title="Ingested logs (router & external)"
+          description={
+            <>
+              Controls saving and rotation for router firewall drops and events posted to <Code>POST /api/v1/events</Code>. Applies immediately on Save
+              &amp; Apply.
+            </>
+          }
+          rightSection={
+            <Switch
+              label={ingestedEnabled ? 'Saving' : 'Paused'}
+              checked={ingestedEnabled}
+              onChange={(e) => {
+                const v = e.currentTarget.checked;
+                updateIngested((ing) => {
+                  ing.enabled = v;
+                });
+              }}
+            />
+          }
+        >
           <Stack gap="md">
-            <Group justify="space-between" align="flex-start" wrap="wrap" gap="sm">
-              <div>
-                <Text fw={600}>Ingested logs (router &amp; external)</Text>
-                <Text size="xs" c="dimmed">
-                  Control saving and rotation for router firewall drops and any other events sent to <Code>POST /api/v1/events</Code>.
-                  Applies immediately on Save &amp; Apply.
-                </Text>
-              </div>
-              <Switch
-                label={
-                  <FieldLabel
-                    label="Save ingested logs"
-                    tip="Turn off to stop writing router drops and externally sent events to disk. Live view, spike alerts, and automatic IP bans keep working."
-                  />
-                }
-                checked={ingestedEnabled}
-                onChange={(e) => {
-                  const v = e.currentTarget.checked;
-                  updateIngested((ing) => {
-                    ing.enabled = v;
-                  });
-                }}
-              />
-            </Group>
-
             {isClickHouse ? (
               <Alert color="blue" variant="light" icon={<IconInfoCircle size={16} />} py="xs">
                 <Text size="xs">
-                  ClickHouse manages row expiry through its table TTL. Separate ingested retention limits are not used on ClickHouse, though
-                  turning <Text span fw={600}>Save ingested logs</Text> off stops writing new ingested events.
+                  ClickHouse manages expiry through its table TTL. Separate ingested retention limits are not used on ClickHouse, though pausing above
+                  stops writing new ingested events.
                 </Text>
               </Alert>
             ) : (
@@ -413,7 +383,7 @@ export function EventHistoryPanel({ draft, canPrune = false, onChange, onEventsP
                     label={
                       <FieldLabel
                         label="Keep ingested logs for"
-                        tip="Separate retention window for router drops and ingested logs (1h to 8760h). Leave blank to share the website history duration."
+                        tip="Separate retention window for router drops and ingested logs (1h to 8760h). Leave blank to share website retention."
                       />
                     }
                     placeholder="Share website setting"
@@ -433,7 +403,7 @@ export function EventHistoryPanel({ draft, canPrune = false, onChange, onEventsP
                       label={
                         <FieldLabel
                           label="Max saved ingested events"
-                          tip="Separate row cap for ingested logs (100 to 1,000,000) so router scan floods can never push website events out of history. Leave blank to share the website cap."
+                          tip="Separate row cap (100 to 1,000,000) so router scan floods cannot evict website events."
                         />
                       }
                       min={100}
@@ -459,11 +429,11 @@ export function EventHistoryPanel({ draft, canPrune = false, onChange, onEventsP
                 {!ingestedKeep && (!isFileOrSQLite || ingestedMaxEvents === '') && (
                   <Group justify="space-between" align="center" wrap="wrap" gap="xs">
                     <Text size="xs" c="dimmed">
-                      Currently sharing the website history limits so upgrading never deletes existing logs unexpectedly.
+                      Currently sharing website history limits.
                     </Text>
                     <Button
                       size="xs"
-                      variant="light"
+                      variant="default"
                       onClick={() =>
                         updateIngested((ing) => {
                           ing.keep = '24h';
@@ -478,27 +448,18 @@ export function EventHistoryPanel({ draft, canPrune = false, onChange, onEventsP
               </>
             )}
           </Stack>
-        </Card>
+        </SectionCard>
       )}
 
-      <Card withBorder padding="md">
+      <SectionCard
+        title="Storage backend"
+        description="Where Aegis stores past events and timeline counts across restarts."
+        rightSection={<Badge size="sm" variant="default">{historyBackendLabel(backend)}</Badge>}
+      >
         <Stack gap="md">
-          <Group justify="space-between" align="flex-start" wrap="wrap" gap="sm">
-            <div>
-              <Text fw={600}>Storage backend</Text>
-              <Text size="xs" c="dimmed">
-                Choose where Aegis keeps past events and per-minute timeline counts across restarts.
-              </Text>
-            </div>
-            <Badge size="sm" variant="light" color={isPersistent ? 'teal' : 'gray'}>
-              {historyBackendLabel(backend)}
-            </Badge>
-          </Group>
-
           <Alert color="blue" variant="light" icon={<IconInfoCircle size={16} />} py="xs">
             <Text size="xs">
-              Backend, file path, and website retention changes are saved to <Code>aegis.yaml</Code> and take effect after restarting Aegis.
-              Ingested log settings above apply immediately on Save &amp; Apply.
+              Backend, file path, and website retention changes are saved to <Code>aegis.yaml</Code> and apply after restarting Aegis.
             </Text>
           </Alert>
 
@@ -618,19 +579,18 @@ export function EventHistoryPanel({ draft, canPrune = false, onChange, onEventsP
             </Stack>
           )}
         </Stack>
-      </Card>
+      </SectionCard>
 
       {isPersistent && (
-        <Card withBorder padding="md">
+        <SectionCard
+          title="Website retention & recording"
+          description={
+            isClickHouse
+              ? 'ClickHouse stores every website event and computes timeline counts directly.'
+              : 'Control how long website events are kept and how many allowed visits are stored individually. Per-minute counts stay exact.'
+          }
+        >
           <Stack gap="md">
-            <div>
-              <Text fw={600}>Website retention &amp; recording</Text>
-              <Text size="xs" c="dimmed">
-                {isClickHouse
-                  ? 'ClickHouse stores every website event and computes timeline counts from them directly.'
-                  : 'Control how long website events are kept and how many allowed visits are stored one by one. Per-minute timeline counts are always exact.'}
-              </Text>
-            </div>
 
             <SimpleGrid cols={{ base: 1, sm: isClickHouse ? 1 : isFileOrSQLite ? 3 : 2 }} spacing="md">
               <TextInput
@@ -754,23 +714,22 @@ export function EventHistoryPanel({ draft, canPrune = false, onChange, onEventsP
               </>
             )}
           </Stack>
-        </Card>
+        </SectionCard>
       )}
 
       {outputs.length > 0 && (
-        <Card withBorder padding="md">
-          <Stack gap="md">
-            <div>
-              <Text fw={600}>Rotating log file outputs</Text>
-              <Text size="xs" c="dimmed">
-                JSON-lines outputs configured in <Code>aegis.yaml</Code>. File paths are locked on the server; scope and rotation limits can be
-                adjusted here (restarting Aegis applies output changes).
-              </Text>
-            </div>
-
-            <Stack gap="sm">
-              {outputs.map((o, idx) => (
-                <Paper key={`${o.type}-${o.path ?? idx}`} withBorder p="sm" radius="md">
+        <SectionCard
+          title="Rotating log file outputs"
+          description={
+            <>
+              JSON-lines outputs configured in <Code>aegis.yaml</Code>. File paths are server-locked; scope and rotation limits can be tuned here
+              (restart to apply).
+            </>
+          }
+        >
+          <Stack gap="sm">
+            {outputs.map((o, idx) => (
+              <div key={`${o.type}-${o.path ?? idx}`} className="aegis-banner-row">
                   <Stack gap="sm">
                     <Group justify="space-between" align="center" wrap="wrap" gap="xs">
                       <Group gap="xs">
@@ -866,11 +825,10 @@ export function EventHistoryPanel({ draft, canPrune = false, onChange, onEventsP
                       )}
                     </SimpleGrid>
                   </Stack>
-                </Paper>
+                </div>
               ))}
             </Stack>
-          </Stack>
-        </Card>
+        </SectionCard>
       )}
 
       <Modal opened={pruneOpen} onClose={closePrune} title="Prune saved logs" size="md">
@@ -930,6 +888,6 @@ export function EventHistoryPanel({ draft, canPrune = false, onChange, onEventsP
           </Group>
         </Stack>
       </Modal>
-    </Stack>
+    </div>
   );
 }

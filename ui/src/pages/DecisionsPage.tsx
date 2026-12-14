@@ -4,7 +4,6 @@ import {
   Alert,
   Badge,
   Button,
-  Card,
   Code,
   Group,
   Modal,
@@ -22,6 +21,7 @@ import { api, StoredDecision } from '../api/client';
 import { DataTable, dataCol } from '../components/DataTable';
 import { FieldLabel } from '../components/FieldLabel';
 import { PageHeader } from '../components/PageHeader';
+import { EmptyState, SectionCard, StatGrid, StatusBadge } from '../components/ui';
 
 interface Props {
   decisions: StoredDecision[];
@@ -42,6 +42,9 @@ export function DecisionsPage({ decisions, writable, scopes, onRefresh, onExport
   const [ttl, setTtl] = useState('1h');
   const [reason, setReason] = useState('');
   const [submitting, setSubmitting] = useState(false);
+
+  const manualCount = useMemo(() => decisions.filter((d) => !d.automated).length, [decisions]);
+  const autoCount = decisions.length - manualCount;
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -65,7 +68,7 @@ export function DecisionsPage({ decisions, writable, scopes, onRefresh, onExport
         ttl: ttl.trim() || undefined,
         reason: reason.trim() || undefined,
       });
-      notifications.show({ color: 'teal', title: 'Ban created', message: `${scope}:${key.trim()} denied` });
+      notifications.show({ color: 'teal', title: 'Ban created', message: `${scope}:${key.trim()} blocked` });
       setKey('');
       setReason('');
       close();
@@ -90,13 +93,13 @@ export function DecisionsPage({ decisions, writable, scopes, onRefresh, onExport
   const dc = dataCol<StoredDecision>;
   const dash = <Text size="xs" c="dimmed">-</Text>;
   const columns = [
-    dc('scope', 'Scope', (d) => d.scope, (d) => <Badge size="xs" variant="light" color="indigo">{d.scope}</Badge>, { defaultVisible: true, width: 90 }),
+    dc('scope', 'Scope', (d) => d.scope, (d) => <Badge size="xs" variant="default">{d.scope}</Badge>, { defaultVisible: true, width: 90 }),
     dc('key', 'Target', (d) => d.key, (d) => <Code>{d.key}</Code>, { defaultVisible: true, width: 200, title: (d) => d.key }),
-    dc('source', 'Source', (d) => (d.automated ? 'Auto' : 'Manual'), (d) => <Badge size="xs" color={d.automated ? 'orange' : 'red'} variant="outline">{d.automated ? 'Auto' : 'Manual'}</Badge>, { defaultVisible: true, width: 90 }),
+    dc('source', 'Source', (d) => (d.automated ? 'Auto' : 'Manual'), (d) => <Badge size="xs" variant="default">{d.automated ? 'Auto' : 'Manual'}</Badge>, { defaultVisible: true, width: 90 }),
     dc('reason', 'Reason', (d) => d.reason ?? '', (d) => <Text size="xs" c="dimmed" truncate="end">{d.reason || '-'}</Text>, { defaultVisible: true, width: 220, title: (d) => d.reason }),
     dc('created_at', 'Created', (d) => d.created_at, (d) => <Text size="xs" ff="monospace" c="dimmed">{new Date(d.created_at).toLocaleString()}</Text>, { defaultVisible: true, width: 160 }),
     dc('expires_at', 'Expires', (d) => d.expires_at ?? '9999', (d) => <Text size="xs" ff="monospace" c="dimmed">{d.expires_at ? new Date(d.expires_at).toLocaleString() : 'Never'}</Text>, { defaultVisible: true, width: 160 }),
-    dc('action', 'Action', (d) => d.action, (d) => (d.action ? <Badge size="xs" variant="outline" color="red">{d.action === 'deny' ? 'Ban' : d.action}</Badge> : dash), { width: 90 }),
+    dc('action', 'Action', (d) => d.action, (d) => (d.action ? <StatusBadge size="xs" tone="block">{d.action === 'deny' ? 'Ban' : d.action}</StatusBadge> : dash), { width: 90 }),
     dc('remove', 'Remove', () => '', (d) => (
       <Tooltip label={writable ? 'Unban' : 'Read-only mode'} withArrow>
         <span>
@@ -109,13 +112,13 @@ export function DecisionsPage({ decisions, writable, scopes, onRefresh, onExport
   ];
 
   return (
-    <Stack gap="md">
+    <div className="aegis-page">
       <PageHeader
         title="Bans & blocks"
-        description="Active manual operator bans and automatic rate-limit bans."
+        description="Active manual bans and automatic trap or rate-limit bans."
         rightSection={
           <Group gap="xs">
-            <Button variant="light" size="xs" leftSection={<IconCloud size={14} />} onClick={onExportCloudflare}>
+            <Button variant="default" size="xs" leftSection={<IconCloud size={14} />} onClick={onExportCloudflare}>
               Export for Cloudflare
             </Button>
             <Button variant="default" size="xs" leftSection={<IconRefresh size={14} />} onClick={onRefresh}>
@@ -135,54 +138,73 @@ export function DecisionsPage({ decisions, writable, scopes, onRefresh, onExport
       )}
 
       {decisions.length > 0 && (
-        <Card withBorder padding="sm">
-          <Group gap="sm" wrap="wrap">
-            <TextInput
-              style={{ flex: 1, minWidth: 200 }}
-              placeholder="Filter by key or reason..."
-              leftSection={<IconSearch size={16} />}
-              value={query}
-              onChange={(e) => setQuery(e.currentTarget.value)}
-            />
-            <Select
-              w={150}
-              allowDeselect={false}
-              value={scopeFilter}
-              onChange={(v) => setScopeFilter(v ?? 'all')}
-              data={[
-                { value: 'all', label: 'All scopes' },
-                ...scopes.map((s) => ({ value: s, label: s.toUpperCase() })),
-              ]}
-            />
-            <SegmentedControl
-              size="xs"
-              value={sourceFilter}
-              onChange={(v) => setSourceFilter(v as 'all' | 'manual' | 'auto')}
-              data={[
-                { value: 'all', label: 'All' },
-                { value: 'manual', label: 'Manual' },
-                { value: 'auto', label: 'Auto' },
-              ]}
-            />
-          </Group>
-        </Card>
+        <StatGrid
+          items={[
+            { label: 'Active bans', value: decisions.length.toLocaleString(), active: sourceFilter === 'all', onClick: () => setSourceFilter('all') },
+            { label: 'Manual bans', value: manualCount.toLocaleString(), tone: manualCount > 0 ? 'red' : 'dimmed', active: sourceFilter === 'manual', onClick: () => setSourceFilter('manual') },
+            { label: 'Automatic bans', value: autoCount.toLocaleString(), tone: autoCount > 0 ? 'yellow' : 'dimmed', active: sourceFilter === 'auto', onClick: () => setSourceFilter('auto') },
+          ]}
+        />
       )}
 
-      <Card withBorder padding="md">
-        {filtered.length === 0 ? (
-          <Text size="sm" c="dimmed">
-            {decisions.length === 0 ? 'No active bans.' : 'No bans match the current filter.'}
-          </Text>
+      <SectionCard title="Active bans">
+        {decisions.length === 0 ? (
+          <EmptyState
+            title="No active bans"
+            description="Manual bans, trap auto-bans, and rate-limit bans appear here."
+          />
         ) : (
-          <DataTable id="decisions" data={filtered} columns={columns} getRowId={(d) => `${d.scope}:${d.key}`} />
+          <DataTable
+            id="decisions"
+            data={filtered}
+            columns={columns}
+            getRowId={(d) => `${d.scope}:${d.key}`}
+            empty={<EmptyState title="No bans match this filter" />}
+            toolbar={
+              <>
+                <TextInput
+                  size="xs"
+                  w={240}
+                  placeholder="Filter by IP, target, or reason..."
+                  leftSection={<IconSearch size={14} />}
+                  value={query}
+                  onChange={(e) => setQuery(e.currentTarget.value)}
+                />
+                <Select
+                  size="xs"
+                  w={130}
+                  allowDeselect={false}
+                  value={scopeFilter}
+                  onChange={(v) => setScopeFilter(v ?? 'all')}
+                  data={[
+                    { value: 'all', label: 'All scopes' },
+                    ...scopes.map((s) => ({ value: s, label: s.toUpperCase() })),
+                  ]}
+                />
+                <SegmentedControl
+                  size="xs"
+                  value={sourceFilter}
+                  onChange={(v) => setSourceFilter(v as 'all' | 'manual' | 'auto')}
+                  data={[
+                    { value: 'all', label: 'All' },
+                    { value: 'manual', label: 'Manual' },
+                    { value: 'auto', label: 'Auto' },
+                  ]}
+                />
+                <Text size="xs" c="dimmed">
+                  {filtered.length} of {decisions.length}
+                </Text>
+              </>
+            }
+          />
         )}
-      </Card>
+      </SectionCard>
 
       <Modal opened={modalOpen} onClose={close} title="Add ban">
         <form onSubmit={handleAdd}>
           <Stack gap="sm">
             <Select
-              label={<FieldLabel label="Scope" tip="What identifier to block: a single IP, CIDR prefix, ASN, or JA4 fingerprint." />}
+              label={<FieldLabel label="Scope" tip="Identifier to block: a single IP, CIDR range, ASN, or TLS JA4 fingerprint." />}
               data={scopes.map((s) => ({ value: s, label: s.toUpperCase() }))}
               value={scope}
               allowDeselect={false}
@@ -197,13 +219,13 @@ export function DecisionsPage({ decisions, writable, scopes, onRefresh, onExport
               required
             />
             <TextInput
-              label={<FieldLabel label="Duration" tip="Go duration such as 15m, 1h, or 24h. Leave blank for a permanent ban." />}
+              label={<FieldLabel label="Duration" tip="Duration such as 15m, 1h, or 24h. Leave blank for a permanent ban." />}
               placeholder="1h"
               value={ttl}
               onChange={(e) => setTtl(e.currentTarget.value)}
             />
             <TextInput
-              label={<FieldLabel label="Reason" tip="Short note stored with the ban for audit logs." />}
+              label={<FieldLabel label="Reason" tip="Short note stored with the ban for logs." />}
               placeholder="manual block"
               value={reason}
               onChange={(e) => setReason(e.currentTarget.value)}
@@ -219,6 +241,6 @@ export function DecisionsPage({ decisions, writable, scopes, onRefresh, onExport
           </Stack>
         </form>
       </Modal>
-    </Stack>
+    </div>
   );
 }

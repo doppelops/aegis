@@ -1,13 +1,11 @@
 import { useState } from 'react';
 import {
   ActionIcon,
-  Badge,
   Button,
-  Card,
   Code,
+  Divider,
   Group,
   Modal,
-  Paper,
   SegmentedControl,
   Select,
   SimpleGrid,
@@ -23,6 +21,7 @@ import { useDisclosure } from '@mantine/hooks';
 import { IconPlus, IconTrash } from '@tabler/icons-react';
 import { AegisConfig, FeedConfig } from '../../api/configTypes';
 import { FieldLabel } from '../../components/FieldLabel';
+import { EmptyState, GroupHeading, SectionCard, StatusBadge, SemanticTone } from '../../components/ui';
 import { DatacenterAction } from './DatacenterAction';
 
 interface Props {
@@ -30,48 +29,59 @@ interface Props {
   onChange: (updater: (c: AegisConfig) => void) => void;
 }
 
-const VERIFIED_CRAWLERS = [
-  { preset: 'googlebot', label: 'Googlebot', desc: 'Official Google search crawler IP ranges, synced every 12h.' },
-  { preset: 'bingbot', label: 'Bingbot', desc: 'Official Microsoft Bing crawler IP ranges, synced every 12h.' },
-  { preset: 'applebot', label: 'Applebot', desc: 'Official Apple Search and Siri crawler IP ranges, synced every 12h.' },
-  { preset: 'openai-searchbot', label: 'OpenAI SearchBot', desc: 'Official ChatGPT Search indexing ranges, synced every 12h.' },
-  { preset: 'perplexitybot', label: 'PerplexityBot', desc: 'Official Perplexity search crawler IP ranges, synced every 12h.' },
+interface PresetDef {
+  preset: string;
+  label: string;
+  desc: string;
+  sync: string;
+}
+
+const THREAT_PRESETS: PresetDef[] = [
+  { preset: 'spamhaus-drop', label: 'Spamhaus DROP (IPv4)', desc: 'Hijacked and criminal-controlled IPv4 networks.', sync: '6h' },
+  { preset: 'spamhaus-dropv6', label: 'Spamhaus DROP (IPv6)', desc: 'Hijacked and criminal-controlled IPv6 networks.', sync: '6h' },
+  { preset: 'emergingthreats-compromised', label: 'Emerging Threats Compromised IPs', desc: 'Known compromised hosts from Proofpoint.', sync: '6h' },
+  { preset: 'cins-army', label: 'CINS Army', desc: 'Active scanners and attack sources from CINS Score.', sync: '6h' },
 ];
 
-// These presets have no default kind, so turning one on writes kind: safelist. That lets the real crawler
-// (checked by OpenAI's or Perplexity's published ranges) through, even past rules that challenge AI crawlers
-// by User-Agent. Left off, they are treated like any other visitor.
-const AI_CRAWLERS = [
-  { preset: 'openai-gptbot', label: 'GPTBot (OpenAI training)', desc: 'OpenAI crawler that collects pages to train models. On: verified GPTBot is let through. Off: it is treated like any visitor, so "Challenge AI training crawlers" can stop it.' },
-  { preset: 'openai-chatgpt-user', label: 'ChatGPT-User (OpenAI assistant)', desc: 'Fetches a page when a person asks ChatGPT about it. On: verified requests are let through.' },
-  { preset: 'perplexity-user', label: 'Perplexity-User (assistant)', desc: 'Fetches a page when a person asks Perplexity about it. On: verified requests are let through.' },
+const DATACENTER_PRESETS: PresetDef[] = [
+  { preset: 'datacenters-ipv4', label: 'X4BNet Datacenter IPv4', desc: 'Cloud hosting and datacenter IPv4 ranges.', sync: '12h' },
+  { preset: 'server-ips', label: 'Cloud & Server IP Ranges', desc: 'Major cloud and server hosting networks (AWS, GCP, Azure, etc.).', sync: '12h' },
 ];
 
-const THREAT_BLOCKLISTS = [
-  { preset: 'spamhaus-drop', label: 'Spamhaus DROP (IPv4)', desc: 'Hijacked and criminal-controlled IPv4 networks, synced every 6h.' },
-  { preset: 'spamhaus-dropv6', label: 'Spamhaus DROP (IPv6)', desc: 'Hijacked and criminal-controlled IPv6 networks, synced every 6h.' },
-  { preset: 'emergingthreats-compromised', label: 'Emerging Threats Compromised IPs', desc: 'Known compromised hosts from Proofpoint Emerging Threats, synced every 6h.' },
-  { preset: 'cins-army', label: 'CINS Army Bad Guys', desc: 'Active scanning and attack sources from CINS Score, synced every 6h.' },
+const SEARCH_CRAWLER_PRESETS: PresetDef[] = [
+  { preset: 'googlebot', label: 'Googlebot', desc: 'Official Google Search IP ranges. Impostors from other IPs are flagged.', sync: '12h' },
+  { preset: 'bingbot', label: 'Bingbot', desc: 'Official Microsoft Bing IP ranges. Impostors from other IPs are flagged.', sync: '12h' },
+  { preset: 'applebot', label: 'Applebot', desc: 'Official Apple Search and Siri IP ranges. Impostors are flagged.', sync: '12h' },
+  { preset: 'openai-searchbot', label: 'OpenAI SearchBot', desc: 'Official ChatGPT Search indexing IP ranges.', sync: '12h' },
+  { preset: 'perplexitybot', label: 'PerplexityBot', desc: 'Official Perplexity Search IP ranges.', sync: '12h' },
 ];
 
-const DATACENTER_FEEDS = [
-  {
-    preset: 'datacenters-ipv4',
-    label: 'X4BNet Datacenter IPv4',
-    desc: 'Known cloud hosting and non-eyeball datacenter IPv4 ranges, synced every 12h.',
-  },
-  {
-    preset: 'server-ips',
-    label: 'Cloud & Server IP Ranges',
-    desc: 'Broad cloud provider and hosting server CIDRs (AWS, GCP, Azure, DigitalOcean, etc.), synced every 12h.',
-  },
+const AI_BOT_PRESETS: PresetDef[] = [
+  { preset: 'openai-gptbot', label: 'GPTBot (OpenAI training)', desc: 'Collects pages to train AI models. Leave off to let normal rules challenge it.', sync: '12h' },
+  { preset: 'openai-chatgpt-user', label: 'ChatGPT-User (assistant)', desc: 'Fetches a page when a person asks ChatGPT about it.', sync: '12h' },
+  { preset: 'perplexity-user', label: 'Perplexity-User (assistant)', desc: 'Fetches a page when a person asks Perplexity about it.', sync: '12h' },
 ];
 
-/** A datacenter list: one of the built-in presets, or any list of kind datacenter (inline, URL or file). */
-const isDatacenterFeed = (f: FeedConfig) => f.kind === 'datacenter' || DATACENTER_FEEDS.some((dc) => dc.preset === f.preset);
+const BUILTIN_IDS = new Set([
+  ...THREAT_PRESETS,
+  ...DATACENTER_PRESETS,
+  ...SEARCH_CRAWLER_PRESETS,
+  ...AI_BOT_PRESETS,
+].map((p) => p.preset));
+
+const isDatacenterFeed = (f: FeedConfig) =>
+  f.kind === 'datacenter' || DATACENTER_PRESETS.some((p) => p.preset === f.preset);
+
+function customActionMeta(kind: string): { label: string; tone: SemanticTone } {
+  if (kind === 'safelist') return { label: 'Always allow', tone: 'allow' };
+  if (kind === 'blocklist') return { label: 'Block (403)', tone: 'block' };
+  if (kind === 'challengelist') return { label: 'Challenge (PoW)', tone: 'challenge' };
+  if (kind === 'datacenter') return { label: 'Datacenter', tone: 'tag' };
+  return { label: kind || 'Default', tone: 'neutral' };
+}
 
 export function FeedsPanel({ draft, onChange }: Props) {
-  const [modalOpen, { open, close }] = useDisclosure(false);
+  const [customOpen, { open: openCustom, close: closeCustom }] = useDisclosure(false);
 
   const [name, setName] = useState('');
   const [feedType, setFeedType] = useState('inline');
@@ -79,21 +89,15 @@ export function FeedsPanel({ draft, onChange }: Props) {
   const [format, setFormat] = useState('cidr');
   const [url, setUrl] = useState('');
   const [cidrs, setCidrs] = useState('');
-  const [refresh, setRefresh] = useState('1h');
+  const [refresh, setRefresh] = useState('12h');
 
   const feeds = draft.feeds ?? [];
   const customFeeds = feeds
     .map((f, idx) => ({ f, idx }))
-    .filter(
-      ({ f }) =>
-        !VERIFIED_CRAWLERS.some((vc) => vc.preset === f.preset) &&
-        !AI_CRAWLERS.some((ac) => ac.preset === f.preset) &&
-        !THREAT_BLOCKLISTS.some((tb) => tb.preset === f.preset) &&
-        !DATACENTER_FEEDS.some((dc) => dc.preset === f.preset),
-    );
+    .filter(({ f }) => !f.preset || !BUILTIN_IDS.has(f.preset));
 
   const safelisted = feeds
-    .filter((f) => f.kind === 'safelist' || VERIFIED_CRAWLERS.some((vc) => vc.preset === f.preset))
+    .filter((f) => f.kind === 'safelist' || SEARCH_CRAWLER_PRESETS.some((p) => p.preset === f.preset))
     .map((f) => f.name || f.preset || '');
 
   const updateFeeds = (fn: (list: FeedConfig[]) => FeedConfig[]) => {
@@ -102,55 +106,30 @@ export function FeedsPanel({ draft, onChange }: Props) {
     });
   };
 
-  const toggleCrawler = (preset: string, enabled: boolean) => {
+  const togglePreset = (preset: string, defaultKind: string | null, enabled: boolean) => {
     updateFeeds((list) => {
-      if (enabled) {
-        if (list.some((f) => f.preset === preset)) return list;
-        return [...list, { name: preset, preset }];
-      }
-      return list.filter((f) => f.preset !== preset);
+      if (!enabled) return list.filter((f) => f.preset !== preset);
+      if (list.some((f) => f.preset === preset)) return list;
+      return defaultKind ? [...list, { name: preset, preset, kind: defaultKind }] : [...list, { name: preset, preset }];
     });
   };
 
-  const toggleAICrawler = (preset: string, enabled: boolean) => {
-    updateFeeds((list) => {
-      if (enabled) {
-        if (list.some((f) => f.preset === preset)) return list.map((f) => (f.preset === preset ? { ...f, kind: 'safelist' } : f));
-        return [...list, { name: preset, preset, kind: 'safelist' }];
-      }
-      return list.filter((f) => f.preset !== preset);
-    });
-  };
-
-  const toggleBlocklist = (preset: string, enabled: boolean) => {
-    updateFeeds((list) => {
-      if (enabled) {
-        if (list.some((f) => f.preset === preset)) return list;
-        return [...list, { name: preset, preset, kind: 'blocklist' }];
-      }
-      return list.filter((f) => f.preset !== preset);
-    });
-  };
-
-  const setBlocklistKind = (preset: string, nextKind: 'blocklist' | 'challengelist') => {
+  const setPresetKind = (preset: string, nextKind: string) => {
     updateFeeds((list) => list.map((f) => (f.preset === preset ? { ...f, kind: nextKind } : f)));
   };
 
-  const toggleDatacenter = (preset: string, enabled: boolean) => {
-    updateFeeds((list) => {
-      if (enabled) {
-        if (list.some((f) => f.preset === preset)) return list;
-        return [...list, { name: preset, preset, kind: 'datacenter' }];
-      }
-      return list.filter((f) => f.preset !== preset);
-    });
+  const setCustomKind = (idx: number, nextKind: string) => {
+    updateFeeds((list) => list.map((f, i) => (i === idx ? { ...f, kind: nextKind } : f)));
   };
 
   const addCustomFeed = (e: React.FormEvent) => {
     e.preventDefault();
     const f: FeedConfig = { name: name.trim(), type: feedType, kind };
     if (feedType === 'inline') {
-      f.cidrs = cidrs.split(/[\n,]/).map((s) => s.trim()).filter(Boolean);
+      f.cidrs = cidrs
+        .split(/[\n,]/)
+        .map((s) => s.trim())
+        .filter(Boolean);
     } else {
       f.url = url.trim();
       f.format = format;
@@ -160,228 +139,314 @@ export function FeedsPanel({ draft, onChange }: Props) {
     setName('');
     setUrl('');
     setCidrs('');
-    close();
+    closeCustom();
   };
 
+  const activeThreats = THREAT_PRESETS.filter((p) => feeds.some((f) => f.preset === p.preset)).length;
+  const activeDatacenters = DATACENTER_PRESETS.filter((p) => feeds.some((f) => f.preset === p.preset)).length;
+  const activeAllowed = [...SEARCH_CRAWLER_PRESETS, ...AI_BOT_PRESETS].filter((p) => feeds.some((f) => f.preset === p.preset)).length;
+
   return (
-    <Stack gap="md">
-      <Card withBorder padding="md">
-        <Stack gap="sm">
-          <div>
-            <Text fw={600}>Verified crawlers</Text>
-            <Text size="xs" c="dimmed">
-              Safelists official crawler IP ranges and flags requests claiming their User-Agent from outside those ranges.
-            </Text>
-          </div>
-          <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm">
-            {VERIFIED_CRAWLERS.map((vc) => {
-              const active = feeds.some((f) => f.preset === vc.preset);
-              return (
-                <Paper key={vc.preset} withBorder p="sm" radius="md">
-                  <Group justify="space-between" wrap="nowrap" gap="sm">
-                    <div>
-                      <Text size="sm" fw={600}>
-                        {vc.label}
-                      </Text>
-                      <Text size="xs" c="dimmed">
-                        {vc.desc}
-                      </Text>
-                    </div>
-                    <Switch checked={active} onChange={(e) => toggleCrawler(vc.preset, e.currentTarget.checked)} />
-                  </Group>
-                </Paper>
-              );
-            })}
-          </SimpleGrid>
-        </Stack>
-      </Card>
-
-      <Card withBorder padding="md">
-        <Stack gap="sm">
-          <div>
-            <Text fw={600}>AI assistants &amp; crawlers</Text>
-            <Text size="xs" c="dimmed">
-              OpenAI and Perplexity publish the addresses their crawlers use. Turn one on to safelist the real crawler (an impostor using its name from
-              other addresses is not safelisted). Each is off by default because you decide whether to let AI companies read your site.
-            </Text>
-          </div>
-          <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm">
-            {AI_CRAWLERS.map((ac) => (
-              <Paper key={ac.preset} withBorder p="sm" radius="md">
-                <Group justify="space-between" wrap="nowrap" gap="sm">
-                  <div>
-                    <Text size="sm" fw={600}>
-                      {ac.label}
-                    </Text>
-                    <Text size="xs" c="dimmed">
-                      {ac.desc}
-                    </Text>
-                  </div>
-                  <Switch
-                    aria-label={ac.label}
-                    checked={feeds.some((f) => f.preset === ac.preset)}
-                    onChange={(e) => toggleAICrawler(ac.preset, e.currentTarget.checked)}
-                  />
-                </Group>
-              </Paper>
-            ))}
-          </SimpleGrid>
-        </Stack>
-      </Card>
-
-      <Card withBorder padding="md">
-        <Stack gap="sm">
-          <div>
-            <Text fw={600}>Community threat blocklists</Text>
-            <Text size="xs" c="dimmed">
-              Blocks or challenges known botnet, hijacked, and active attack networks using built-in public lists.
-            </Text>
-          </div>
-          <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm">
-            {THREAT_BLOCKLISTS.map((tb) => {
-              const entry = feeds.find((f) => f.preset === tb.preset);
-              const modeValue = entry?.kind === 'challengelist' ? 'challengelist' : 'blocklist';
-              return (
-                <Paper key={tb.preset} withBorder p="sm" radius="md">
-                  <Stack gap="xs">
-                    <Group justify="space-between" wrap="nowrap" gap="sm">
-                      <div>
-                        <Text size="sm" fw={600}>
-                          {tb.label}
-                        </Text>
-                        <Text size="xs" c="dimmed">
-                          {tb.desc}
-                        </Text>
-                      </div>
-                      <Switch checked={Boolean(entry)} onChange={(e) => toggleBlocklist(tb.preset, e.currentTarget.checked)} />
-                    </Group>
-                    {entry && (
-                      <SegmentedControl
-                        size="xs"
-                        fullWidth
-                        value={modeValue}
-                        onChange={(v) => setBlocklistKind(tb.preset, v === 'challengelist' ? 'challengelist' : 'blocklist')}
-                        data={[
-                          { value: 'blocklist', label: 'Block (403)' },
-                          { value: 'challengelist', label: 'Challenge (PoW)' },
-                        ]}
+    <div className="aegis-page">
+      <SectionCard
+        title="Threat blocklists"
+        description="Public lists of hijacked networks and active attack sources. Choose whether to block them outright or require a browser challenge."
+        rightSection={<StatusBadge tone={activeThreats > 0 ? 'block' : 'off'}>{activeThreats} of {THREAT_PRESETS.length} on</StatusBadge>}
+        flush
+      >
+        <div className="aegis-table-wrap">
+          <Table highlightOnHover>
+            <Table.Thead>
+              <Table.Tr>
+                <Table.Th>List</Table.Th>
+                <Table.Th w={210}>When matched</Table.Th>
+                <Table.Th w={90}>Sync</Table.Th>
+                <Table.Th w={72}>On</Table.Th>
+              </Table.Tr>
+            </Table.Thead>
+            <Table.Tbody>
+              {THREAT_PRESETS.map((p) => {
+                const entry = feeds.find((f) => f.preset === p.preset);
+                const mode = entry?.kind === 'challengelist' ? 'challengelist' : 'blocklist';
+                return (
+                  <Table.Tr key={p.preset}>
+                    <Table.Td>
+                      <Text size="sm" fw={500}>{p.label}</Text>
+                      <Text size="xs" c="dimmed">{p.desc}</Text>
+                    </Table.Td>
+                    <Table.Td>
+                      {entry ? (
+                        <SegmentedControl
+                          size="xs"
+                          value={mode}
+                          onChange={(v) => setPresetKind(p.preset, v)}
+                          data={[
+                            { value: 'blocklist', label: 'Block (403)' },
+                            { value: 'challengelist', label: 'Challenge' },
+                          ]}
+                        />
+                      ) : (
+                        <StatusBadge size="xs" tone="off">Off</StatusBadge>
+                      )}
+                    </Table.Td>
+                    <Table.Td>
+                      <Text size="xs" ff="monospace" c="dimmed">{p.sync}</Text>
+                    </Table.Td>
+                    <Table.Td>
+                      <Switch
+                        aria-label={p.label}
+                        checked={Boolean(entry)}
+                        onChange={(e) => togglePreset(p.preset, 'blocklist', e.currentTarget.checked)}
                       />
-                    )}
-                  </Stack>
-                </Paper>
-              );
-            })}
-          </SimpleGrid>
-        </Stack>
-      </Card>
+                    </Table.Td>
+                  </Table.Tr>
+                );
+              })}
+            </Table.Tbody>
+          </Table>
+        </div>
+      </SectionCard>
 
-      <Card withBorder padding="md">
-        <Stack gap="sm">
-          <div>
-            <Text fw={600}>Datacenter &amp; cloud networks</Text>
-            <Text size="xs" c="dimmed">
-              Tags cloud/hosting IPs for visibility on the Protection Monitor and policy rules, or sends them straight to Proof-of-Work. Verified crawlers in safelists still pass.
-            </Text>
-          </div>
-          <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm">
-            {DATACENTER_FEEDS.map((dc) => {
-              const entry = feeds.find((f) => f.preset === dc.preset);
-              return (
-                <Paper key={dc.preset} withBorder p="sm" radius="md">
-                  <Group justify="space-between" wrap="nowrap" gap="sm">
-                    <div>
-                      <Text size="sm" fw={600}>
-                        {dc.label}
-                      </Text>
-                      <Text size="xs" c="dimmed">
-                        {dc.desc}
-                      </Text>
-                    </div>
-                    <Switch checked={Boolean(entry)} onChange={(e) => toggleDatacenter(dc.preset, e.currentTarget.checked)} />
-                  </Group>
-                </Paper>
-              );
-            })}
-          </SimpleGrid>
-          {feeds.some(isDatacenterFeed) && <DatacenterAction draft={draft} onChange={onChange} safelisted={safelisted} />}
-        </Stack>
-      </Card>
+      <SectionCard
+        title="Cloud & datacenter IPs"
+        description="Identifies visitors coming from cloud servers (AWS, GCP, Azure, hosting providers) instead of home or mobile networks."
+        rightSection={<StatusBadge tone={activeDatacenters > 0 ? 'watch' : 'off'}>{activeDatacenters} of {DATACENTER_PRESETS.length} on</StatusBadge>}
+        flush
+      >
+        <div className="aegis-table-wrap">
+          <Table highlightOnHover>
+            <Table.Thead>
+              <Table.Tr>
+                <Table.Th>List</Table.Th>
+                <Table.Th w={140}>Status</Table.Th>
+                <Table.Th w={90}>Sync</Table.Th>
+                <Table.Th w={72}>On</Table.Th>
+              </Table.Tr>
+            </Table.Thead>
+            <Table.Tbody>
+              {DATACENTER_PRESETS.map((p) => {
+                const active = feeds.some((f) => f.preset === p.preset);
+                return (
+                  <Table.Tr key={p.preset}>
+                    <Table.Td>
+                      <Text size="sm" fw={500}>{p.label}</Text>
+                      <Text size="xs" c="dimmed">{p.desc}</Text>
+                    </Table.Td>
+                    <Table.Td>
+                      <StatusBadge size="xs" tone={active ? 'watch' : 'off'}>
+                        {active ? 'Active' : 'Off'}
+                      </StatusBadge>
+                    </Table.Td>
+                    <Table.Td>
+                      <Text size="xs" ff="monospace" c="dimmed">{p.sync}</Text>
+                    </Table.Td>
+                    <Table.Td>
+                      <Switch
+                        aria-label={p.label}
+                        checked={active}
+                        onChange={(e) => togglePreset(p.preset, 'datacenter', e.currentTarget.checked)}
+                      />
+                    </Table.Td>
+                  </Table.Tr>
+                );
+              })}
+            </Table.Tbody>
+          </Table>
+        </div>
+        {feeds.some(isDatacenterFeed) && (
+          <>
+            <Divider />
+            <div className="aegis-section-body">
+              <DatacenterAction draft={draft} onChange={onChange} safelisted={safelisted} />
+            </div>
+          </>
+        )}
+      </SectionCard>
 
-      <Card withBorder padding="md">
-        <Group justify="space-between" align="flex-start" mb="sm" wrap="wrap">
-          <div>
-            <Text fw={600}>Custom IP lists</Text>
-            <Text size="xs" c="dimmed">
-              Inline CIDR ranges, local files, or remote HTTPS lists that allow, score, or block matching IPs.
-            </Text>
-          </div>
-          <Button size="xs" leftSection={<IconPlus size={14} />} onClick={open}>
-            Add list
-          </Button>
-        </Group>
-        {customFeeds.length === 0 ? (
-          <Text size="sm" c="dimmed">
-            No custom IP lists configured.
+      <SectionCard
+        title="Allowed search & AI bots"
+        description="Major crawlers publish the IP ranges they use. Turn a bot on to always allow verified requests straight through; turn it off to apply normal rules."
+        rightSection={<StatusBadge tone={activeAllowed > 0 ? 'allow' : 'off'}>{activeAllowed} allowed</StatusBadge>}
+        flush
+      >
+        <div className="aegis-subsection-header">
+          <GroupHeading>Search engines</GroupHeading>
+        </div>
+        <div className="aegis-table-wrap">
+          <Table highlightOnHover>
+            <Table.Thead>
+              <Table.Tr>
+                <Table.Th>Crawler</Table.Th>
+                <Table.Th w={140}>Action</Table.Th>
+                <Table.Th w={90}>Sync</Table.Th>
+                <Table.Th w={72}>Allow</Table.Th>
+              </Table.Tr>
+            </Table.Thead>
+            <Table.Tbody>
+              {SEARCH_CRAWLER_PRESETS.map((p) => {
+                const active = feeds.some((f) => f.preset === p.preset);
+                return (
+                  <Table.Tr key={p.preset}>
+                    <Table.Td>
+                      <Text size="sm" fw={500}>{p.label}</Text>
+                      <Text size="xs" c="dimmed">{p.desc}</Text>
+                    </Table.Td>
+                    <Table.Td>
+                      <StatusBadge size="xs" tone={active ? 'allow' : 'off'}>
+                        {active ? 'Always allow' : 'Normal rules'}
+                      </StatusBadge>
+                    </Table.Td>
+                    <Table.Td>
+                      <Text size="xs" ff="monospace" c="dimmed">{p.sync}</Text>
+                    </Table.Td>
+                    <Table.Td>
+                      <Switch
+                        aria-label={p.label}
+                        checked={active}
+                        onChange={(e) => togglePreset(p.preset, null, e.currentTarget.checked)}
+                      />
+                    </Table.Td>
+                  </Table.Tr>
+                );
+              })}
+            </Table.Tbody>
+          </Table>
+        </div>
+
+        <Divider />
+        <div className="aegis-subsection-header">
+          <GroupHeading>AI crawlers &amp; assistants (optional)</GroupHeading>
+          <Text size="xs" c="dimmed" mt={4}>
+            Off by default. Turning one on bypasses challenges for verified IPs from that provider.
           </Text>
+        </div>
+        <div className="aegis-table-wrap">
+          <Table highlightOnHover>
+            <Table.Thead>
+              <Table.Tr>
+                <Table.Th>Bot</Table.Th>
+                <Table.Th w={140}>Action</Table.Th>
+                <Table.Th w={90}>Sync</Table.Th>
+                <Table.Th w={72}>Allow</Table.Th>
+              </Table.Tr>
+            </Table.Thead>
+            <Table.Tbody>
+              {AI_BOT_PRESETS.map((p) => {
+                const active = feeds.some((f) => f.preset === p.preset);
+                return (
+                  <Table.Tr key={p.preset}>
+                    <Table.Td>
+                      <Text size="sm" fw={500}>{p.label}</Text>
+                      <Text size="xs" c="dimmed">{p.desc}</Text>
+                    </Table.Td>
+                    <Table.Td>
+                      <StatusBadge size="xs" tone={active ? 'allow' : 'off'}>
+                        {active ? 'Always allow' : 'Normal rules'}
+                      </StatusBadge>
+                    </Table.Td>
+                    <Table.Td>
+                      <Text size="xs" ff="monospace" c="dimmed">{p.sync}</Text>
+                    </Table.Td>
+                    <Table.Td>
+                      <Switch
+                        aria-label={p.label}
+                        checked={active}
+                        onChange={(e) => togglePreset(p.preset, 'safelist', e.currentTarget.checked)}
+                      />
+                    </Table.Td>
+                  </Table.Tr>
+                );
+              })}
+            </Table.Tbody>
+          </Table>
+        </div>
+      </SectionCard>
+
+      <SectionCard
+        title="Custom IP lists"
+        description="Your own IP ranges or remote HTTPS lists (such as office IPs to always allow, custom blocklists, or extra crawler IP feeds)."
+        rightSection={
+          <Button size="xs" leftSection={<IconPlus size={14} />} onClick={openCustom}>
+            Add custom list
+          </Button>
+        }
+        flush
+      >
+        {customFeeds.length === 0 ? (
+          <EmptyState
+            title="No custom IP lists yet"
+            description="Add inline IP addresses/CIDRs or subscribe to any remote HTTPS JSON or plain-text CIDR list."
+          />
         ) : (
-          <Table.ScrollContainer minWidth={680}>
-            <Table striped highlightOnHover verticalSpacing="xs">
+          <div className="aegis-table-wrap">
+            <Table highlightOnHover>
               <Table.Thead>
                 <Table.Tr>
                   <Table.Th>Name</Table.Th>
-                  <Table.Th>Source type</Table.Th>
-                  <Table.Th>Action</Table.Th>
+                  <Table.Th w={180}>Action</Table.Th>
                   <Table.Th>Source</Table.Th>
-                  <Table.Th w={60}>Remove</Table.Th>
+                  <Table.Th w={64}>Remove</Table.Th>
                 </Table.Tr>
               </Table.Thead>
               <Table.Tbody>
                 {customFeeds.map(({ f, idx }) => {
-                  const isServerOnlyFile = f.type === 'file' || Boolean(f.path);
+                  const meta = customActionMeta(f.kind ?? '');
                   return (
-                    <Table.Tr key={`${f.name || f.preset || 'feed'}-${idx}`}>
+                    <Table.Tr key={`${f.name || f.preset || idx}-${idx}`}>
                       <Table.Td>
-                        <Code>{f.name || f.preset || '(unnamed)'}</Code>
+                        <Text size="sm" fw={500}>{f.name || f.preset || `list-${idx + 1}`}</Text>
                       </Table.Td>
                       <Table.Td>
-                        <Group gap={4} wrap="nowrap">
-                          <Badge size="xs" variant="light">
-                            {f.preset ? `preset:${f.preset}` : f.type}
-                          </Badge>
-                          {isServerOnlyFile && (
-                            <Badge size="xs" variant="outline" color="gray">
-                              server only
-                            </Badge>
-                          )}
-                        </Group>
+                        <Select
+                          size="xs"
+                          value={f.kind || 'blocklist'}
+                          allowDeselect={false}
+                          data={[
+                            { value: 'safelist', label: 'Always allow' },
+                            { value: 'blocklist', label: 'Block (403)' },
+                            { value: 'challengelist', label: 'Challenge (PoW)' },
+                            { value: 'datacenter', label: 'Datacenter' },
+                          ]}
+                          onChange={(v) => v && setCustomKind(idx, v)}
+                          aria-label={`Action for ${f.name}`}
+                        />
                       </Table.Td>
                       <Table.Td>
-                        <Badge size="xs" color={f.kind === 'safelist' ? 'teal' : f.kind === 'blocklist' ? 'red' : 'orange'} variant="outline">
-                          {f.kind || 'default'}
-                        </Badge>
+                        {f.url ? (
+                          <Group gap="xs" wrap="nowrap">
+                            <Text size="xs" ff="monospace" truncate="end" maw={360}>
+                              {f.url}
+                            </Text>
+                            {f.refresh_interval && (
+                              <Text size="xs" ff="monospace" c="dimmed">
+                                sync {f.refresh_interval}
+                              </Text>
+                            )}
+                          </Group>
+                        ) : f.path ? (
+                          <Text size="xs" ff="monospace" c="dimmed">
+                            file: {f.path}
+                          </Text>
+                        ) : (
+                          <Group gap="xs">
+                            <StatusBadge size="xs" tone={meta.tone}>
+                              {(f.cidrs ?? []).length} entries
+                            </StatusBadge>
+                            <Code>{(f.cidrs ?? []).slice(0, 3).join(', ')}{(f.cidrs?.length ?? 0) > 3 ? ', ...' : ''}</Code>
+                          </Group>
+                        )}
                       </Table.Td>
                       <Table.Td>
-                        <Text size="xs" ff="monospace" truncate="end" maw={320}>
-                          {f.url || f.path || (f.cidrs ? `${f.cidrs.length} CIDR(s)` : f.preset)}
-                        </Text>
-                      </Table.Td>
-                      <Table.Td>
-                        <Tooltip
-                          label={isServerOnlyFile ? 'Change local file lists in aegis.yaml on the server' : 'Remove list'}
-                          withArrow
-                        >
-                          <span>
-                            <ActionIcon
-                              aria-label="Remove list"
-                              size="sm"
-                              variant="subtle"
-                              color="red"
-                              disabled={isServerOnlyFile}
-                              onClick={() => updateFeeds((l) => l.filter((_, i) => i !== idx))}
-                            >
-                              <IconTrash size={14} />
-                            </ActionIcon>
-                          </span>
+                        <Tooltip label="Remove list" withArrow>
+                          <ActionIcon
+                            color="red"
+                            variant="subtle"
+                            size="sm"
+                            aria-label={`Remove ${f.name}`}
+                            onClick={() => updateFeeds((list) => list.filter((_, i) => i !== idx))}
+                          >
+                            <IconTrash size={14} />
+                          </ActionIcon>
                         </Tooltip>
                       </Table.Td>
                     </Table.Tr>
@@ -389,25 +454,25 @@ export function FeedsPanel({ draft, onChange }: Props) {
                 })}
               </Table.Tbody>
             </Table>
-          </Table.ScrollContainer>
+          </div>
         )}
-      </Card>
+      </SectionCard>
 
-      <Modal opened={modalOpen} onClose={close} title="Add custom IP list" size="md">
+      <Modal opened={customOpen} onClose={closeCustom} title="Add custom IP list" size="md">
         <form onSubmit={addCustomFeed}>
           <Stack gap="sm">
             <TextInput
-              label={<FieldLabel label="Name" tip="Identifier used in signal tags (feed:<name>) and logs." />}
-              placeholder="office-allowlist"
+              label={<FieldLabel label="Name" tip="Short name shown in logs and event details." />}
+              placeholder="office-ips"
               value={name}
               onChange={(e) => setName(e.currentTarget.value)}
               required
             />
             <SimpleGrid cols={2}>
               <Select
-                label={<FieldLabel label="Source" tip="Where Aegis loads the IP ranges from. Local file lists must be added in aegis.yaml on the server." />}
+                label={<FieldLabel label="Source" tip="Paste IP addresses directly or pull a list automatically over HTTPS." />}
                 data={[
-                  { value: 'inline', label: 'Inline CIDRs' },
+                  { value: 'inline', label: 'Paste IPs / CIDRs' },
                   { value: 'http', label: 'Remote HTTPS URL' },
                 ]}
                 value={feedType}
@@ -415,60 +480,60 @@ export function FeedsPanel({ draft, onChange }: Props) {
                 onChange={(v) => v && setFeedType(v)}
               />
               <Select
-                label={<FieldLabel label="Action" tip="How matching IPs affect request scoring." />}
+                label={<FieldLabel label="Action" tip="What Aegis does when a visitor IP matches this list." />}
                 data={[
-                  { value: 'blocklist', label: 'Blocklist (deny)' },
-                  { value: 'challengelist', label: 'Challenge list (+40)' },
-                  { value: 'datacenter', label: 'Datacenter (+15)' },
-                  { value: 'safelist', label: 'Safelist (allow)' },
+                  { value: 'safelist', label: 'Always allow' },
+                  { value: 'blocklist', label: 'Block (403)' },
+                  { value: 'challengelist', label: 'Challenge (PoW)' },
+                  { value: 'datacenter', label: 'Tag as datacenter' },
                 ]}
                 value={kind}
                 allowDeselect={false}
                 onChange={(v) => v && setKind(v)}
               />
             </SimpleGrid>
-            {feedType === 'inline' && (
+
+            {feedType === 'inline' ? (
               <Textarea
-                label={<FieldLabel label="CIDR ranges" tip="Enter one CIDR per line or separate with commas." />}
-                placeholder={'203.0.113.0/24\n198.51.100.10/32'}
+                label={<FieldLabel label="IPs or CIDR ranges" tip="One IP or CIDR per line (for example 203.0.113.10/32 or 198.51.100.0/24)." />}
+                placeholder={'203.0.113.10/32\n198.51.100.0/24'}
                 minRows={4}
-                styles={{ input: { fontFamily: 'var(--mantine-font-family-monospace)' } }}
                 value={cidrs}
                 onChange={(e) => setCidrs(e.currentTarget.value)}
                 required
               />
-            )}
-            {feedType === 'http' && (
+            ) : (
               <>
                 <TextInput
-                  label={<FieldLabel label="HTTPS URL" tip="Remote list URL fetched on startup and at the refresh interval." />}
-                  placeholder="https://example.com/blocklist.txt"
+                  label={<FieldLabel label="HTTPS URL" tip="Public HTTPS feed returning JSON prefixes or plain-text CIDRs." />}
+                  placeholder="https://example.com/ip-ranges.json"
                   value={url}
                   onChange={(e) => setUrl(e.currentTarget.value)}
                   required
                 />
                 <SimpleGrid cols={2}>
                   <Select
-                    label={<FieldLabel label="Format" tip="Plain line-delimited CIDRs or JSON prefix list." />}
-                    data={['cidr', 'json']}
+                    label={<FieldLabel label="Format" tip="Plain text (one CIDR per line) or JSON prefix format (Google, OpenAI, Cloudflare)." />}
+                    data={[
+                      { value: 'cidr', label: 'Plain text CIDRs' },
+                      { value: 'json', label: 'JSON prefixes' },
+                    ]}
                     value={format}
                     allowDeselect={false}
                     onChange={(v) => v && setFormat(v)}
                   />
                   <TextInput
-                    label={<FieldLabel label="Refresh interval" tip="How often to re-fetch the URL, such as 1h or 12h." />}
-                    placeholder="1h"
+                    label={<FieldLabel label="Sync interval" tip="How often to refresh this URL (for example 6h or 12h)." />}
+                    placeholder="12h"
                     value={refresh}
                     onChange={(e) => setRefresh(e.currentTarget.value)}
                   />
                 </SimpleGrid>
               </>
             )}
-            <Text size="xs" c="dimmed">
-              Local file lists are server-only and must be configured in <Code>aegis.yaml</Code> on the server.
-            </Text>
+
             <Group justify="flex-end" mt="sm">
-              <Button variant="default" onClick={close}>
+              <Button variant="default" onClick={closeCustom}>
                 Cancel
               </Button>
               <Button type="submit">Add list</Button>
@@ -476,6 +541,6 @@ export function FeedsPanel({ draft, onChange }: Props) {
           </Stack>
         </form>
       </Modal>
-    </Stack>
+    </div>
   );
 }

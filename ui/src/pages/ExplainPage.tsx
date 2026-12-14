@@ -3,7 +3,6 @@ import {
   Alert,
   Badge,
   Button,
-  Card,
   Code,
   Divider,
   Group,
@@ -14,12 +13,12 @@ import {
   Text,
   TextInput,
   Timeline,
-  Title,
 } from '@mantine/core';
 import { IconPlayerPlay } from '@tabler/icons-react';
 import { api, actionColor, DecisionResult, ExplainRequest } from '../api/client';
 import { FieldLabel } from '../components/FieldLabel';
 import { PageHeader } from '../components/PageHeader';
+import { EmptyState, SectionCard, StatusBadge } from '../components/ui';
 
 interface Props {
   routeNames: string[];
@@ -86,14 +85,16 @@ export function ExplainPage({ routeNames, profileNames, prefill, onConsumePrefil
     }
   };
 
+  const actionTone = (a: string) => (a === 'allow' ? 'allow' : a === 'deny' ? 'block' : a === 'challenge' ? 'challenge' : 'neutral');
+
   return (
-    <Stack gap="md">
+    <div className="aegis-page">
       <PageHeader
         title="Test request"
-        description="Run a dry-run request through live feeds, rules, and scoring without changing rate-limit counters."
+        description="Simulate a request against your live IP lists, rules, and scoring without affecting counters or bans."
       />
 
-      <Card withBorder padding="md">
+      <SectionCard title="Request details">
         <form onSubmit={handleSubmit}>
           <Stack gap="sm">
             <SimpleGrid cols={{ base: 1, sm: 3 }} spacing="sm">
@@ -115,18 +116,18 @@ export function ExplainPage({ routeNames, profileNames, prefill, onConsumePrefil
             <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm">
               <TextInput label="User-Agent" value={userAgent} onChange={(e) => setUserAgent(e.currentTarget.value)} />
               <TextInput
-                label={<FieldLabel label="Host" tip="Optional Host header used to match a route if Route is left blank." />}
+                label={<FieldLabel label="Host" tip="Optional Host header used to match a route when Route is left blank." />}
                 placeholder="example.com"
                 value={host}
                 onChange={(e) => setHost(e.currentTarget.value)}
               />
             </SimpleGrid>
 
-            <Divider label="Optional context" labelPosition="left" mt="xs" />
+            <Divider label="Optional overrides" labelPosition="left" mt="xs" />
 
             <SimpleGrid cols={{ base: 1, sm: 5 }} spacing="sm">
               <Select
-                label={<FieldLabel label="Route" tip="Force evaluation against a specific configured route." />}
+                label={<FieldLabel label="Route" tip="Evaluate against a specific configured route." />}
                 placeholder="Auto"
                 clearable
                 data={routeNames}
@@ -134,8 +135,8 @@ export function ExplainPage({ routeNames, profileNames, prefill, onConsumePrefil
                 onChange={(v) => setRoute(v ?? '')}
               />
               <Select
-                label={<FieldLabel label="Profile" tip="Override the policy profile to test." />}
-                placeholder="From site"
+                label={<FieldLabel label="Profile" tip="Override the profile to test." />}
+                placeholder="From route"
                 clearable
                 data={profileNames}
                 value={profile || null}
@@ -146,13 +147,13 @@ export function ExplainPage({ routeNames, profileNames, prefill, onConsumePrefil
               <TextInput label="JA4" placeholder="t13d1516h2_..." value={ja4} onChange={(e) => setJa4(e.currentTarget.value)} />
             </SimpleGrid>
             <Group justify="flex-end" mt="xs">
-              <Button type="submit" loading={loading} leftSection={<IconPlayerPlay size={16} />}>
+              <Button type="submit" loading={loading} leftSection={<IconPlayerPlay size={15} />}>
                 Run simulation
               </Button>
             </Group>
           </Stack>
         </form>
-      </Card>
+      </SectionCard>
 
       {err && (
         <Alert color="red" title="Simulation failed">
@@ -161,36 +162,32 @@ export function ExplainPage({ routeNames, profileNames, prefill, onConsumePrefil
       )}
 
       {result && (
-        <Card withBorder padding="md">
-          <Group justify="space-between" mb="md" wrap="wrap">
-            <Group gap="sm">
-              <Badge size="lg" color={actionColor(result.action)}>
-                {result.action.toUpperCase()}
-              </Badge>
-              <Badge size="md" variant="light" color="indigo">
+        <SectionCard
+          title="Simulation result"
+          rightSection={
+            <Group gap="xs" wrap="wrap">
+              <StatusBadge tone={actionTone(result.action)}>
+                {result.action === 'deny' ? 'Block (403)' : result.action === 'allow' ? 'Allow' : result.action === 'challenge' ? 'Challenge' : result.action}
+              </StatusBadge>
+              <Badge size="sm" variant="default">
                 Score: {result.score}
               </Badge>
               {result.difficulty ? (
-                <Badge size="md" variant="outline" color="orange">
+                <Badge size="sm" variant="default">
                   PoW: {result.difficulty} bits
                 </Badge>
               ) : null}
-              <Badge size="md" variant="outline" color="gray">
-                {result.mode === 'shadow' ? 'watch only' : result.mode}
+              <Badge size="sm" variant="default">
+                {result.mode === 'shadow' ? 'Watch only' : 'Enforce'}
               </Badge>
+              {result.reason && <Code>{result.reason}</Code>}
             </Group>
-            {result.reason && <Code>{result.reason}</Code>}
-          </Group>
-
-          <Title order={5} mb="sm">
-            Evaluation trace
-          </Title>
+          }
+        >
           {!result.audit || result.audit.length === 0 ? (
-            <Text size="sm" c="dimmed">
-              No rules or feeds matched. Request passed with score 0.
-            </Text>
+            <EmptyState title="No rules or IP lists matched" description="The request passed with score 0." />
           ) : (
-            <Timeline active={result.audit.length} bulletSize={18} lineWidth={2}>
+            <Timeline active={result.audit.length} bulletSize={16} lineWidth={2}>
               {result.audit.map((step, i) => (
                 <Timeline.Item
                   key={i}
@@ -201,24 +198,24 @@ export function ExplainPage({ routeNames, profileNames, prefill, onConsumePrefil
                         {step.rule_id ? ` · ${step.rule_id}` : ''}
                       </Text>
                       {step.delta !== 0 && (
-                        <Badge size="xs" color={step.delta > 0 ? 'orange' : 'teal'}>
+                        <Badge size="xs" variant="light" color={step.delta > 0 ? 'yellow' : 'teal'}>
                           {step.delta > 0 ? `+${step.delta}` : step.delta}
                         </Badge>
                       )}
                       {step.action && (
-                        <Badge size="xs" color={actionColor(step.action)} variant="outline">
+                        <Badge size="xs" color={actionColor(step.action)} variant="light">
                           {step.action}
                         </Badge>
                       )}
                       {step.tags?.map((t) => (
-                        <Badge key={t} size="xs" variant="light">
+                        <Badge key={t} size="xs" variant="default">
                           {t}
                         </Badge>
                       ))}
                       {step.error && (
-                        <Badge size="xs" color="red" variant="filled">
-                          error
-                        </Badge>
+                        <StatusBadge size="xs" tone="error">
+                          Error
+                        </StatusBadge>
                       )}
                     </Group>
                   }
@@ -237,8 +234,8 @@ export function ExplainPage({ routeNames, profileNames, prefill, onConsumePrefil
               ))}
             </Timeline>
           )}
-        </Card>
+        </SectionCard>
       )}
-    </Stack>
+    </div>
   );
 }

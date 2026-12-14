@@ -14,3 +14,8 @@ E2E_KEEP_LOGS=1 make test-e2e              # keep the temp folder with aegis.log
 `tests/full-loop.spec.ts` holds seven scenarios in order (they share one running Aegis):
 Datacenter action, real proof of work in the browser, a deny rule, MCP calls (JSON refusals, the Agent
 endpoints preset), Watch only vs Enforce, an errors-free pass over every Console page, and the User-Agent and Referer on Events.
+
+`tests/plugins.spec.ts` covers the Add-ons page. Plain `aegis` has no plugin panels, so its Console must
+show no Add-ons item. A second Aegis, `bin/aegis-e2e-panels` (built from `tests/e2e/panelplugin`, one
+demo panel, not shipped), runs with its own `aegis-ui`. There a setting is changed, saved, and still saved
+after a reload, and an action asks first, then shows its answer.

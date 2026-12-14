@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/netip"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -265,3 +266,33 @@ func WithDryRun(ctx context.Context) context.Context {
 
 // IsDryRun reports whether ctx was marked by WithDryRun.
 func IsDryRun(ctx context.Context) bool { v, _ := ctx.Value(dryRunKey{}).(bool); return v }
+
+// AlwaysRecordAllowed reports whether an allowed request event should bypass
+// allowed_sample_percent and always be stored in event history.
+//
+// Routine zero-score web requests remain sampled to bound disk use, while
+// allowed events with operator-relevant activity are always kept:
+//   - agent-protocol traffic (MCP, A2A, agent, or recorded MCP method/tool)
+//   - shadow/observe-mode evaluations or non-allow trial actions
+//   - requests that accumulated a positive risk score
+//   - requests carrying notable signal tags (anything beyond routine feed:* or
+//     crawler_verified:* classification tags)
+func AlwaysRecordAllowed(ev Event) bool {
+	if ProtocolIsAgent(ev.Protocol) || ev.MCPMethod != "" || ev.MCPTool != "" {
+		return true
+	}
+	if ev.Mode == ModeShadow || (ev.Action != "" && ev.Action != ActionAllow) {
+		return true
+	}
+	if ev.Score > 0 {
+		return true
+	}
+	return slices.ContainsFunc(ev.Tags, isNotableAllowedTag)
+}
+
+func isNotableAllowedTag(tag string) bool {
+	if tag == "" {
+		return false
+	}
+	return !strings.HasPrefix(tag, "feed:") && !strings.HasPrefix(tag, CrawlerVerifiedTagPrefix)
+}

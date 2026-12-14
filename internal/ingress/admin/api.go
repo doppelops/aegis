@@ -48,6 +48,9 @@ func (h *Handler) registerAPI() {
 	h.mux.HandleFunc("PUT /api/v1/integrations/cloudflare/connection", h.wrapAPI(true, h.handleCloudflareConnection))
 	h.mux.HandleFunc("PUT /api/v1/integrations/alerts/webhook", h.wrapAPI(true, h.handlePutWebhook))
 	h.mux.HandleFunc("DELETE /api/v1/integrations/alerts/webhook/{name}", h.wrapAPI(true, h.handleDeleteWebhook))
+	h.mux.HandleFunc("GET /api/v1/plugins", h.wrapAPI(false, h.handleListPlugins))
+	h.mux.HandleFunc("PUT /api/v1/plugins/{id}", h.wrapAPI(true, h.handleUpdatePlugin))
+	h.mux.HandleFunc("POST /api/v1/plugins/{id}/actions/{action}", h.wrapAPI(true, h.handlePluginAction))
 	h.mux.HandleFunc("GET /api/v1/export/cloudflare", h.wrapAPI(false, h.handleCloudflareExport))
 	h.mux.HandleFunc("OPTIONS /api/v1/", h.wrapAPI(false, func(w http.ResponseWriter, _ *http.Request, _ apiState) {
 		w.WriteHeader(http.StatusForbidden)
@@ -107,13 +110,14 @@ func (h *Handler) handleCapabilities(w http.ResponseWriter, _ *http.Request, st 
 		"config_writable": st.cfg.Server.Admin.Writable && h.applyConfig != nil,
 		"managed_secrets": st.cfg.Server.Admin.Writable && h.manageConfig != nil,
 		"scopes":          []engine.Scope{engine.ScopeIP, engine.ScopePrefix, engine.ScopeASN, engine.ScopeJA4},
-		"endpoints":       []string{"/api/v1/capabilities", "/api/v1/status", "/api/v1/decisions", "/api/v1/config", "/api/v1/config/validate", "/api/v1/events", "/api/v1/events/counts", "/api/v1/events/summary", "/api/v1/events/stats", "/api/v1/events/prune", "/api/v1/explain", "/api/v1/check", "/api/v1/integrations/test", "/api/v1/integrations/cloudflare/connection", "/api/v1/integrations/alerts/webhook", "/api/v1/export/cloudflare", "/api/v1/domains", "/api/v1/agents/summary"},
+		"code_steps":      engine.CodeSteps(), // for challenge.step_up.code
+		"endpoints":       []string{"/api/v1/capabilities", "/api/v1/status", "/api/v1/decisions", "/api/v1/config", "/api/v1/config/validate", "/api/v1/events", "/api/v1/events/counts", "/api/v1/events/summary", "/api/v1/events/stats", "/api/v1/events/prune", "/api/v1/explain", "/api/v1/check", "/api/v1/integrations/test", "/api/v1/integrations/cloudflare/connection", "/api/v1/integrations/alerts/webhook", "/api/v1/export/cloudflare", "/api/v1/domains", "/api/v1/agents/summary", "/api/v1/plugins"},
 	})
 }
 
 func (h *Handler) handleStatus(w http.ResponseWriter, _ *http.Request, st apiState) {
 	unmatched, hosts := h.monitor.UnmatchedHosts()
-	writeJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"ready":          h.ready.Load(),
 		"mode":           st.cfg.Server.Mode,
 		"enforcement":    st.cfg.Server.Enforcement,
@@ -122,7 +126,14 @@ func (h *Handler) handleStatus(w http.ResponseWriter, _ *http.Request, st apiSta
 		"route_activity": h.routeStatuses(st.cfg),
 		"unmatched":      map[string]any{"requests": unmatched, "hosts": hosts},
 		"integrations":   h.integrationsStatus(),
-	})
+	}
+	if h.version != "" {
+		resp["version"] = h.version
+	}
+	if h.commit != "" {
+		resp["commit"] = h.commit
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (h *Handler) handleListDecisions(w http.ResponseWriter, r *http.Request, _ apiState) {

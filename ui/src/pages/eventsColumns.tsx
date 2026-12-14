@@ -2,6 +2,7 @@ import { ActionIcon, Badge, Code, Group, Text, Tooltip } from '@mantine/core';
 import { IconBan } from '@tabler/icons-react';
 import { DataColumn, dataCol } from '../components/DataTable';
 import { RuleActionsMenu } from '../components/RuleActionsMenu';
+import type { ThrottleTarget } from '../utils/ruleActions';
 import type { RuleDraft } from '../utils/ruleBuilder';
 import { AegisEvent, actionColor, eventKindColor, formatBytes } from '../api/client';
 import { outcomeLabel } from '../utils/outcome';
@@ -25,7 +26,7 @@ export function reasonBadge(reason?: string, mode?: string): { color: string; la
   // The challenge ladder: "<check>-stepup:<tags>" sent the visitor to press and hold; "stepup:hold" passed it.
   const step = /^([a-z0-9_.]+(?:-[a-z0-9_.]+)*?)-stepup(-code)?(?::(.*))?$/.exec(reason);
   if (step) {
-    return { color: 'orange', label: `${checkName(step[1])} (${step[2] ? 'code' : 'hold'} asked)`, detail: step[3] ?? '' };
+    return { color: 'yellow', label: `${checkName(step[1])} (${step[2] ? 'code' : 'hold'} asked)`, detail: step[3] ?? '' };
   }
   const passed = /^stepup:(hold|code)(?:; )?(.*)$/.exec(reason);
   if (passed) {
@@ -35,7 +36,7 @@ export function reasonBadge(reason?: string, mode?: string): { color: string; la
     return { color: 'red', label: 'hold failed', detail: 'the button was not held for the whole time' };
   }
   if (reason === 'code:wrong') {
-    return { color: 'orange', label: 'wrong code', detail: 'a new code is shown until the tries run out' };
+    return { color: 'yellow', label: 'wrong code', detail: 'a new code is shown until the tries run out' };
   }
   if (reason.endsWith(':proven')) {
     return { color: 'red', label: 'proven bot', detail: `gave an answer only software could see (${reason.slice(0, -':proven'.length)})` };
@@ -58,10 +59,10 @@ export function reasonBadge(reason?: string, mode?: string): { color: string; la
     };
   }
   if (reason.startsWith('trap:')) {
-    return { color: 'grape', label: 'trap', detail: reason.slice('trap:'.length) };
+    return { color: 'red', label: 'trap', detail: reason.slice('trap:'.length) };
   }
   if (reason.startsWith('honeypot:')) {
-    return { color: 'grape', label: 'honeypot', detail: reason.slice('honeypot:'.length).trim() };
+    return { color: 'red', label: 'honeypot', detail: reason.slice('honeypot:'.length).trim() };
   }
   return null;
 }
@@ -74,9 +75,11 @@ interface Opts {
   showDate: boolean;
   catchAllRoutes: string[];
   canWrite: boolean;
-  onQuickBan: (ip: string) => void;
+  onQuickBan: (ip: string, ttl?: string) => void;
   /** 1-click rule: opens the rule builder filled in, on the profile of the event's route. */
   onRule: (draft: RuleDraft, route?: string) => void;
+  /** Optional crawler pacing handler (shown when the crawler_throttle add-on is present & writable). */
+  onThrottle?: (target: ThrottleTarget) => void;
 }
 
 type Col = DataColumn<AegisEvent>;
@@ -92,10 +95,10 @@ const DEC = 'Decision & Signals';
 
 const yes = (v?: boolean) => (v ? <Badge size="xs" variant="light" color="teal">Yes</Badge> : dash);
 
-export function buildEventColumns({ showDate, catchAllRoutes, canWrite, onQuickBan, onRule }: Opts): Col[] {
+export function buildEventColumns({ showDate, catchAllRoutes, canWrite, onQuickBan, onRule, onThrottle }: Opts): Col[] {
   return [
     col('time', 'Time', (e) => e.timestamp, (e) => <Text size="xs" ff="monospace" c="dimmed">{formatEventTime(e.timestamp, showDate)}</Text>, {
-      group: DEC, defaultVisible: true, width: 100, title: (e) => new Date(e.timestamp).toLocaleString(),
+      group: DEC, defaultVisible: true, width: 112, title: (e) => new Date(e.timestamp).toLocaleString(),
     }),
     col('outcome', 'Outcome', (e) => outcomeLabel(e).label, (e) => {
       const o = outcomeLabel(e);
@@ -109,7 +112,7 @@ export function buildEventColumns({ showDate, catchAllRoutes, canWrite, onQuickB
           )}
         </Group>
       );
-    }, { group: DEC, defaultVisible: true, width: 124 }),
+    }, { group: DEC, defaultVisible: true, width: 132 }),
     col('host', 'Host', (e) => e.host ?? '', (e) => (e.host ? <Code>{e.host}</Code> : dash), { group: REQ, defaultVisible: true, width: 126, title: (e) => e.host }),
     col('path', 'Path', (e) => e.path ?? '', (e) => (e.path ? mono(`${e.method ? `${e.method} ` : ''}${e.path}`) : <Text size="xs" c="dimmed" title="Turn on Integrations, Event history, Request details to record paths">-</Text>), {
       group: REQ, defaultVisible: true, width: 130, title: (e) => (e.path ? `${e.method ?? ''} ${e.path}`.trim() : undefined),
@@ -119,7 +122,7 @@ export function buildEventColumns({ showDate, catchAllRoutes, canWrite, onQuickB
       <Group gap={5} wrap="nowrap">
         <Text size="xs" c="dimmed" ff="monospace">{e.asn ? `AS${e.asn}` : '-'}</Text>
         {e.asn_org && <Text size="xs" c="dimmed" truncate="end">{e.asn_org}</Text>}
-        {e.datacenter && <Badge size="xs" variant="light" color="violet" style={{ flexShrink: 0 }}>DC</Badge>}
+        {e.datacenter && <Badge size="xs" variant="light" color="gray" className="aegis-no-shrink">DC</Badge>}
       </Group>
     ), { group: NET, defaultVisible: true, width: 150, title: (e) => [e.client_ip, e.asn ? `AS${e.asn}` : '', e.asn_org].filter(Boolean).join(' · ') }),
     col('client', 'Client', (e) => trafficMeta(e.traffic ?? '').label, (e) => (e.traffic && e.traffic !== 'unknown' ? (
@@ -132,7 +135,7 @@ export function buildEventColumns({ showDate, catchAllRoutes, canWrite, onQuickB
       if (!tag) return plain(e.reason);
       return (
         <Group gap={6} wrap="nowrap">
-          <Badge size="xs" variant="light" color={tag.color} style={{ flexShrink: 0 }}>{tag.label}</Badge>
+          <Badge size="xs" variant="light" color={tag.color} className="aegis-no-shrink">{tag.label}</Badge>
           <Text size="xs" c="dimmed" truncate="end">{tag.detail || '-'}</Text>
         </Group>
       );
@@ -147,17 +150,27 @@ export function buildEventColumns({ showDate, catchAllRoutes, canWrite, onQuickB
           </span>
         </Tooltip>
       ) : null
-    ), { defaultVisible: true, width: 44, fixed: true, pinRight: true }),
+    ), { defaultVisible: true, width: 54, fixed: true, pinRight: true }),
     col('rule', 'Rule', () => '', (e) => (
-      <RuleActionsMenu asn={e.asn} userAgent={e.user_agent} path={e.path} disabled={!canWrite} onRule={(d) => onRule(d, e.route)} />
-    ), { defaultVisible: true, width: 44, fixed: true, pinRight: true }),
+      <RuleActionsMenu
+        ip={e.client_ip}
+        asn={e.asn}
+        userAgent={e.user_agent}
+        path={e.path}
+        verifiedCaller={e.verified_caller}
+        disabled={!canWrite}
+        onRule={(d) => onRule(d, e.route)}
+        onQuickBan={onQuickBan}
+        onThrottle={onThrottle}
+      />
+    ), { defaultVisible: true, width: 58, fixed: true, pinRight: true }),
 
     // Network & Client
     col('prefix', 'Prefix', (e) => e.prefix ?? '', (e) => mono(e.prefix), { group: NET, width: 130, title: (e) => e.prefix }),
     col('asn', 'ASN', (e) => e.asn ?? 0, (e) => mono(e.asn ? `AS${e.asn}` : undefined), { group: NET, width: 90 }),
     col('asn_org', 'ASN org', (e) => e.asn_org ?? '', (e) => plain(e.asn_org), { group: NET, width: 160, title: (e) => e.asn_org }),
     col('country', 'Country', (e) => e.country ?? '', (e) => plain(e.country), { group: NET, width: 80 }),
-    col('datacenter', 'Datacenter', (e) => Boolean(e.datacenter), (e) => (e.datacenter ? <Badge size="xs" variant="light" color="violet">Yes</Badge> : dash), { group: NET, width: 90 }),
+    col('datacenter', 'Datacenter', (e) => Boolean(e.datacenter), (e) => (e.datacenter ? <Badge size="xs" variant="light" color="gray">Yes</Badge> : dash), { group: NET, width: 90 }),
     col('verified', 'Verified', (e) => Boolean(e.verified), (e) => yes(e.verified), { group: NET, width: 80, title: () => 'The request proved what it is (a crawler\'s published address or a verified bot signature)' }),
     col('verified_caller', 'Verified caller', (e) => e.verified_caller ?? '', (e) => mono(e.verified_caller), { group: NET, width: 140, title: (e) => e.verified_caller }),
     col('browser', 'Browser', (e) => parseUserAgent(e.user_agent).browser, (e) => plain(parseUserAgent(e.user_agent).browser), { group: NET, width: 120, title: (e) => parseUserAgent(e.user_agent).browser }),
@@ -171,7 +184,7 @@ export function buildEventColumns({ showDate, catchAllRoutes, canWrite, onQuickB
     col('route', 'Route', (e) => e.route ?? '', (e) => (
       <Group gap={4} wrap="nowrap">
         <Text size="xs" truncate="end">{e.route || '-'}</Text>
-        {e.route && catchAllRoutes.includes(e.route) && <Badge size="xs" color="orange" variant="light" style={{ flexShrink: 0 }}>catch-all</Badge>}
+        {e.route && catchAllRoutes.includes(e.route) && <Badge size="xs" color="gray" variant="light" className="aegis-no-shrink">catch-all</Badge>}
       </Group>
     ), { group: REQ, width: 130, title: (e) => e.route }),
     col('method', 'Method', (e) => e.method ?? '', (e) => mono(e.method), { group: REQ, width: 80 }),
@@ -185,7 +198,7 @@ export function buildEventColumns({ showDate, catchAllRoutes, canWrite, onQuickB
     col('request_bytes', 'Req size', (e) => e.request_bytes ?? -1, (e) => (e.request_bytes ? mono(formatBytes(e.request_bytes)) : dash), { group: REQ, width: 90, align: 'right' }),
 
     // Response
-    col('status', 'Status', (e) => e.status_code ?? 0, (e) => (e.status_code ? <Badge size="xs" variant="light" color={e.status_code >= 500 ? 'red' : e.status_code >= 400 ? 'orange' : 'teal'}>{e.status_code}</Badge> : dash), { group: RES, width: 80 }),
+    col('status', 'Status', (e) => e.status_code ?? 0, (e) => (e.status_code ? <Badge size="xs" variant="light" color={e.status_code >= 500 ? 'red' : e.status_code >= 400 ? 'yellow' : 'gray'}>{e.status_code}</Badge> : dash), { group: RES, width: 80 }),
     col('latency', 'Latency', (e) => e.latency_ms ?? -1, (e) => (e.latency_ms !== undefined ? mono(`${e.latency_ms} ms`) : dash), { group: RES, width: 90, align: 'right' }),
     col('size', 'Resp size', (e) => e.response_bytes ?? -1, (e) => (e.response_bytes ? mono(formatBytes(e.response_bytes)) : dash), { group: RES, width: 90, align: 'right' }),
     col('content_type', 'Content-Type', (e) => e.content_type ?? '', (e) => mono(e.content_type), { group: RES, width: 130, title: (e) => e.content_type }),
@@ -194,7 +207,7 @@ export function buildEventColumns({ showDate, catchAllRoutes, canWrite, onQuickB
     col('tags', 'Tags', (e) => (e.tags ?? []).join(' '), (e) => (
       e.tags?.length ? (
         <Group gap={4} wrap="nowrap">
-          {e.tags.map((t) => <Badge key={t} size="xs" variant="light" color="gray" tt="none" style={{ flexShrink: 0 }}>{t}</Badge>)}
+          {e.tags.map((t) => <Badge key={t} size="xs" variant="light" color="gray" tt="none" className="aegis-no-shrink">{t}</Badge>)}
         </Group>
       ) : dash
     ), { group: DEC, width: 220, title: (e) => e.tags?.join(', ') }),

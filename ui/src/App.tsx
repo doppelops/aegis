@@ -35,6 +35,7 @@ import {
   IconLogout,
   IconNetwork,
   IconPlugConnected,
+  IconPuzzle,
   IconRoute,
   IconShieldCog,
   IconWorld,
@@ -49,6 +50,7 @@ import {
   Capabilities,
   ExplainRequest,
   NodeStatus,
+  PluginPanel,
   StoredDecision,
 } from './api/client';
 import { AegisConfig, configToYAML } from './api/configTypes';
@@ -64,13 +66,15 @@ import { ProtectionPage, ProtectionTab } from './pages/ProtectionPage';
 import { ProxyIdentityPage } from './pages/ProxyIdentityPage';
 import { IntegrationsPage, IntegrationsTab } from './pages/IntegrationsPage';
 import { ConfigPage } from './pages/ConfigPage';
+import { PluginsPage } from './pages/PluginsPage';
 import { AegisMark } from './components/AegisMark';
 import { InstanceLabel, instanceLabel } from './components/InstanceLabel';
 import { ThemePicker } from './components/ThemePicker';
 import { PasskeysModal } from './components/PasskeysModal';
+import { ThrottleCrawlerModal } from './components/ThrottleCrawlerModal';
 import { ThemeId } from './themes';
 import { isCatchAllHosts } from './utils/catchAll';
-import { profileForRoute } from './utils/ruleActions';
+import { ThrottleTarget, profileForRoute } from './utils/ruleActions';
 import { ConsoleRoute, TabKey, formatHash, parseHash } from './utils/consoleRoute';
 import type { RuleDraft } from './utils/ruleBuilder';
 import { attentionCount, domainCount, protectedDomains } from './utils/domains';
@@ -124,6 +128,7 @@ export function App({ themeId, onThemeChange }: AppProps) {
   const [integrationsTab, setIntegrationsTab] = useState<IntegrationsTab>(initialRoute.integrations);
   const [siteIntent, setSiteIntent] = useState<SiteIntent>(null);
   const [explainPrefill, setExplainPrefill] = useState<Partial<ExplainRequest> | null>(null);
+  const [throttleTarget, setThrottleTarget] = useState<ThrottleTarget | null>(null);
 
   const liveYAML = useMemo(() => (liveCfg ? configToYAML(liveCfg) : ''), [liveCfg]);
   const draftYAML = useMemo(() => (draftCfg ? configToYAML(draftCfg) : ''), [draftCfg]);
@@ -378,7 +383,7 @@ export function App({ themeId, onThemeChange }: AppProps) {
   const canWrite = Boolean(caps?.writable) && isAdmin;
   const canApply = Boolean(caps?.config_writable) && isAdmin;
 
-  const handleQuickBan = async (ip: string) => {
+  const handleQuickBan = async (ip: string, ttl = '1h') => {
     if (!canWrite) {
       notifications.show({
         color: 'yellow',
@@ -388,8 +393,8 @@ export function App({ themeId, onThemeChange }: AppProps) {
       return;
     }
     try {
-      await api.addDecision({ scope: 'ip', key: ip, action: 'deny', ttl: '1h', reason: 'console quick-ban' });
-      notifications.show({ color: 'red', title: 'IP banned', message: `Blocked ${ip} for 1h` });
+      await api.addDecision({ scope: 'ip', key: ip, action: 'deny', ttl, reason: 'console quick-ban' });
+      notifications.show({ color: 'red', title: 'IP banned', message: `Blocked ${ip} for ${ttl}` });
       void refreshDecisions();
     } catch (err) {
       notifications.show({ color: 'red', title: 'Ban failed', message: err instanceof Error ? err.message : String(err) });
@@ -483,6 +488,32 @@ export function App({ themeId, onThemeChange }: AppProps) {
       window.clearInterval(timer);
     };
   }, [liveCfg]);
+  // Plugin panels (Add-ons). With none, the menu has no Add-ons item and nothing else changes.
+  const [plugins, setPlugins] = useState<PluginPanel[]>([]);
+  const [pluginsLoaded, setPluginsLoaded] = useState(false);
+  const refreshPlugins = useCallback(async () => {
+    try {
+      setPlugins(await api.getPlugins());
+      setPluginsLoaded(true);
+    } catch {
+      // Kept as they were: the next poll tries again.
+    }
+  }, []);
+  const replacePlugin = useCallback((p: PluginPanel) => setPlugins((list) => list.map((x) => (x.id === p.id ? p : x))), []);
+  const throttlePanel = useMemo(
+    () => plugins.find((p) => p.id === 'crawler_throttle' && p.writable && p.fields?.some((f) => f.key === 'rules' && f.kind === 'table')) ?? null,
+    [plugins],
+  );
+  const openThrottleModal = canWrite && throttlePanel ? setThrottleTarget : undefined;
+  useEffect(() => {
+    if (!readyToLoad) return;
+    void refreshPlugins();
+    const timer = window.setInterval(() => void refreshPlugins(), tab === 'addons' ? 10_000 : 60_000);
+    return () => window.clearInterval(timer);
+  }, [readyToLoad, refreshPlugins, tab]);
+  useEffect(() => {
+    if (tab === 'addons' && pluginsLoaded && plugins.length === 0) setTab('overview');
+  }, [tab, pluginsLoaded, plugins.length]);
   // The browser tab says which Aegis this is, so several open consoles can be told apart.
   useEffect(() => {
     document.title = `${instanceLabel(auth?.instance_name, domainMenu.names, window.location.host)} — Aegis`;
@@ -600,12 +631,12 @@ export function App({ themeId, onThemeChange }: AppProps) {
       label: 'Domains',
       icon: <IconWorld size={18} />,
       badge: domainMenu.total,
-      warning:
-        domainMenu.attention === 0
-          ? undefined
-          : domainMenu.attention === 1
-            ? '1 web address has no site of its own'
-            : `${domainMenu.attention} web addresses have no site of their own`,
+        warning:
+          domainMenu.attention === 0
+            ? undefined
+            : domainMenu.attention === 1
+              ? '1 domain has no route yet'
+              : `${domainMenu.attention} domains have no route yet`,
     },
     { key: 'profiles', label: 'Profiles & rules', icon: <IconGavel size={18} /> },
   ];
@@ -614,6 +645,7 @@ export function App({ themeId, onThemeChange }: AppProps) {
     { key: 'protection', label: 'Protection', icon: <IconShieldCog size={18} /> },
     { key: 'proxy', label: 'Proxy & identity', icon: <IconNetwork size={18} /> },
     { key: 'integrations', label: 'Integrations', icon: <IconPlugConnected size={18} /> },
+    ...(plugins.length > 0 ? [{ key: 'addons' as TabKey, label: 'Add-ons', icon: <IconPuzzle size={18} /> }] : []),
     { key: 'yaml', label: 'Raw YAML', icon: <IconCode size={18} /> },
   ];
 
@@ -631,12 +663,12 @@ export function App({ themeId, onThemeChange }: AppProps) {
             <Group gap={6} wrap="nowrap">
               {item.warning && (
                 <Tooltip label={item.warning} withArrow>
-                  <span role="img" aria-label={item.warning} style={{ display: 'flex', color: 'var(--mantine-color-orange-6)' }}>
+                  <span role="img" aria-label={item.warning} className="aegis-nav-warning">
                     <IconAlertTriangle size={15} />
                   </span>
                 </Tooltip>
               )}
-              <Badge size="xs" variant="light" color={item.badgeColor ?? 'indigo'}>
+              <Badge size="xs" variant="light" color={item.badgeColor ?? 'gray'}>
                 {item.badge}
               </Badge>
             </Group>
@@ -646,32 +678,32 @@ export function App({ themeId, onThemeChange }: AppProps) {
           setTab(item.key);
           close();
         }}
-        style={{ borderRadius: 'var(--mantine-radius-md)' }}
+        className="aegis-nav-link"
       />
     ));
 
   return (
     <AppShell
-      header={{ height: 58 }}
-      navbar={{ width: 244, breakpoint: 'sm', collapsed: { mobile: !opened } }}
+      header={{ height: 52 }}
+      navbar={{ width: 236, breakpoint: 'sm', collapsed: { mobile: !opened } }}
       padding="md"
     >
-      <AppShell.Header style={{ backgroundColor: 'var(--aegis-shell)' }}>
+      <AppShell.Header className="aegis-shell-surface">
         <Group h="100%" px="md" justify="space-between">
           <Group gap="sm">
             <Burger opened={opened} onClick={toggle} hiddenFrom="sm" size="sm" />
-            <AegisMark size={28} />
-            <Title order={4} visibleFrom="md">Aegis Console</Title>
+            <AegisMark size={24} />
+            <Title order={5} visibleFrom="md" className="aegis-brand-title">Aegis Console</Title>
             <InstanceLabel name={auth?.instance_name} env={auth?.instance_env} domains={domainMenu.names} host={window.location.host} />
             {status && (
               <>
                 <Badge color={status.ready ? 'teal' : 'red'} variant="dot" size="sm">
                   {status.ready ? 'Ready' : 'Draining'}
                 </Badge>
-                <Badge color={status.enforcement === 'enforce' ? 'indigo' : 'yellow'} variant="light" size="sm">
-                  {status.enforcement === 'shadow' ? 'watch only' : 'enforce'}
+                <Badge variant="default" size="sm">
+                  {status.enforcement === 'shadow' ? 'Watch only' : 'Enforce'}
                 </Badge>
-                <Badge color="gray" variant="outline" size="sm" visibleFrom="sm">
+                <Badge variant="default" size="sm" visibleFrom="sm">
                   {status.mode}
                 </Badge>
               </>
@@ -716,33 +748,47 @@ export function App({ themeId, onThemeChange }: AppProps) {
         </Group>
       </AppShell.Header>
 
-      <AppShell.Navbar p="xs" style={{ backgroundColor: 'var(--aegis-shell)' }}>
+      <AppShell.Navbar p="xs" className="aegis-shell-surface">
         <AppShell.Section grow component={ScrollArea}>
           <Stack gap={4}>
-            <Text size="xs" fw={700} tt="uppercase" c="dimmed" px="xs" py={4}>
+            <Box px="xs" py={4} className="aegis-eyebrow">
               Monitor
-            </Text>
+            </Box>
             {renderNav(monitorNav)}
 
             <Divider my="xs" />
 
-            <Text size="xs" fw={700} tt="uppercase" c="dimmed" px="xs" py={4}>
+            <Box px="xs" py={4} className="aegis-eyebrow">
               Domains &amp; routes
-            </Text>
+            </Box>
             {renderNav(sitesNav)}
 
             <Divider my="xs" />
 
-            <Text size="xs" fw={700} tt="uppercase" c="dimmed" px="xs" py={4}>
+            <Box px="xs" py={4} className="aegis-eyebrow">
               Node
-            </Text>
+            </Box>
             {renderNav(nodeNav)}
           </Stack>
         </AppShell.Section>
+        {status?.version && (
+          <AppShell.Section pt="xs" className="aegis-shell-footer">
+            <Group justify="space-between" px="xs" py={2}>
+              <Text size="xs" c="dimmed">
+                Aegis
+              </Text>
+              <Tooltip label={status.commit ? `Commit ${status.commit}` : status.version} withArrow>
+                <Text size="xs" ff="monospace" c="dimmed" data-testid="app-version">
+                  {status.version}
+                </Text>
+              </Tooltip>
+            </Group>
+          </AppShell.Section>
+        )}
       </AppShell.Navbar>
 
       <AppShell.Main>
-        <Box maw={1320} mx="auto">
+        <Box className={['overview', 'events', 'decisions', 'agents', 'domains', 'sites'].includes(tab) ? 'aegis-page-fluid' : 'aegis-page-wide'}>
           {connError && (
             <Alert color="red" mb="md" title="Control API connection issue">
               {connError}
@@ -787,6 +833,7 @@ export function App({ themeId, onThemeChange }: AppProps) {
               canWrite={canWrite}
               onQuickBan={handleQuickBan}
               onRuleAction={openRuleBuilder}
+              onThrottle={openThrottleModal}
               onTestRequest={openExplainWith}
               onOpenSite={openSite}
               onAddSiteForHost={addSiteForHost}
@@ -837,6 +884,7 @@ export function App({ themeId, onThemeChange }: AppProps) {
               onOpenSites={() => setTab('sites')}
               canWrite={canWrite}
               onRuleAction={openRuleBuilder}
+              onThrottle={openThrottleModal}
               onOpenBotSignatures={() => {
                 setProtectionTab('bots');
                 setTab('protection');
@@ -922,6 +970,15 @@ export function App({ themeId, onThemeChange }: AppProps) {
               }}
             />
           )}
+          {tab === 'addons' && plugins.length > 0 && (
+            <PluginsPage
+              plugins={plugins}
+              canWrite={canWrite}
+              readOnlyNote={isAdmin ? 'Changes from the Console are off: set server.admin.writable: true in aegis.yaml.' : 'Your signed-in role is read-only.'}
+              onRefresh={refreshPlugins}
+              onReplace={replacePlugin}
+            />
+          )}
           {tab === 'yaml' && (
             <ConfigPage
               cfg={liveCfg}
@@ -934,6 +991,12 @@ export function App({ themeId, onThemeChange }: AppProps) {
         </Box>
       </AppShell.Main>
       <PasskeysModal opened={passkeysOpen} onClose={closePasskeys} />
+      <ThrottleCrawlerModal
+        target={throttleTarget}
+        panel={throttlePanel}
+        onClose={() => setThrottleTarget(null)}
+        onSaved={replacePlugin}
+      />
     </AppShell>
   );
 }

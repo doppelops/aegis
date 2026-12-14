@@ -12,7 +12,7 @@ export function PageHeader({ title, description, rightSection }: PageHeaderProps
   return (
     <Group justify="space-between" align="flex-start" wrap="wrap" gap="sm">
       <div>
-        <Title order={2} lh={1.2}>
+        <Title order={2} size="h3" lh={1.25} className="aegis-page-title">
           {title}
         </Title>
         <Text size="sm" c="dimmed" mt={2}>
@@ -83,11 +83,11 @@ export function ConfigPageHeader({
             >
               <span>
                 <Button
-                  variant="light"
+                  variant="default"
                   size="sm"
                   loading={saving}
                   disabled={!canValidate}
-                  leftSection={<IconCheck size={16} />}
+                  leftSection={<IconCheck size={15} />}
                   onClick={onValidate}
                 >
                   Validate
@@ -102,10 +102,9 @@ export function ConfigPageHeader({
               <span>
                 <Button
                   size="sm"
-                  color="teal"
                   loading={saving}
                   disabled={!canApply}
-                  leftSection={<IconDeviceFloppy size={16} />}
+                  leftSection={<IconDeviceFloppy size={15} />}
                   onClick={onSave}
                 >
                   Save &amp; Apply

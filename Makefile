@@ -16,6 +16,7 @@ lint:
 # Chromium (CI does), or E2E_BROWSER_CHANNEL=chrome to use an installed Google Chrome instead.
 test-e2e:
 	CGO_ENABLED=0 go build -o bin/aegis ./cmd/aegis
+	CGO_ENABLED=0 go build -o bin/aegis-e2e-panels ./tests/e2e/panelplugin
 	CGO_ENABLED=0 go build -C ui/server -o ../../bin/aegis-ui .
 	test -d ui/node_modules || npm --prefix ui ci --ignore-scripts --no-audit --no-fund
 	npm --prefix ui run build

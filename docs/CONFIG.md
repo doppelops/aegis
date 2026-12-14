@@ -317,7 +317,7 @@ events:
     record:
       kinds: [request.denied, challenge.issued, challenge.solved, challenge.failed,
               token.binding_mismatch, token.replayed, verify.probe]   # the default: all but request.allowed
-      allowed_sample_percent: 1        # also keep 1% of allowed visits [0, 100]; not set: 1 for file, 100 for a database
+      allowed_sample_percent: 1        # sample % of routine allowed visits [0, 100]; agent/MCP, scored, watch-mode & tagged events are always kept; default: 1 for file, 100 for DB
   outputs:                             # optional copies of every event, one JSON object per line; none by default
     - type: stdout
     - type: file
@@ -329,9 +329,10 @@ events:
       scope: all                       # all (the default), web (no router logs) or ingested (router logs only)
 ```
 
-- **What `file` keeps:** every event kind listed in `record.kinds`, a share of allowed visits, and
-  per-minute counts of every event by kind and domain, so totals stay exact even though allowed visits
-  are sampled. The hostnames listed in your configuration are always counted by name. Because visitors
+- **What `file` keeps:** every event kind listed in `record.kinds`, every notable allowed visit (agent
+  protocols like MCP/A2A, scored requests, watch/shadow evaluations, and requests carrying notable
+  signal tags), a sampled share of routine allowed visits, and per-minute counts of every event by kind
+  and domain, so totals stay exact even though routine allowed visits are sampled. The hostnames listed in your configuration are always counted by name. Because visitors
   can make up `Host` values, at most 200 other domains are counted separately in one minute (imported
   events have their own 200); the rest are counted without a domain. 100,000 events take up to about 85 MB (measured with every field filled); the file stops growing once `keep` or
   `max_events` is reached because freed space is reused.

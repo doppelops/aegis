@@ -220,28 +220,34 @@ func countIngestedIPs(ctx context.Context, history engine.EventHistory, since, u
 	return len(ips), cut, nil
 }
 
-// allowedWeight is how many allowed visits each stored allowed event stands for: history may keep
-// only a sample of them. With a truncated read, only the minutes the events cover are compared.
+// allowedWeight is how many allowed visits each sampled allowed event stands for: history may keep
+// only a sample of routine allowed visits, while notable allowed visits (AlwaysRecordAllowed) are
+// stored 1-for-1 and weighted as 1. With a truncated read, only the minutes the events cover are compared.
 func allowedWeight(counts []engine.EventCount, events []engine.Event, truncated bool) float64 {
 	var from time.Time
 	if truncated && len(events) > 0 {
 		from = events[0].Timestamp.Truncate(time.Minute)
 	}
-	var total, stored float64
+	var total, alwaysStored, sampledStored float64
 	for _, c := range counts {
 		if c.Kind == engine.EventRequestAllowed && !c.Minute.Before(from) {
 			total += float64(c.Count)
 		}
 	}
 	for _, ev := range events {
-		if ev.Kind == engine.EventRequestAllowed {
-			stored++
+		if ev.Kind != engine.EventRequestAllowed {
+			continue
+		}
+		if engine.AlwaysRecordAllowed(ev) {
+			alwaysStored++
+		} else {
+			sampledStored++
 		}
 	}
-	if stored == 0 {
+	if sampledStored == 0 {
 		return 1
 	}
-	return max(1, total/stored)
+	return max(1, max(0, total-alwaysStored)/sampledStored)
 }
 
 type summaryBuilder struct {
@@ -352,7 +358,7 @@ func (b *summaryBuilder) tally(kind engine.EventKind, host string, at time.Time,
 // addEvent attributes one stored web event. countIt also adds it to the totals (no counts to use).
 func (b *summaryBuilder) addEvent(ev engine.Event, allowedWeight float64, countIt bool) {
 	weight := 1.0
-	if ev.Kind == engine.EventRequestAllowed {
+	if ev.Kind == engine.EventRequestAllowed && !engine.AlwaysRecordAllowed(ev) {
 		weight = allowedWeight
 	}
 	// A watch-only block (shadow mode) was let through, and is also recorded as an allowed visit. A

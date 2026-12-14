@@ -1,4 +1,4 @@
-import { Badge, Group, Stack, Tabs, Text } from '@mantine/core';
+import { Badge, Group, Tabs, Text } from '@mantine/core';
 import { IconBug, IconFlame, IconKey, IconRadar2, IconShieldCog, IconShieldLock } from '@tabler/icons-react';
 import { AegisConfig } from '../api/configTypes';
 import { ConfigPageHeader } from '../components/PageHeader';
@@ -48,10 +48,10 @@ export function ProtectionPage({
   const botEnabled = Boolean(draft.web_bot_auth?.enabled);
 
   return (
-    <Stack gap="md">
+    <div className="aegis-page">
       <ConfigPageHeader
         title="Protection"
-        description="Node-wide scoring, challenges, rate limits, IP lists, and signed bot verification shared across all sites."
+        description="Global scoring, challenges, rate limits, IP lists, traps, firewall, and bot signature settings shared across all routes."
         dirty={dirty}
         canApply={canApply}
         canValidate={isAdmin}
@@ -66,24 +66,24 @@ export function ProtectionPage({
           <Tabs.Tab value="scoring" leftSection={<IconShieldCog size={15} />}>
             <Group gap={6} wrap="nowrap">
               <span>Scoring &amp; challenges</span>
-              <Badge size="xs" variant="light" color={draft.server.enforcement === 'enforce' ? 'indigo' : 'yellow'}>
-                {draft.server.enforcement === 'shadow' ? 'watch' : 'enforce'}
+              <Badge size="xs" variant="light" color={draft.server.enforcement === 'enforce' ? 'teal' : 'blue'}>
+                {draft.server.enforcement === 'shadow' ? 'Watch only' : 'Enforce'}
               </Badge>
             </Group>
           </Tabs.Tab>
           <Tabs.Tab value="ratelimits" leftSection={<IconFlame size={15} />}>
             <Group gap={6} wrap="nowrap">
               <span>Rate limits</span>
-              <Badge size="xs" variant="light" color={draft.behavior?.enabled ? 'indigo' : 'gray'}>
-                {draft.behavior?.enabled ? bucketCount : 'off'}
+              <Badge size="xs" variant="default">
+                {draft.behavior?.enabled ? bucketCount : 'Off'}
               </Badge>
             </Group>
           </Tabs.Tab>
           <Tabs.Tab value="feeds" leftSection={<IconRadar2 size={15} />}>
             <Group gap={6} wrap="nowrap">
-              <span>IP lists &amp; crawlers</span>
+              <span>IP lists</span>
               {feedCount > 0 && (
-                <Badge size="xs" variant="light" color="indigo">
+                <Badge size="xs" variant="default">
                   {feedCount}
                 </Badge>
               )}
@@ -92,24 +92,24 @@ export function ProtectionPage({
           <Tabs.Tab value="traps" leftSection={<IconBug size={15} />}>
             <Group gap={6} wrap="nowrap">
               <span>Trap paths</span>
-              <Badge size="xs" variant="light" color={trapsEnabled ? 'teal' : 'gray'}>
-                {trapsEnabled ? 'on' : 'off'}
+              <Badge size="xs" variant="default">
+                {trapsEnabled ? 'On' : 'Off'}
               </Badge>
             </Group>
           </Tabs.Tab>
           <Tabs.Tab value="waf" leftSection={<IconShieldLock size={15} />}>
             <Group gap={6} wrap="nowrap">
               <span>Web firewall</span>
-              <Badge size="xs" variant="light" color={!wafEnabled ? 'gray' : wafMode === 'enforce' ? 'red' : 'yellow'}>
-                {!wafEnabled ? 'off' : wafMode}
+              <Badge size="xs" variant={wafEnabled ? 'light' : 'default'} color={!wafEnabled ? 'gray' : wafMode === 'enforce' ? 'teal' : 'blue'}>
+                {!wafEnabled ? 'Off' : wafMode === 'enforce' ? 'Enforce' : 'Watch only'}
               </Badge>
             </Group>
           </Tabs.Tab>
           <Tabs.Tab value="bots" leftSection={<IconKey size={15} />}>
             <Group gap={6} wrap="nowrap">
               <span>Bot signatures</span>
-              <Badge size="xs" variant="light" color={botEnabled ? 'teal' : 'gray'}>
-                {botEnabled ? 'on' : 'off'}
+              <Badge size="xs" variant="default">
+                {botEnabled ? 'On' : 'Off'}
               </Badge>
             </Group>
           </Tabs.Tab>
@@ -134,6 +134,6 @@ export function ProtectionPage({
           <BotAuthPanel draft={draft} onChange={onChange} />
         </Tabs.Panel>
       </Tabs>
-    </Stack>
+    </div>
   );
 }

@@ -289,6 +289,9 @@ func assertRBACMatrix(t *testing.T, srv *server, aliceCookie, bobCookie *http.Co
 		{http.MethodPost, "/api/v1/integrations/test", http.StatusForbidden, http.StatusOK},
 		{http.MethodPost, "/api/v1/events", http.StatusForbidden, http.StatusOK},
 		{http.MethodPost, "/api/v1/events/prune", http.StatusForbidden, http.StatusOK},
+		{http.MethodGet, "/api/v1/plugins", http.StatusOK, http.StatusOK},
+		{http.MethodPut, "/api/v1/plugins/test", http.StatusForbidden, http.StatusOK},
+		{http.MethodPost, "/api/v1/plugins/test/actions/run", http.StatusForbidden, http.StatusOK},
 	}
 	for _, tc := range rbacCases {
 		assertRoleStatus(t, srv, "bob", bobCookie, tc.method, tc.path, tc.bobCode)

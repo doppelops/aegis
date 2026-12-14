@@ -154,6 +154,7 @@ linters:
             - github.com/doppelops/aegis/internal/ingress/admin$
             - github.com/doppelops/aegis/internal/integrations/cloudflare$
             - github.com/doppelops/aegis/internal/domains$
+            - github.com/doppelops/aegis/pkg/plugin$ # plugin panel types (stdlib + pkg/engine only)
         internal-ingress-forwardauth:
           list-mode: strict
           files:

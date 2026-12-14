@@ -5,12 +5,10 @@ import {
   Badge,
   Box,
   Button,
-  Card,
   Code,
   Grid,
   Group,
   Loader,
-  Paper,
   Progress,
   SegmentedControl,
   SimpleGrid,
@@ -27,13 +25,11 @@ import {
   IconCloudComputing,
   IconCpu,
   IconFlame,
-  IconNetwork,
   IconPlus,
   IconRefresh,
   IconRobot,
   IconRouter,
   IconSettings,
-  IconShieldCheck,
   IconShieldLock,
   IconWorld,
 } from '@tabler/icons-react';
@@ -53,6 +49,7 @@ import {
 import { AegisConfig, RouteConfig } from '../api/configTypes';
 import { CatchAllNotice } from '../components/CatchAllNotice';
 import { PageHeader } from '../components/PageHeader';
+import { EmptyState, SectionCard, StatusBadge } from '../components/ui';
 import { MethodsBreakdown, ProtectionTimelineChart, TopCountriesChart } from '../components/ProtectionCharts';
 import { catchAllTrafficHits, isCatchAllHosts } from '../utils/catchAll';
 import { buildFallbackSummary } from '../utils/summaryFallback';
@@ -189,7 +186,7 @@ export function OverviewPage({
 
     const autoMode = config?.challenge?.automation?.mode ?? 'off';
     const interMode = config?.challenge?.interaction?.mode ?? 'off';
-    const asks = config?.challenge?.step_up?.first === 'code' ? 'Asks for a code' : 'Asks to hold';
+    const asks = config?.challenge?.step_up?.first === 'code' ? 'Step-up: Code' : 'Step-up: Hold';
     const wafEnabled = Boolean(config?.waf?.enabled);
     const wafMode = config?.waf?.mode === 'enforce' ? 'enforce' : 'observe';
     const trapsOn = Boolean(config?.traps?.enabled);
@@ -204,7 +201,7 @@ export function OverviewPage({
         id: 'pow',
         label: 'PoW Wall',
         state: enforceGlobal ? powLabel : `${powLabel} (watch)`,
-        color: enforceGlobal ? 'teal' : 'yellow',
+        color: enforceGlobal ? 'teal' : 'blue',
         tip: 'Proof-of-work challenge wall stopping non-browser and automated scrapers.',
         icon: <IconCpu size={14} />,
         onClick: openProt('scoring'),
@@ -213,7 +210,7 @@ export function OverviewPage({
         id: 'auto',
         label: 'Headless Check',
         state: autoMode === 'off' ? 'Off' : autoMode === 'enforce' && enforceGlobal ? 'Enforcing' : autoMode === 'step_up' && enforceGlobal ? asks : 'Observing',
-        color: autoMode === 'off' ? 'gray' : autoMode === 'enforce' && enforceGlobal ? 'teal' : autoMode === 'step_up' && enforceGlobal ? 'orange' : 'yellow',
+        color: autoMode === 'off' ? 'gray' : (autoMode === 'enforce' || autoMode === 'step_up') && enforceGlobal ? 'teal' : 'blue',
         tip: 'Detects Playwright, Puppeteer, and Selenium browsers during challenge verification.',
         icon: <IconRobot size={14} />,
         onClick: openProt('scoring'),
@@ -222,8 +219,8 @@ export function OverviewPage({
         id: 'interaction',
         label: 'Faked-input Check',
         state: interMode === 'off' ? 'Off' : interMode === 'step_up' && enforceGlobal ? asks : 'Observing',
-        color: interMode === 'off' ? 'gray' : interMode === 'step_up' && enforceGlobal ? 'orange' : 'yellow',
-        tip: 'Notices input a script faked on the challenge page (scripted events, robotic movement or timing). Observe counts it; Hold asks the visitor to press and hold a button (or type a code, if the first step is set to Code).',
+        color: interMode === 'off' ? 'gray' : interMode === 'step_up' && enforceGlobal ? 'teal' : 'blue',
+        tip: 'Detects scripted input, straight-line pointer paths, and machine-exact timing during proof-of-work.',
         icon: <IconRobot size={14} />,
         onClick: openProt('scoring'),
       },
@@ -231,7 +228,7 @@ export function OverviewPage({
         id: 'waf',
         label: 'Coraza WAF',
         state: !wafEnabled ? 'Off' : wafMode === 'enforce' && enforceGlobal ? 'Enforcing' : 'Observing',
-        color: !wafEnabled ? 'gray' : wafMode === 'enforce' && enforceGlobal ? 'teal' : 'yellow',
+        color: !wafEnabled ? 'gray' : wafMode === 'enforce' && enforceGlobal ? 'teal' : 'blue',
         tip: 'OWASP Core Rule Set inspection for SQLi, XSS, and RCE payloads.',
         icon: <IconShieldLock size={14} />,
         onClick: openProt('waf'),
@@ -240,7 +237,7 @@ export function OverviewPage({
         id: 'traps',
         label: 'Trap Paths',
         state: !trapsOn ? 'Off' : enforceGlobal ? trapsAction : 'Watch-only',
-        color: !trapsOn ? 'gray' : enforceGlobal ? 'teal' : 'yellow',
+        color: !trapsOn ? 'gray' : enforceGlobal ? 'teal' : 'blue',
         tip: 'Instant auto-ban or refusal for scanners hitting decoy WordPress or dotfile paths.',
         icon: <IconBug size={14} />,
         onClick: openProt('traps'),
@@ -258,7 +255,7 @@ export function OverviewPage({
         id: 'datacenter',
         label: 'Datacenter Intel',
         state: dcFeeds.length > 0 ? `${dcFeeds.length} feed(s)` : 'Off',
-        color: dcFeeds.length > 0 ? 'violet' : 'gray',
+        color: dcFeeds.length > 0 ? 'teal' : 'gray',
         tip: 'Identifies and scores traffic from cloud providers and hosting networks.',
         icon: <IconCloudComputing size={14} />,
         onClick: openProt('feeds'),
@@ -318,15 +315,15 @@ export function OverviewPage({
   const isStaleWindow = Boolean(summaryError && summary && !usingFallback && summaryWindow && summaryWindow !== windowPreset);
 
   return (
-    <Stack gap="md">
+      <div className="aegis-page">
       <PageHeader
-        title="Protection Monitor"
+        title="Overview"
         description={
           usingFallback
-            ? `Live situational awareness from buffered events (API ${caps?.api_version ?? 'v1'}).`
+            ? `Live traffic and defense summary from recent events (API ${caps?.api_version ?? 'v1'}).`
             : summaryError && !summary
-              ? `Live buffered events shown while the ${windowPreset} summary is unavailable.`
-              : `Real-time defense posture and threat breakdown across your routes (${displayedWindow} window).`
+              ? `Showing recent in-memory events while the ${windowPreset} summary is unavailable.`
+              : `Traffic, challenges, and blocks across all routes (${displayedWindow} window).`
         }
         rightSection={
           <Group gap="xs" wrap="wrap">
@@ -342,11 +339,11 @@ export function OverviewPage({
               ]}
             />
             <Tooltip label="Refresh summary" withArrow>
-              <ActionIcon variant="light" size="md" onClick={() => setTick((t) => t + 1)} aria-label="Refresh summary">
+              <ActionIcon variant="default" size="md" onClick={() => setTick((t) => t + 1)} aria-label="Refresh summary">
                 {summaryLoading ? <Loader size={14} /> : <IconRefresh size={15} />}
               </ActionIcon>
             </Tooltip>
-            <Button variant="light" size="xs" rightSection={<IconArrowRight size={14} />} onClick={() => onNavigate('explain')}>
+            <Button variant="default" size="xs" rightSection={<IconArrowRight size={14} />} onClick={() => onNavigate('explain')}>
               Test request
             </Button>
             <Button variant="filled" size="xs" rightSection={<IconArrowRight size={14} />} onClick={() => onNavigate('decisions')}>
@@ -356,98 +353,75 @@ export function OverviewPage({
         }
       />
 
-      {/* Active Shields Posture Strip */}
       {summaryError && (
         <Alert color="yellow" variant="light" py="xs">
           <Text size="xs">
             {isStaleWindow
-              ? `Could not load the ${windowPreset} protection summary (${summaryError}). Still showing the last ${summaryWindow} snapshot.`
+              ? `Could not load the ${windowPreset} summary (${summaryError}). Showing the last ${summaryWindow} snapshot.`
               : !summary
-                ? `Could not load the ${windowPreset} protection summary (${summaryError}). Showing buffered live events instead.`
-                : `Could not refresh the ${windowPreset} protection summary (${summaryError}). Showing the last ${displayedWindow} snapshot.`}
+                ? `Could not load the ${windowPreset} summary (${summaryError}). Showing buffered live events instead.`
+                : `Could not refresh the ${windowPreset} summary (${summaryError}). Showing the last ${displayedWindow} snapshot.`}
           </Text>
         </Alert>
       )}
-      <Card withBorder padding="sm">
-        <Group justify="space-between" align="center" gap="xs" mb="xs" wrap="wrap">
-          <Group gap={6}>
-            <IconShieldCheck size={16} color="var(--mantine-color-teal-5)" />
-            <Text size="xs" fw={700} tt="uppercase" c="dimmed">
-              Active defense posture
-            </Text>
-          </Group>
+      <SectionCard
+        title="Active protections"
+        rightSection={
           <Group gap="xs">
             <Badge size="xs" variant="dot" color={status?.ready ? 'teal' : 'red'}>
               {status ? (status.ready ? `Ready · ${formatUptime(status.uptime_seconds)}` : 'Draining') : 'Connecting'}
             </Badge>
-            <Badge size="xs" variant="light" color={status?.enforcement === 'shadow' ? 'yellow' : 'teal'}>
-              {status?.enforcement === 'shadow' ? 'Global watch-only' : 'Global enforce'}
-            </Badge>
+            <StatusBadge size="xs" tone={status?.enforcement === 'shadow' ? 'watch' : 'enforce'}>
+              {status?.enforcement === 'shadow' ? 'Global watch only' : 'Global enforce'}
+            </StatusBadge>
           </Group>
-        </Group>
+        }
+      >
         <Group gap="xs" wrap="wrap">
           {shields.map((sh) => (
             <Tooltip key={sh.id} label={`${sh.tip} Click to configure.`} withArrow>
-              <UnstyledButton onClick={sh.onClick}>
-                <Paper
-                  withBorder
-                  px="xs"
-                  py={5}
-                  radius="md"
-                  style={{ transition: 'border-color 120ms ease' }}
-                >
-                  <Group gap={6} wrap="nowrap">
-                    <Box c={sh.color === 'gray' ? 'dimmed' : `${sh.color}.5`} style={{ display: 'flex' }}>
-                      {sh.icon}
-                    </Box>
-                    <Text size="xs" fw={600}>
-                      {sh.label}
-                    </Text>
-                    <Badge size="xs" variant="light" color={sh.color}>
-                      {sh.state}
-                    </Badge>
-                  </Group>
-                </Paper>
+              <UnstyledButton onClick={sh.onClick} className="aegis-shield-pill">
+                <Box c={sh.color === 'gray' ? 'dimmed' : `${sh.color}.5`} className="aegis-icon-inline">
+                  {sh.icon}
+                </Box>
+                <Text size="xs" fw={600}>
+                  {sh.label}
+                </Text>
+                <Badge size="xs" variant="light" color={sh.color}>
+                  {sh.state}
+                </Badge>
               </UnstyledButton>
             </Tooltip>
           ))}
         </Group>
-      </Card>
+      </SectionCard>
 
       {/* Hero KPI Row */}
-      <SimpleGrid cols={{ base: 1, sm: 2, lg: 4 }} spacing="md">
-        <Card withBorder padding="md" style={{ cursor: 'pointer' }} onClick={() => drillEvents({ outcome: 'stopped' })} data-testid="card-stopped">
+      <SimpleGrid cols={{ base: 1, sm: 2, lg: 4 }} spacing="sm">
+        <div className="aegis-stat-cell aegis-stat-cell--interactive" onClick={() => drillEvents({ outcome: 'stopped' })} data-testid="card-stopped">
           <Group justify="space-between" align="center">
-            <Text size="xs" tt="uppercase" fw={700} c="dimmed">
-              Web threats stopped
-            </Text>
+            <span className="aegis-stat-label">Web threats stopped</span>
             <Badge color={webNeutralized > 0 ? 'red' : 'teal'} variant="light" size="xs">
               {mitigatedShare}% of web
             </Badge>
           </Group>
-          <Group align="baseline" gap="xs" mt="xs">
-            <Text size="28px" fw={800} lh={1}>
-              {webNeutralized.toLocaleString()}
-            </Text>
-            <Text size="xs" c="dimmed">
-              of {web.total.toLocaleString()} web reqs
-            </Text>
+          <Group align="baseline" gap="xs" mt={4}>
+            <Text className="aegis-stat-value">{webNeutralized.toLocaleString()}</Text>
+            <Text size="xs" c="dimmed">of {web.total.toLocaleString()} web reqs</Text>
           </Group>
-          <Text size="xs" c="dimmed" mt="xs">
+          <div className="aegis-stat-hint">
             {web.denied.toLocaleString()} blocked · {unpassedChallenges.toLocaleString()} bounced · {web.allowed.toLocaleString()} allowed
-          </Text>
-        </Card>
+          </div>
+        </div>
 
-        <Card withBorder padding="md" style={{ cursor: 'pointer' }} onClick={() => drillEvents({ outcome: 'challenged' })} data-testid="card-challenged">
+        <div className="aegis-stat-cell aegis-stat-cell--interactive" onClick={() => drillEvents({ outcome: 'challenged' })} data-testid="card-challenged">
           <Group justify="space-between" align="center">
-            <Text size="xs" tt="uppercase" fw={700} c="dimmed">
-              Challenge wall stop rate
-            </Text>
+            <span className="aegis-stat-label">Challenge wall stop rate</span>
             <Group gap={4} wrap="nowrap">
-              <Badge color="orange" variant="light" size="xs">
+              <Badge variant="default" size="xs">
                 {config?.challenge?.default_kind === 'pow-argon2id' ? 'Argon2id' : 'PoW'}
               </Badge>
-              <Tooltip label="Open Protection, Challenge wall" withArrow>
+              <Tooltip label="Open Protection → Scoring & challenges" withArrow>
                 <ActionIcon
                   size="xs"
                   variant="subtle"
@@ -462,42 +436,34 @@ export function OverviewPage({
               </Tooltip>
             </Group>
           </Group>
-          <Group align="baseline" gap="xs" mt="xs">
-            <Text size="28px" fw={800} lh={1}>
-              {challengeStopPct !== null ? `${challengeStopPct}%` : '—'}
-            </Text>
-            <Text size="xs" c="dimmed">
-              {web.challenged.toLocaleString()} issued
-            </Text>
+          <Group align="baseline" gap="xs" mt={4}>
+            <Text className="aegis-stat-value">{challengeStopPct !== null ? `${challengeStopPct}%` : '—'}</Text>
+            <Text size="xs" c="dimmed">{web.challenged.toLocaleString()} issued</Text>
           </Group>
-          <Progress.Root size={6} radius="xl" mt="xs">
-            <Progress.Section value={challengeStopPct ?? 0} color="orange" />
-            <Progress.Section value={challengeStopPct !== null ? 100 - challengeStopPct : 0} color="teal" />
+          <Progress.Root size={5} radius="xs" mt={4}>
+            <Progress.Section value={challengeStopPct ?? 0} color="teal" />
+            <Progress.Section value={challengeStopPct !== null ? 100 - challengeStopPct : 0} color="gray" />
           </Progress.Root>
           {web.challenged === 0 && (
-            <Text size="xs" c="orange" mt={6} data-testid="hint-headless">
-              Headless checks only run when a visitor solves a challenge: 0 runs so far because no challenges have fired yet.
-            </Text>
+            <div className="aegis-stat-hint" data-testid="hint-headless">
+              Browser checks run only when a challenge fires (0 issued in this window).
+            </div>
           )}
-          <Text size="xs" c="dimmed" mt={6}>
+          <div className="aegis-stat-hint">
             {web.challenge_solved.toLocaleString()} solved · {web.challenge_failed.toLocaleString()} failed · {web.replayed.toLocaleString()} replay
-          </Text>
-        </Card>
+          </div>
+        </div>
 
-        <Card withBorder padding="md" style={{ cursor: 'pointer' }} onClick={() => drillEvents({ datacenter: true })} data-testid="card-datacenter">
+        <div className="aegis-stat-cell aegis-stat-cell--interactive" onClick={() => drillEvents({ datacenter: true })} data-testid="card-datacenter">
           <Group justify="space-between" align="center">
-            <Text size="xs" tt="uppercase" fw={700} c="dimmed">
-              Datacenter &amp; cloud
-            </Text>
+            <span className="aegis-stat-label">Datacenter &amp; cloud</span>
             <Group gap={4} wrap="nowrap">
-              <Badge color="violet" variant="light" size="xs">
-                {dcTrafficPct}% share
-              </Badge>
-              <Tooltip label="Open Protection, IP lists & crawlers" withArrow>
+              <Badge variant="default" size="xs">{dcTrafficPct}% share</Badge>
+              <Tooltip label="Open Protection → IP lists" withArrow>
                 <ActionIcon
                   size="xs"
                   variant="subtle"
-                  aria-label="Open IP lists and crawlers settings"
+                  aria-label="Open IP lists settings"
                   onClick={(e) => {
                     e.stopPropagation();
                     openProtection('feeds');
@@ -508,21 +474,17 @@ export function OverviewPage({
               </Tooltip>
             </Group>
           </Group>
-          <Group align="baseline" gap="xs" mt="xs">
-            <Text size="28px" fw={800} lh={1}>
-              {web.datacenter_blocked.toLocaleString()}
-            </Text>
-            <Text size="xs" c="dimmed">
-              mitigated
-            </Text>
+          <Group align="baseline" gap="xs" mt={4}>
+            <Text className="aegis-stat-value">{web.datacenter_blocked.toLocaleString()}</Text>
+            <Text size="xs" c="dimmed">mitigated</Text>
           </Group>
           {web.datacenter_requests > 0 && web.datacenter_blocked === 0 && !datacenterActionOn && (
             <Text
               size="xs"
-              c="orange"
-              mt="xs"
+              c="blue"
+              mt={2}
               data-testid="hint-datacenter"
-              style={{ cursor: 'pointer', textDecoration: 'underline' }}
+              className="aegis-link-action"
               onClick={(e) => {
                 e.stopPropagation();
                 openProtection('feeds');
@@ -531,33 +493,25 @@ export function OverviewPage({
               Tagging only: switch Datacenter action to Challenge to stop cloud scrapers.
             </Text>
           )}
-          <Text size="xs" c="dimmed" mt="xs">
-            {web.datacenter_requests.toLocaleString()} datacenter visits seen · cloud &amp; hosting networks
-          </Text>
-        </Card>
+          <div className="aegis-stat-hint">
+            {web.datacenter_requests.toLocaleString()} cloud &amp; hosting visits seen
+          </div>
+        </div>
 
-        <Card withBorder padding="md" style={{ cursor: 'pointer' }} onClick={() => onNavigate('decisions')}>
+        <div className="aegis-stat-cell aegis-stat-cell--interactive" onClick={() => onNavigate('decisions')}>
           <Group justify="space-between" align="center">
-            <Text size="xs" tt="uppercase" fw={700} c="dimmed">
-              Active bans &amp; perimeter
-            </Text>
-            <Badge color={caps?.writable ? 'indigo' : 'gray'} variant="light" size="xs">
-              {status?.routes ?? 0} route(s)
-            </Badge>
+            <span className="aegis-stat-label">Active bans &amp; perimeter</span>
+            <Badge variant="default" size="xs">{status?.routes ?? 0} route(s)</Badge>
           </Group>
-          <Group align="baseline" gap="xs" mt="xs">
-            <Text size="28px" fw={800} lh={1}>
-              {decisions.length.toLocaleString()}
-            </Text>
-            <Text size="xs" c="dimmed">
-              active bans
-            </Text>
+          <Group align="baseline" gap="xs" mt={4}>
+            <Text className="aegis-stat-value">{decisions.length.toLocaleString()}</Text>
+            <Text size="xs" c="dimmed">active bans</Text>
           </Group>
-          <Text size="xs" c="dimmed" mt="xs">
+          <div className="aegis-stat-hint">
             {decisions.filter((d) => d.automated).length} auto · {decisions.filter((d) => !d.automated).length} manual
             {router.firewall_drops > 0 ? ` · ${router.firewall_drops.toLocaleString()} WAN drops` : ''}
-          </Text>
-        </Card>
+          </div>
+        </div>
       </SimpleGrid>
 
       <CatchAllNotice
@@ -566,212 +520,142 @@ export function OverviewPage({
         onReviewSites={() => onNavigate('sites')}
       />
 
-      {/* Main Analytics Row: Timeline + Blocked by Method */}
+      {/* Main Analytics Row */}
       <Grid gutter="md">
         <Grid.Col span={{ base: 12, lg: 8 }}>
-          <Card withBorder padding="md" h="100%">
-            <Stack gap="xs" h="100%">
-              <Group justify="space-between" align="center" wrap="wrap" gap="xs">
-                <div>
-                  <Text fw={600} size="sm">
-                    Traffic &amp; mitigation timeline
-                  </Text>
-                  <Text size="xs" c="dimmed">
-                    Web traffic decisions over the last {windowPreset}
-                    {effectiveSummary.truncated ? ' (capped at newest 50,000 events)' : ''}.
-                  </Text>
-                </div>
-                {router.firewall_drops > 0 && (
-                  <Switch
-                    size="xs"
-                    color="violet"
-                    label={`Overlay router drops (${router.firewall_drops.toLocaleString()})`}
-                    checked={showRouterSeries}
-                    onChange={(e) => setShowRouterSeries(e.currentTarget.checked)}
-                  />
-                )}
-              </Group>
-              <ProtectionTimelineChart
-                timeline={timeline}
-                showRouter={showRouterSeries}
-                multiDay={windowPreset === '7d'}
-                height={290}
-              />
-            </Stack>
-          </Card>
+          <SectionCard
+            title="Traffic & mitigation timeline"
+            description={`Web traffic decisions over the last ${windowPreset}${effectiveSummary.truncated ? ' (capped at newest 50,000 events)' : ''}.`}
+            rightSection={
+              router.firewall_drops > 0 ? (
+                <Switch
+                  size="xs"
+                  label={`Overlay router drops (${router.firewall_drops.toLocaleString()})`}
+                  checked={showRouterSeries}
+                  onChange={(e) => setShowRouterSeries(e.currentTarget.checked)}
+                />
+              ) : undefined
+            }
+          >
+            <ProtectionTimelineChart
+              timeline={timeline}
+              showRouter={showRouterSeries}
+              multiDay={windowPreset === '7d'}
+              height={290}
+            />
+          </SectionCard>
         </Grid.Col>
 
         <Grid.Col span={{ base: 12, lg: 4 }}>
-          <Card withBorder padding="md" h="100%">
-            <Stack gap="xs">
-              <div>
-                <Text fw={600} size="sm">
-                  Blocked by method
-                </Text>
-                <Text size="xs" c="dimmed">
-                  How Aegis stopped scrapers and attacks (excluding router drops).
-                </Text>
-              </div>
-              <MethodsBreakdown methods={methods} onSelectMethod={drillEvents} />
-            </Stack>
-          </Card>
+          <SectionCard title="Stopped by method" description="How Aegis stopped scrapers and attacks (excluding router drops).">
+            <MethodsBreakdown methods={methods} onSelectMethod={drillEvents} />
+          </SectionCard>
         </Grid.Col>
       </Grid>
 
-      {/* Network Intelligence Row: Top Offending ASNs + Countries / Router Perimeter */}
+      {/* Network Intelligence Row */}
       <Grid gutter="md">
         <Grid.Col span={{ base: 12, lg: 7 }}>
-          <Card withBorder padding="md" h="100%">
-            <Stack gap="sm">
-              <Group justify="space-between" align="center">
-                <Group gap={6}>
-                  <IconNetwork size={16} color="var(--mantine-color-indigo-4)" />
-                  <div>
-                    <Text fw={600} size="sm">
-                      Top offending networks (ASNs)
-                    </Text>
-                    <Text size="xs" c="dimmed">
-                      Networks generating the most blocks and challenges — click any row to inspect events.
-                    </Text>
-                  </div>
-                </Group>
-              </Group>
-
-              {topASNs.length === 0 ? (
-                <Text size="sm" c="dimmed" py="md">
-                  No ASN traffic recorded in this window yet.
-                </Text>
-              ) : (
-                <Table.ScrollContainer minWidth={480}>
-                  <Table striped highlightOnHover verticalSpacing={6} horizontalSpacing="xs">
-                    <Table.Thead>
-                      <Table.Tr>
-                        <Table.Th>Network</Table.Th>
-                        <Table.Th w={110}>Type</Table.Th>
-                        <Table.Th w={90} ta="right">
-                          Mitigated
-                        </Table.Th>
-                        <Table.Th w={110}>Block rate</Table.Th>
-                      </Table.Tr>
-                    </Table.Thead>
-                    <Table.Tbody>
-                      {topASNs.slice(0, 8).map((a) => {
-                        const mitigated = a.blocked + a.challenged;
-                        const rate = a.total > 0 ? Math.min(100, Math.round((mitigated / a.total) * 100)) : 0;
-                        return (
-                          <Table.Tr
-                            key={a.asn}
-                            style={{ cursor: 'pointer' }}
-                            onClick={() => drillEvents(`AS${a.asn}`)}
-                          >
-                            <Table.Td>
-                              <Group gap={6} wrap="nowrap">
-                                <Code fw={600}>AS{a.asn}</Code>
-                                <Text size="xs" truncate="end" maw={220} title={a.asn_org || ''}>
-                                  {a.asn_org || 'Unknown org'}
-                                </Text>
-                              </Group>
-                            </Table.Td>
-                            <Table.Td>
-                              {a.datacenter ? (
-                                <Badge size="xs" variant="light" color="violet">
-                                  Datacenter
-                                </Badge>
-                              ) : (
-                                <Badge size="xs" variant="light" color="gray">
-                                  Network
-                                </Badge>
-                              )}
-                            </Table.Td>
-                            <Table.Td ta="right">
-                              <Text size="xs" fw={700} ff="monospace">
-                                {mitigated.toLocaleString()} / {a.total.toLocaleString()}
+          <SectionCard
+            title="Top offending networks (ASNs)"
+            description="Networks generating the most blocks and challenges. Click any row to inspect events."
+            flush
+          >
+            {topASNs.length === 0 ? (
+              <EmptyState title="No network data in this window yet" />
+            ) : (
+              <div className="aegis-table-wrap">
+                <Table highlightOnHover>
+                  <Table.Thead>
+                    <Table.Tr>
+                      <Table.Th>Network</Table.Th>
+                      <Table.Th w={110}>Type</Table.Th>
+                      <Table.Th w={100} ta="right">Mitigated</Table.Th>
+                      <Table.Th w={120}>Stop rate</Table.Th>
+                    </Table.Tr>
+                  </Table.Thead>
+                  <Table.Tbody>
+                    {topASNs.slice(0, 8).map((a) => {
+                      const mitigated = a.blocked + a.challenged;
+                      const rate = a.total > 0 ? Math.min(100, Math.round((mitigated / a.total) * 100)) : 0;
+                      return (
+                        <Table.Tr key={a.asn} className="aegis-clickable-row" onClick={() => drillEvents(`AS${a.asn}`)}>
+                          <Table.Td>
+                            <Group gap={6} wrap="nowrap">
+                              <Code fw={600}>AS{a.asn}</Code>
+                              <Text size="xs" truncate="end" maw={220} title={a.asn_org || ''}>
+                                {a.asn_org || 'Unknown org'}
                               </Text>
-                            </Table.Td>
-                            <Table.Td>
-                              <Group gap={6} wrap="nowrap">
-                                <Progress value={rate} size={6} radius="xl" color={rate >= 80 ? 'red' : rate >= 40 ? 'orange' : 'teal'} style={{ flex: 1 }} />
-                                <Text size="xs" c="dimmed" w={32} ta="right" ff="monospace">
-                                  {rate}%
-                                </Text>
-                              </Group>
-                            </Table.Td>
-                          </Table.Tr>
-                        );
-                      })}
-                    </Table.Tbody>
-                  </Table>
-                </Table.ScrollContainer>
-              )}
-            </Stack>
-          </Card>
+                            </Group>
+                          </Table.Td>
+                          <Table.Td>
+                            <Badge size="xs" variant="default">
+                              {a.datacenter ? 'Datacenter' : 'Network'}
+                            </Badge>
+                          </Table.Td>
+                          <Table.Td ta="right">
+                            <Text size="xs" fw={600} ff="monospace">
+                              {mitigated.toLocaleString()} / {a.total.toLocaleString()}
+                            </Text>
+                          </Table.Td>
+                          <Table.Td>
+                            <Group gap={6} wrap="nowrap">
+                              <Progress value={rate} size={5} radius="xs" color={rate >= 80 ? 'red' : rate >= 40 ? 'yellow' : 'teal'} className="aegis-flex-fill" />
+                              <Text size="xs" c="dimmed" w={32} ta="right" ff="monospace">
+                                {rate}%
+                              </Text>
+                            </Group>
+                          </Table.Td>
+                        </Table.Tr>
+                      );
+                    })}
+                  </Table.Tbody>
+                </Table>
+              </div>
+            )}
+          </SectionCard>
         </Grid.Col>
 
         <Grid.Col span={{ base: 12, lg: 5 }}>
-          <Stack gap="md" h="100%">
-            <Card withBorder padding="md" style={{ flex: 1 }}>
-              <Stack gap="xs">
-                <div>
-                  <Text fw={600} size="sm">
-                    Top offending countries
-                  </Text>
-                  <Text size="xs" c="dimmed">
-                    Click a country bar to filter matching events.
-                  </Text>
-                </div>
-                <TopCountriesChart countries={topCountries} onSelectCountry={(cc) => drillEvents(`country:${cc}`)} height={210} />
-              </Stack>
-            </Card>
+          <Stack gap="md" className="aegis-full-height">
+            <SectionCard title="Top offending countries" description="Click any country bar to filter matching events.">
+              <TopCountriesChart countries={topCountries} onSelectCountry={(cc) => drillEvents(`country:${cc}`)} height={210} />
+            </SectionCard>
 
             {router.firewall_drops > 0 && (
-              <Card withBorder padding="sm" style={{ cursor: 'pointer' }} onClick={() => drillEvents('firewall.drop')}>
+              <div className="aegis-stat-cell aegis-stat-cell--interactive" onClick={() => drillEvents('firewall.drop')}>
                 <Group justify="space-between" align="center" wrap="nowrap">
                   <Group gap="sm" wrap="nowrap">
-                    <IconRouter size={20} color="var(--mantine-color-violet-4)" />
+                    <IconRouter size={18} color="var(--mantine-color-dimmed)" />
                     <div>
-                      <Text size="sm" fw={600}>
-                        Router perimeter (WAN drops)
-                      </Text>
-                      <Text size="xs" c="dimmed">
-                        Tracked separately from website protection so port scans don&apos;t distort site metrics.
-                      </Text>
+                      <Text size="sm" fw={600}>Router perimeter (WAN drops)</Text>
+                      <Text size="xs" c="dimmed">Tracked separately so port scans do not skew website stats.</Text>
                     </div>
                   </Group>
-                  <Stack gap={0} align="flex-end" style={{ flexShrink: 0 }}>
-                    <Text size="lg" fw={800} ff="monospace">
-                      {router.firewall_drops.toLocaleString()}
-                    </Text>
-                    <Text size="xs" c="dimmed">
-                      {router.unique_ips.toLocaleString()} scanner IPs
-                    </Text>
+                  <Stack gap={0} align="flex-end" className="aegis-no-shrink">
+                    <Text className="aegis-stat-value aegis-stat-value--sm">{router.firewall_drops.toLocaleString()}</Text>
+                    <Text size="xs" c="dimmed">{router.unique_ips.toLocaleString()} scanner IPs</Text>
                   </Stack>
                 </Group>
-              </Card>
+              </div>
             )}
           </Stack>
         </Grid.Col>
       </Grid>
 
       {(status?.unmatched?.requests ?? 0) > 0 && (
-        <Card withBorder padding="md">
-          <Group justify="space-between" align="flex-start" mb="xs" wrap="wrap">
-            <div>
-              <Text fw={600} size="sm">
-                Unmatched hostnames ({status?.unmatched?.requests} requests)
-              </Text>
-              <Text size="xs" c="dimmed">
-                These hosts reached Aegis with no matching site and returned 404. Click a host to add a site for it.
-              </Text>
-            </div>
-          </Group>
+        <SectionCard
+          title={`Unmatched hostnames (${status?.unmatched?.requests} requests)`}
+          description="Requests for these domains had no matching route and returned 404. Click a domain to create a route."
+        >
           <Group gap="xs">
             {status?.unmatched?.hosts.map((u) => (
-              <Tooltip key={u.host} label={`Last seen ${formatAge(u.last_request_at)}. Click to add site.`} withArrow>
+              <Tooltip key={u.host} label={`Last seen ${formatAge(u.last_request_at)}. Click to add route.`} withArrow>
                 <Badge
                   variant="light"
-                  color="orange"
+                  color="yellow"
                   leftSection={<IconPlus size={11} />}
-                  style={{ cursor: plainHostname(u.host) ? 'pointer' : 'default' }}
+                  className={plainHostname(u.host) ? 'aegis-clickable-row' : undefined}
                   onClick={() => plainHostname(u.host) && onAddSiteForHost(u.host)}
                 >
                   {u.host || '(no host)'} · {u.requests}
@@ -779,49 +663,31 @@ export function OverviewPage({
               </Tooltip>
             ))}
           </Group>
-        </Card>
+        </SectionCard>
       )}
 
       {siteActivity.length > 0 && (
-        <Card withBorder padding="md">
-          <Group justify="space-between" mb="sm">
-            <div>
-              <Text fw={600} size="sm">
-                Protected routes ({siteActivity.length})
-              </Text>
-              <Text size="xs" c="dimmed">
-                Click a site to inspect routing, WAF mode, and headers.
-              </Text>
-            </div>
+        <SectionCard
+          title={`Protected routes (${siteActivity.length})`}
+          description="Click any route to edit its upstream, mode, or firewall settings."
+          rightSection={
             <Button variant="subtle" size="xs" rightSection={<IconArrowRight size={14} />} onClick={() => onNavigate('sites')}>
               Manage routes
             </Button>
-          </Group>
+          }
+        >
           <SimpleGrid cols={{ base: 1, sm: 2, md: 4 }} spacing="sm">
             {siteActivity.map((s) => {
               const catchAll = isCatchAllHosts(s.hosts);
               return (
-                <Paper
-                  key={s.name}
-                  withBorder
-                  p="sm"
-                  radius="md"
-                  style={{ cursor: 'pointer' }}
-                  onClick={() => onOpenSite(s.name)}
-                >
+                <div key={s.name} className="aegis-route-tile" onClick={() => onOpenSite(s.name)}>
                   <Group justify="space-between" wrap="nowrap" gap="xs" mb={4}>
-                    <Text size="sm" fw={600} truncate="end">
-                      {s.name}
-                    </Text>
+                    <Text size="sm" fw={600} truncate="end">{s.name}</Text>
                     <Group gap={4} wrap="nowrap">
-                      {catchAll && (
-                        <Badge size="xs" variant="light" color="gray">
-                          catch-all
-                        </Badge>
-                      )}
-                      <Badge size="xs" variant="light" color={s.mode === 'shadow' ? 'gray' : 'teal'}>
-                        {s.mode === 'shadow' ? 'watch only' : 'enforce'}
-                      </Badge>
+                      {catchAll && <Badge size="xs" variant="default">catch-all</Badge>}
+                      <StatusBadge size="xs" tone={s.mode === 'shadow' ? 'watch' : 'enforce'}>
+                        {s.mode === 'shadow' ? 'Watch only' : 'Enforce'}
+                      </StatusBadge>
                     </Group>
                   </Group>
                   <Text size="xs" c="dimmed" truncate="end">
@@ -830,29 +696,27 @@ export function OverviewPage({
                   <Text size="xs" c="dimmed" mt={4}>
                     {s.requests} req · {s.last_request_at ? formatAge(s.last_request_at) : 'none since start'}
                   </Text>
-                </Paper>
+                </div>
               );
             })}
           </SimpleGrid>
-        </Card>
+        </SectionCard>
       )}
 
-      <Card withBorder padding="md">
-        <Group justify="space-between" mb="sm">
-          <Text fw={600} size="sm">
-            Latest live activity
-          </Text>
+      <SectionCard
+        title="Latest live activity"
+        rightSection={
           <Button variant="subtle" size="xs" rightSection={<IconArrowRight size={14} />} onClick={() => onNavigate('events')}>
             Open events
           </Button>
-        </Group>
+        }
+        flush
+      >
         {recent.length === 0 ? (
-          <Text size="sm" c="dimmed">
-            No events recorded yet. Send traffic through Aegis to see live decisions.
-          </Text>
+          <EmptyState title="No events recorded yet" description="Send traffic through Aegis to see live decisions here." />
         ) : (
-          <Table.ScrollContainer minWidth={720}>
-            <Table striped highlightOnHover verticalSpacing="xs">
+          <div className="aegis-table-wrap">
+            <Table highlightOnHover>
               <Table.Thead>
                 <Table.Tr>
                   <Table.Th>Time</Table.Th>
@@ -888,24 +752,14 @@ export function OverviewPage({
                     </Table.Td>
                     <Table.Td>
                       <Group gap={4} wrap="nowrap">
-                        <Text size="xs" ff="monospace">
-                          {ev.asn ? `AS${ev.asn}` : '-'}
-                        </Text>
+                        <Text size="xs" ff="monospace">{ev.asn ? `AS${ev.asn}` : '-'}</Text>
                         {ev.asn_org && (
                           <Text size="xs" c="dimmed" truncate="end" maw={110} title={ev.asn_org}>
                             {ev.asn_org}
                           </Text>
                         )}
-                        {ev.datacenter && (
-                          <Badge size="xs" variant="light" color="violet">
-                            DC
-                          </Badge>
-                        )}
-                        {ev.country && (
-                          <Text size="xs" c="dimmed">
-                            {ev.country}
-                          </Text>
-                        )}
+                        {ev.datacenter && <Badge size="xs" variant="default">DC</Badge>}
+                        {ev.country && <Text size="xs" c="dimmed">{ev.country}</Text>}
                       </Group>
                     </Table.Td>
                     <Table.Td>
@@ -918,9 +772,7 @@ export function OverviewPage({
                       )}
                     </Table.Td>
                     <Table.Td>
-                      <Text size="xs" fw={600}>
-                        {ev.score}
-                      </Text>
+                      <Text size="xs" fw={600}>{ev.score}</Text>
                     </Table.Td>
                     <Table.Td>
                       <Text size="xs" c="dimmed" truncate="end" maw={220} title={ev.reason || ''}>
@@ -931,9 +783,9 @@ export function OverviewPage({
                 ))}
               </Table.Tbody>
             </Table>
-          </Table.ScrollContainer>
+          </div>
         )}
-      </Card>
-    </Stack>
+      </SectionCard>
+      </div>
   );
 }

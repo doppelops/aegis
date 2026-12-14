@@ -2,13 +2,11 @@ import { useEffect, useState } from 'react';
 import {
   Alert,
   Badge,
-  Card,
   Code,
   Divider,
   Grid,
   Group,
   NumberInput,
-  Paper,
   Select,
   SimpleGrid,
   Stack,
@@ -20,6 +18,7 @@ import { IconLock } from '@tabler/icons-react';
 import { AegisConfig, ForwardAuthConfig, IdentityConfig } from '../api/configTypes';
 import { FieldLabel } from '../components/FieldLabel';
 import { ConfigPageHeader } from '../components/PageHeader';
+import { GroupHeading, SectionCard, StatusBadge } from '../components/ui';
 
 interface Props {
   draft: AegisConfig | null;
@@ -124,10 +123,10 @@ export function ProxyIdentityPage({
   };
 
   return (
-    <Stack gap="md">
+    <div className="aegis-page">
       <ConfigPageHeader
-        title="Proxy & Identity"
-        description="Which upstream proxies Aegis trusts and how it reads visitor IPs and metadata."
+        title="Proxy & identity"
+        description="Which upstream proxies Aegis trusts and how it reads visitor IPs, networks, and countries."
         dirty={dirty}
         canApply={canApply}
         canValidate={isAdmin}
@@ -138,14 +137,15 @@ export function ProxyIdentityPage({
       />
 
       {draft.server.mode !== 'proxy' && (
-        <Card withBorder padding="md">
+        <SectionCard
+          title="Forward-auth redirects"
+          description={
+            <>
+              Where browsers go to solve challenges in <Code>{draft.server.mode}</Code> mode.
+            </>
+          }
+        >
           <Stack gap="sm">
-            <div>
-              <Text fw={600}>Forward-auth redirects</Text>
-              <Text size="xs" c="dimmed">
-                Where browsers go to solve challenges in <Code>{draft.server.mode}</Code> mode.
-              </Text>
-            </div>
             <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="md">
               <TextInput
                 label={<FieldLabel label="Auth path" tip="Path your proxy calls to ask Aegis whether a request is allowed." />}
@@ -173,7 +173,7 @@ export function ProxyIdentityPage({
               label={
                 <FieldLabel
                   label="Allowed redirect hosts"
-                  tip="Hostnames browsers may return to after passing a challenge. Prevents open redirects. Separate multiple hosts with commas."
+                  tip="Hostnames browsers may return to after passing a challenge (prevents open redirects). Separate with commas."
                 />
               }
               placeholder="app.example.com, docs.example.com"
@@ -187,191 +187,163 @@ export function ProxyIdentityPage({
               }}
             />
           </Stack>
-        </Card>
+        </SectionCard>
       )}
 
-      <Card withBorder padding="md">
-        <Stack gap="md">
-          <div>
-            <Text fw={600}>Trusted proxies</Text>
-            <Text size="xs" c="dimmed">
-              Only proxies listed here can pass visitor IP and metadata headers. Headers from any other sender are stripped.
-            </Text>
-          </div>
-
-          <Grid gutter="md">
-            <Grid.Col span={{ base: 12, md: 7 }}>
-              <Textarea
-                label={
-                  <FieldLabel
-                    label="Proxy CIDRs"
-                    tip="IPs or subnets of proxies in front of Aegis, such as Cloudflare, nginx, or a load balancer. Enter one per line or separate with commas."
-                  />
-                }
-                placeholder={'127.0.0.1/32\n::1/128\n10.0.0.0/8'}
-                minRows={4}
-                autosize
-                styles={{ input: { fontFamily: 'var(--mantine-font-family-monospace)' } }}
-                value={trustedProxiesText}
-                onChange={(e) => {
-                  const raw = e.currentTarget.value;
-                  setTrustedProxiesText(raw);
-                  updateIdentity((i) => {
-                    i.trusted_proxies = splitLinesOrCommas(raw);
-                  });
-                }}
-              />
-            </Grid.Col>
-
-            <Grid.Col span={{ base: 12, md: 5 }}>
-              <Stack gap="sm">
-                <TextInput
-                  label={
-                    <FieldLabel
-                      label="Secret header"
-                      tip="Optional header a trusted proxy must send with a shared secret. Set trusted_secret_env or trusted_secret_file in aegis.yaml on the server to turn this on."
-                    />
-                  }
-                  placeholder="X-Edge-Secret"
-                  value={id.trusted_secret_header ?? ''}
-                  disabled={!secretRefKind}
-                  rightSectionWidth={96}
-                  rightSection={
-                    <Badge size="xs" variant="light" color={secretRefKind ? 'teal' : 'gray'}>
-                      {secretRefKind ? 'Active' : 'Server only'}
-                    </Badge>
-                  }
-                  onChange={(e) => {
-                    const v = e.currentTarget.value;
-                    updateIdentity((i) => {
-                      i.trusted_secret_header = v;
-                    });
-                  }}
+      <SectionCard
+        title="Trusted proxies"
+        description="Only proxies listed here can pass visitor IP and metadata headers. Headers from any other sender are stripped."
+      >
+        <Grid gutter="md">
+          <Grid.Col span={{ base: 12, md: 7 }}>
+            <Textarea
+              label={
+                <FieldLabel
+                  label="Proxy IPs / CIDRs"
+                  tip="IPs or subnets of proxies in front of Aegis (Cloudflare, nginx, load balancer). One per line or comma-separated."
                 />
+              }
+              placeholder={'127.0.0.1/32\n::1/128\n10.0.0.0/8'}
+              minRows={4}
+              autosize
+              styles={{ input: { fontFamily: 'var(--mantine-font-family-monospace)' } }}
+              value={trustedProxiesText}
+              onChange={(e) => {
+                const raw = e.currentTarget.value;
+                setTrustedProxiesText(raw);
+                updateIdentity((i) => {
+                  i.trusted_proxies = splitLinesOrCommas(raw);
+                });
+              }}
+            />
+          </Grid.Col>
 
-                {secretRefKind && (
-                  <Alert color="blue" variant="light" py="xs">
-                    <Text size="xs">
-                      Secret source: <Code>{secretRefKind}</Code>. Change or remove in <Code>aegis.yaml</Code> on the server.
-                    </Text>
-                  </Alert>
-                )}
-
-                <Paper withBorder p="xs" radius="md">
-                  <Group justify="space-between" align="center" gap="xs">
-                    <Text size="sm" fw={500}>
-                      <FieldLabel
-                        label="PROXY protocol v2"
-                        tip="Reads the client IP from a PROXY protocol v2 binary header sent by a trusted proxy. Change identity.proxy_protocol in aegis.yaml on the server and restart Aegis."
-                      />
-                    </Text>
-                    <Group gap="xs">
-                      <Badge size="xs" variant="light" color={id.proxy_protocol ? 'indigo' : 'gray'}>
-                        {id.proxy_protocol ? 'Enabled' : 'Disabled'}
-                      </Badge>
-                      <Text size="xs" c="dimmed">
-                        Restart only
-                      </Text>
-                    </Group>
-                  </Group>
-                </Paper>
-              </Stack>
-            </Grid.Col>
-          </Grid>
-        </Stack>
-      </Card>
-
-      <Card withBorder padding="md">
-        <Stack gap="md">
-          <div>
-            <Text fw={600}>Visitor IP &amp; subnets</Text>
-            <Text size="xs" c="dimmed">
-              How Aegis reads the visitor IP and groups nearby addresses for rate limits and prefix bans.
-            </Text>
-          </div>
-
-          <Grid gutter="md">
-            <Grid.Col span={{ base: 12, sm: 6 }}>
+          <Grid.Col span={{ base: 12, md: 5 }}>
+            <Stack gap="sm">
               <TextInput
                 label={
                   <FieldLabel
-                    label="Client IP headers"
-                    tip="Single-IP headers checked in order before X-Forwarded-For, such as CF-Connecting-IP or X-Real-IP. Separate multiple headers with commas."
+                    label="Shared secret header"
+                    tip="Optional header a trusted proxy must send with a shared secret. Set trusted_secret_env or trusted_secret_file in aegis.yaml."
                   />
                 }
-                placeholder="CF-Connecting-IP, X-Real-IP"
-                value={clientIPHeadersText}
+                placeholder="X-Edge-Secret"
+                value={id.trusted_secret_header ?? ''}
+                disabled={!secretRefKind}
+                rightSectionWidth={96}
+                rightSection={
+                  <Badge size="xs" variant={secretRefKind ? 'light' : 'default'} color={secretRefKind ? 'teal' : 'gray'}>
+                    {secretRefKind ? 'Active' : 'Server only'}
+                  </Badge>
+                }
                 onChange={(e) => {
-                  const raw = e.currentTarget.value;
-                  setClientIPHeadersText(raw);
+                  const v = e.currentTarget.value;
                   updateIdentity((i) => {
-                    i.client_ip_headers = splitLinesOrCommas(raw);
+                    i.trusted_secret_header = v;
                   });
                 }}
               />
-            </Grid.Col>
-            <Grid.Col span={{ base: 6, sm: 3 }}>
-              <NumberInput
-                label={
-                  <FieldLabel
-                    label="IPv4 subnet"
-                    tip="Groups IPv4 addresses into this CIDR prefix for rate limits and prefix bans. Default is /24."
-                  />
-                }
-                prefix="/"
-                min={8}
-                max={32}
-                allowDecimal={false}
-                value={id.ipv4_prefix_bits}
-                onChange={(v) =>
-                  typeof v === 'number' &&
-                  updateIdentity((i) => {
-                    i.ipv4_prefix_bits = v;
-                  })
-                }
-              />
-            </Grid.Col>
-            <Grid.Col span={{ base: 6, sm: 3 }}>
-              <NumberInput
-                label={
-                  <FieldLabel
-                    label="IPv6 subnet"
-                    tip="Groups IPv6 addresses into this CIDR prefix so /64 rotation cannot bypass limits. Default is /56, maximum /64."
-                  />
-                }
-                prefix="/"
-                min={16}
-                max={64}
-                allowDecimal={false}
-                value={id.ipv6_prefix_bits}
-                onChange={(v) =>
-                  typeof v === 'number' &&
-                  updateIdentity((i) => {
-                    i.ipv6_prefix_bits = v;
-                  })
-                }
-              />
-            </Grid.Col>
-          </Grid>
-        </Stack>
-      </Card>
 
-      <Card withBorder padding="md">
+              {secretRefKind && (
+                <Alert color="blue" variant="light" py="xs">
+                  <Text size="xs">
+                    Secret source: <Code>{secretRefKind}</Code>. Change or remove in <Code>aegis.yaml</Code> on the server.
+                  </Text>
+                </Alert>
+              )}
+
+              <div className="aegis-banner-row">
+                <Group justify="space-between" align="center" gap="xs">
+                  <Text size="sm" fw={500}>
+                    <FieldLabel
+                      label="PROXY protocol v2"
+                      tip="Reads client IP from a PROXY protocol v2 binary header. Set identity.proxy_protocol in aegis.yaml and restart."
+                    />
+                  </Text>
+                  <Group gap="xs">
+                    <StatusBadge size="xs" tone={id.proxy_protocol ? 'active' : 'off'}>
+                      {id.proxy_protocol ? 'On' : 'Off'}
+                    </StatusBadge>
+                    <Text size="xs" c="dimmed">
+                      Restart only
+                    </Text>
+                  </Group>
+                </Group>
+              </div>
+            </Stack>
+          </Grid.Col>
+        </Grid>
+      </SectionCard>
+
+      <SectionCard
+        title="Visitor IP & subnets"
+        description="How Aegis extracts the visitor IP and groups nearby addresses for rate limits and prefix bans."
+      >
+        <Grid gutter="md">
+          <Grid.Col span={{ base: 12, sm: 6 }}>
+            <TextInput
+              label={
+                <FieldLabel
+                  label="Client IP headers"
+                  tip="Single-IP headers checked in order before X-Forwarded-For (for example CF-Connecting-IP, X-Real-IP)."
+                />
+              }
+              placeholder="CF-Connecting-IP, X-Real-IP"
+              value={clientIPHeadersText}
+              onChange={(e) => {
+                const raw = e.currentTarget.value;
+                setClientIPHeadersText(raw);
+                updateIdentity((i) => {
+                  i.client_ip_headers = splitLinesOrCommas(raw);
+                });
+              }}
+            />
+          </Grid.Col>
+          <Grid.Col span={{ base: 6, sm: 3 }}>
+            <NumberInput
+              label={<FieldLabel label="IPv4 subnet" tip="Groups IPv4 addresses into this prefix for rate limits and prefix bans (default /24)." />}
+              prefix="/"
+              min={8}
+              max={32}
+              allowDecimal={false}
+              value={id.ipv4_prefix_bits}
+              onChange={(v) =>
+                typeof v === 'number' &&
+                updateIdentity((i) => {
+                  i.ipv4_prefix_bits = v;
+                })
+              }
+            />
+          </Grid.Col>
+          <Grid.Col span={{ base: 6, sm: 3 }}>
+            <NumberInput
+              label={<FieldLabel label="IPv6 subnet" tip="Groups IPv6 addresses into this prefix so /64 rotation cannot evade limits (default /56)." />}
+              prefix="/"
+              min={16}
+              max={64}
+              allowDecimal={false}
+              value={id.ipv6_prefix_bits}
+              onChange={(v) =>
+                typeof v === 'number' &&
+                updateIdentity((i) => {
+                  i.ipv6_prefix_bits = v;
+                })
+              }
+            />
+          </Grid.Col>
+        </Grid>
+      </SectionCard>
+
+      <SectionCard
+        title="Visitor network & country lookup"
+        description="Optional country, network (ASN), and TLS fingerprint metadata used in rules, charts, and event logs."
+      >
         <Stack gap="md">
-          <div>
-            <Text fw={600}>Visitor metadata</Text>
-            <Text size="xs" c="dimmed">
-              Optional country, ASN, and TLS fingerprint values used in policy rules and logs.
-            </Text>
-          </div>
-
           <Stack gap="xs">
-            <Text size="xs" fw={600} c="dimmed" tt="uppercase">
-              From proxy headers
-            </Text>
+            <GroupHeading>From proxy headers</GroupHeading>
             <SimpleGrid cols={{ base: 1, sm: 3 }} spacing="md">
               <TextInput
-                label={<FieldLabel label="Country header" tip="Header from a trusted proxy with a two-letter ISO country code." />}
+                label={<FieldLabel label="Country header" tip="Header from a trusted proxy with a two-letter country code." />}
                 placeholder="CF-IPCountry"
                 value={id.country_header ?? ''}
                 onChange={(e) => {
@@ -393,7 +365,7 @@ export function ProxyIdentityPage({
                 }}
               />
               <TextInput
-                label={<FieldLabel label="JA4 header" tip="TLS fingerprint header from a trusted proxy. Ignored when Aegis terminates TLS itself." />}
+                label={<FieldLabel label="JA4 header" tip="TLS fingerprint header from a trusted proxy. Ignored when Aegis terminates TLS." />}
                 placeholder="X-JA4"
                 value={id.ja4_header ?? ''}
                 onChange={(e) => {
@@ -410,21 +382,14 @@ export function ProxyIdentityPage({
 
           <Stack gap="xs">
             <div>
-              <Text size="xs" fw={600} c="dimmed" tt="uppercase">
-                Automatic IP databases (in memory, no files to manage)
-              </Text>
-              <Text size="xs" c="dimmed">
-                Aegis downloads the selected MMDB into memory and refreshes it daily. Used for both web visits and ingested router logs when no proxy header supplies ASN or country.
+              <GroupHeading>Automatic IP databases (in memory)</GroupHeading>
+              <Text size="xs" c="dimmed" mt={4}>
+                Downloads open GeoIP databases into memory and refreshes daily for both web traffic and router logs when no proxy header provides them.
               </Text>
             </div>
             <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="md">
               <Select
-                label={
-                  <FieldLabel
-                    label="Auto-fetched ASN database"
-                    tip="Downloads an open ASN MMDB into memory and refreshes it daily. No API key or file management needed."
-                  />
-                }
+                label={<FieldLabel label="Auto-fetched ASN database" tip="Refreshes daily in memory; no API key or local files required." />}
                 data={ASN_GEOIP_PRESETS}
                 value={id.geoip?.asn?.preset ?? ''}
                 disabled={Boolean(id.geoip_asn_mmdb || id.geoip?.asn?.url)}
@@ -439,22 +404,14 @@ export function ProxyIdentityPage({
                   const preset = val ?? '';
                   updateIdentity((i) => {
                     const nextGeo = { ...(i.geoip ?? {}) };
-                    if (preset) {
-                      nextGeo.asn = { ...(nextGeo.asn ?? {}), preset };
-                    } else {
-                      delete nextGeo.asn;
-                    }
+                    if (preset) nextGeo.asn = { ...(nextGeo.asn ?? {}), preset };
+                    else delete nextGeo.asn;
                     i.geoip = Object.keys(nextGeo).length > 0 ? nextGeo : undefined;
                   });
                 }}
               />
               <Select
-                label={
-                  <FieldLabel
-                    label="Auto-fetched Country database"
-                    tip="Downloads an open Country MMDB into memory and refreshes it daily. Useful for router logs and direct traffic without a proxy country header."
-                  />
-                }
+                label={<FieldLabel label="Auto-fetched Country database" tip="Refreshes daily in memory for direct traffic and router logs." />}
                 data={COUNTRY_GEOIP_PRESETS}
                 value={id.geoip?.country?.preset ?? ''}
                 disabled={Boolean(id.geoip_country_mmdb || id.geoip?.country?.url)}
@@ -469,11 +426,8 @@ export function ProxyIdentityPage({
                   const preset = val ?? '';
                   updateIdentity((i) => {
                     const nextGeo = { ...(i.geoip ?? {}) };
-                    if (preset) {
-                      nextGeo.country = { ...(nextGeo.country ?? {}), preset };
-                    } else {
-                      delete nextGeo.country;
-                    }
+                    if (preset) nextGeo.country = { ...(nextGeo.country ?? {}), preset };
+                    else delete nextGeo.country;
                     i.geoip = Object.keys(nextGeo).length > 0 ? nextGeo : undefined;
                   });
                 }}
@@ -484,31 +438,19 @@ export function ProxyIdentityPage({
           <Divider />
 
           <Stack gap="xs">
-            <Text size="xs" fw={600} c="dimmed" tt="uppercase">
-              From local GeoIP files (server-only)
-            </Text>
+            <GroupHeading>Local GeoIP files (server-only)</GroupHeading>
             <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="md">
               <TextInput
-                label={
-                  <FieldLabel
-                    label="Country database"
-                    tip="Path to a local MaxMind Country MMDB file used when no country header is sent."
-                  />
-                }
-                description="Change in aegis.yaml on the server"
+                label={<FieldLabel label="Country database" tip="Path to a local MaxMind Country MMDB file." />}
+                description="Change in aegis.yaml on the server."
                 placeholder="(not set)"
                 value={id.geoip_country_mmdb ?? ''}
                 disabled
                 rightSection={<IconLock size={14} />}
               />
               <TextInput
-                label={
-                  <FieldLabel
-                    label="ASN database"
-                    tip="Path to a local MaxMind ASN MMDB file used when no ASN header is sent."
-                  />
-                }
-                description="Change in aegis.yaml on the server"
+                label={<FieldLabel label="ASN database" tip="Path to a local MaxMind ASN MMDB file." />}
+                description="Change in aegis.yaml on the server."
                 placeholder="(not set)"
                 value={id.geoip_asn_mmdb ?? ''}
                 disabled
@@ -517,7 +459,7 @@ export function ProxyIdentityPage({
             </SimpleGrid>
           </Stack>
         </Stack>
-      </Card>
-    </Stack>
+      </SectionCard>
+    </div>
   );
 }

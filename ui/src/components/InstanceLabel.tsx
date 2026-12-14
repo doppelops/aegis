@@ -1,6 +1,6 @@
 import { Badge, Group, Stack, Text, Tooltip } from '@mantine/core';
 
-const ENV_COLORS: Record<string, string> = { prod: 'red', staging: 'orange', dev: 'blue', test: 'grape' };
+const ENV_COLORS: Record<string, string> = { prod: 'red', staging: 'yellow', dev: 'blue', test: 'gray' };
 
 /** What to call this Aegis: the operator's name for it, else its domains, else the address it is opened at. */
 export function instanceLabel(name: string | undefined, domains: string[] | undefined, host: string): string {
@@ -41,7 +41,7 @@ export function InstanceLabel({
   return (
     <Group gap={6} wrap="nowrap">
       {env && (
-        <Badge size="sm" color={ENV_COLORS[env] ?? 'gray'} variant="filled" tt="uppercase">
+        <Badge size="sm" color={ENV_COLORS[env] ?? 'gray'} variant="light" tt="uppercase">
           {env}
         </Badge>
       )}

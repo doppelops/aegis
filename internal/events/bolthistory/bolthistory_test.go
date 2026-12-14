@@ -35,7 +35,7 @@ func TestRecordPolicyCountsAndSurvivesReopen(t *testing.T) {
 	h := open(t, path, c, 1000)
 	var batch []engine.Event
 	for i := range 100 {
-		batch = append(batch, engine.Event{Kind: engine.EventRequestAllowed, Timestamp: t0.Add(time.Duration(i) * time.Second), Host: "Shop.example", Score: i})
+		batch = append(batch, engine.Event{Kind: engine.EventRequestAllowed, Timestamp: t0.Add(time.Duration(i) * time.Second), Host: "Shop.example"})
 	}
 	batch = append(batch,
 		engine.Event{Kind: engine.EventRequestDenied, Timestamp: t0.Add(10 * time.Minute), Host: "shop.example", Score: 500},
@@ -224,5 +224,41 @@ func checkFilter(t *testing.T, h *bolthistory.History, events []engine.Event, q 
 	}
 	if !slices.Equal(reasons, want) {
 		t.Errorf("%+v: returned %v, Matches says %v", q, reasons, want)
+	}
+}
+
+func TestNotableAllowedAlwaysRecorded(t *testing.T) {
+	h, err := bolthistory.Open(bolthistory.Options{
+		Path: filepath.Join(t.TempDir(), "events.db"), Keep: time.Hour, MaxEvents: 1000, Clock: &clock{t0}, AllowedSamplePercent: 0,
+		Kinds: []engine.EventKind{engine.EventRequestDenied},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = h.Close() }()
+	batch := []engine.Event{
+		{Kind: engine.EventRequestAllowed, Timestamp: t0, Protocol: "web", Path: "/plain"},
+		{Kind: engine.EventRequestAllowed, Timestamp: t0.Add(time.Second), Protocol: "web", Path: "/bot", Tags: []string{"feed:safelist", "crawler_verified:googlebot"}},
+		{Kind: engine.EventRequestAllowed, Timestamp: t0.Add(2 * time.Second), Protocol: "mcp", Path: "/mcp/search"},
+		{Kind: engine.EventRequestAllowed, Timestamp: t0.Add(3 * time.Second), Protocol: "a2a", Path: "/a2a"},
+		{Kind: engine.EventRequestAllowed, Timestamp: t0.Add(4 * time.Second), Protocol: "web", Path: "/scored", Score: 20},
+		{Kind: engine.EventRequestAllowed, Timestamp: t0.Add(5 * time.Second), Protocol: "web", Path: "/shadow", Mode: engine.ModeShadow},
+		{Kind: engine.EventRequestAllowed, Timestamp: t0.Add(6 * time.Second), Protocol: "web", Path: "/robots", Tags: []string{"robots:disallowed"}},
+		{Kind: engine.EventRequestAllowed, Timestamp: t0.Add(7 * time.Second), Protocol: "web", Path: "/paced", Tags: []string{"crawler_verified:applebot", "crawler_throttle:search"}},
+	}
+	if err := h.WriteBatch(context.Background(), batch); err != nil {
+		t.Fatal(err)
+	}
+	got, err := h.QueryEvents(context.Background(), engine.EventQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"/mcp/search", "/a2a", "/scored", "/shadow", "/robots", "/paced"}
+	var paths []string
+	for _, ev := range got {
+		paths = append(paths, ev.Path)
+	}
+	if !slices.Equal(paths, want) {
+		t.Fatalf("recorded paths = %v, want %v (plain & safelisted crawler visits stay sampled)", paths, want)
 	}
 }

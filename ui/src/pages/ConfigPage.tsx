@@ -1,9 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   Alert,
-  Badge,
   Button,
-  Card,
   CopyButton,
   Group,
   Stack,
@@ -15,6 +13,7 @@ import { IconCheck, IconCopy, IconRefresh, IconUpload } from '@tabler/icons-reac
 import { api, ValidateConfigResponse } from '../api/client';
 import { AegisConfig, configToYAML } from '../api/configTypes';
 import { PageHeader } from '../components/PageHeader';
+import { SectionCard, StatusBadge } from '../components/ui';
 
 interface Props {
   cfg: AegisConfig | null;
@@ -70,15 +69,15 @@ export function ConfigPage({ cfg, hasFormDraftChanges, configWritable, canValida
   };
 
   return (
-    <Stack gap="md">
+    <div className="aegis-page">
       <PageHeader
         title="Raw YAML"
-        description="Loaded from the live config. Secret sources, secret destinations, TLS files, and local file paths can only be changed in aegis.yaml on the server."
+        description="Edit the live configuration directly. Secrets, TLS files, and local file paths remain server-only in aegis.yaml."
         rightSection={
           <Group gap="xs">
-            <Badge color={configWritable ? 'teal' : 'gray'} variant="light">
+            <StatusBadge tone={configWritable ? 'active' : 'off'}>
               {configWritable ? 'Live apply enabled' : 'Dry-run only'}
-            </Badge>
+            </StatusBadge>
             <CopyButton value={yamlDraft}>
               {({ copied, copy }) => (
                 <Button size="xs" variant="default" leftSection={copied ? <IconCheck size={14} /> : <IconCopy size={14} />} onClick={copy}>
@@ -86,7 +85,7 @@ export function ConfigPage({ cfg, hasFormDraftChanges, configWritable, canValida
                 </Button>
               )}
             </CopyButton>
-            <Button size="xs" variant="light" leftSection={<IconRefresh size={14} />} onClick={() => void onReload()}>
+            <Button size="xs" variant="default" leftSection={<IconRefresh size={14} />} onClick={() => void onReload()}>
               Reset to live
             </Button>
           </Group>
@@ -95,11 +94,34 @@ export function ConfigPage({ cfg, hasFormDraftChanges, configWritable, canValida
 
       {hasFormDraftChanges && (
         <Alert color="yellow" variant="light" py="xs">
-          You have unsaved form changes on other tabs. This editor shows the active live config; applying here replaces it.
+          You have unsaved form changes on other pages. Applying YAML here replaces them with the text below.
         </Alert>
       )}
 
-      <Card withBorder padding="md">
+      <SectionCard
+        title="Live configuration (aegis.yaml)"
+        footer={
+          <>
+            <Text size="xs" c="dimmed">
+              Validate checks syntax and rules without reloading.
+            </Text>
+            <Group gap="xs">
+              <Button variant="default" size="xs" loading={validating} disabled={!canValidate || !yamlDraft.trim()} onClick={handleValidate}>
+                Validate
+              </Button>
+              <Button
+                size="xs"
+                leftSection={<IconUpload size={14} />}
+                loading={applying}
+                disabled={!configWritable || !yamlDraft.trim()}
+                onClick={handleApply}
+              >
+                Apply YAML
+              </Button>
+            </Group>
+          </>
+        }
+      >
         <Stack gap="sm">
           <Textarea
             minRows={20}
@@ -109,20 +131,6 @@ export function ConfigPage({ cfg, hasFormDraftChanges, configWritable, canValida
             value={yamlDraft}
             onChange={(e) => setYamlDraft(e.currentTarget.value)}
           />
-          <Group justify="flex-end">
-            <Button variant="light" loading={validating} disabled={!canValidate || !yamlDraft.trim()} onClick={handleValidate}>
-              Validate
-            </Button>
-            <Button
-              color="teal"
-              leftSection={<IconUpload size={14} />}
-              loading={applying}
-              disabled={!configWritable || !yamlDraft.trim()}
-              onClick={handleApply}
-            >
-              Apply YAML
-            </Button>
-          </Group>
           {validation && (
             <Alert
               color={!validation.valid ? 'red' : validation.warnings?.length ? 'yellow' : 'teal'}
@@ -144,7 +152,7 @@ export function ConfigPage({ cfg, hasFormDraftChanges, configWritable, canValida
             </Alert>
           )}
         </Stack>
-      </Card>
-    </Stack>
+      </SectionCard>
+    </div>
   );
 }

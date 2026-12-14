@@ -3,7 +3,6 @@ import {
   Alert,
   Badge,
   Button,
-  Card,
   Code,
   CopyButton,
   Divider,
@@ -30,6 +29,7 @@ import {
 } from '@tabler/icons-react';
 import { CloudflareExport, api, formatAge } from '../api/client';
 import { FieldLabel } from './FieldLabel';
+import { SectionCard } from './ui';
 
 const DEFAULT_LIST_NAME = 'aegis_blocklist';
 const LIST_NAME_RE = /^[a-z0-9_]{1,50}$/;
@@ -212,31 +212,28 @@ export function CloudflareExportPanel() {
     : 0;
 
   return (
-    <Card withBorder padding="md">
-      <Stack gap="md">
-        <Group justify="space-between" align="flex-start" wrap="wrap" gap="sm">
-          <div>
-            <Group gap="xs">
-              <Text fw={600}>Export for Cloudflare</Text>
-              <Badge size="xs" variant="light" color="indigo">
-                You review &amp; apply
-              </Badge>
-            </Group>
-            <Text size="xs" c="dimmed">
-              Prepares active bans in Cloudflare&apos;s IP list CSV and JSON formats plus custom rule expressions. Aegis never sends anything to Cloudflare.
-            </Text>
-          </div>
-          <Button
-            size="xs"
-            variant="light"
-            loading={loading}
-            disabled={!listNameValid}
-            leftSection={<IconRefresh size={14} />}
-            onClick={handleRefresh}
-          >
-            Refresh export
-          </Button>
+    <SectionCard
+      title={
+        <Group gap="xs">
+          <span>Export for Cloudflare</span>
+          <Badge size="xs" variant="default">You review &amp; apply</Badge>
         </Group>
+      }
+      description="Prepares active bans as Cloudflare IP list CSV/JSON and custom rule expressions. Aegis never writes to Cloudflare."
+      rightSection={
+        <Button
+          size="xs"
+          variant="default"
+          loading={loading}
+          disabled={!listNameValid}
+          leftSection={<IconRefresh size={14} />}
+          onClick={handleRefresh}
+        >
+          Refresh export
+        </Button>
+      }
+    >
+      <Stack gap="md">
 
         <Group gap="md" align="flex-end" wrap="wrap">
           <TextInput
@@ -300,7 +297,7 @@ export function CloudflareExportPanel() {
                       {data.items.length} IP / range item(s)
                     </Badge>
                     {(data.asns?.length ?? 0) > 0 && (
-                      <Badge size="sm" variant="light" color="orange">
+                      <Badge size="sm" variant="light" color="gray">
                         {data.asns!.length} ASN(s)
                       </Badge>
                     )}
@@ -372,7 +369,7 @@ export function CloudflareExportPanel() {
                     <Group gap={6} wrap="nowrap">
                       <span>Changes</span>
                       {diff && (
-                        <Badge size="xs" variant="light" color={changeCount > 0 ? 'orange' : 'teal'}>
+                        <Badge size="xs" variant="light" color={changeCount > 0 ? 'yellow' : 'teal'}>
                           {changeCount === 0 ? 'In sync' : `${changeCount}`}
                         </Badge>
                       )}
@@ -381,7 +378,7 @@ export function CloudflareExportPanel() {
                   <Tabs.Tab value="rules">
                     <Group gap={6} wrap="nowrap">
                       <span>Rules to paste</span>
-                      <Badge size="xs" variant="light" color="indigo">
+                      <Badge size="xs" variant="light" color="gray">
                         {rules.length}
                       </Badge>
                     </Group>
@@ -556,7 +553,7 @@ export function CloudflareExportPanel() {
                               <Text size="sm" fw={600}>
                                 {r.description}
                               </Text>
-                              <Badge size="xs" variant="light" color="orange">
+                              <Badge size="xs" variant="light" color="gray">
                                 Action: {r.action}
                               </Badge>
                             </Group>
@@ -678,6 +675,6 @@ export function CloudflareExportPanel() {
           )
         )}
       </Stack>
-    </Card>
+    </SectionCard>
   );
 }

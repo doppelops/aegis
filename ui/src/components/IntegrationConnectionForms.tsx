@@ -3,7 +3,6 @@ import {
   Alert,
   Badge,
   Button,
-  Card,
   Checkbox,
   Code,
   Group,
@@ -23,6 +22,7 @@ import { IconCheck, IconLock, IconPlugConnected } from '@tabler/icons-react';
 import { api } from '../api/client';
 import { AegisConfig, WebhookAlertConfig } from '../api/configTypes';
 import { FieldLabel } from './FieldLabel';
+import { SectionCard } from './ui';
 
 const ALERT_TRIGGER_OPTIONS = [
   { value: 'denial_spike', label: 'Denied & failed-challenge spikes' },
@@ -84,28 +84,47 @@ export function CloudflareConnectionCard({ live, canManage, dirty = false, onSav
   };
 
   return (
-    <Card withBorder padding="md">
-      <Stack gap="md">
-        <Group justify="space-between" align="center" wrap="wrap" gap="sm">
-          <div>
-            <Group gap="xs">
-              <Text fw={600}>Cloudflare connection</Text>
-              <Badge size="xs" variant="light" color={canManage ? 'teal' : 'gray'}>
-                {canManage ? 'Write-only token' : 'Server only'}
-              </Badge>
-            </Group>
-            <Text size="xs" c="dimmed">
-              Use a scoped read-only API token (Zone Read, optional Account Tunnel Read). API endpoint stays pinned to official Cloudflare.
-            </Text>
-          </div>
-          <Switch
-            label={<FieldLabel label="Enabled" tip="Enable read-only Cloudflare API checks and zone lookups." />}
-            checked={enabled}
-            disabled={!canManage}
-            onChange={(e) => setEnabled(e.currentTarget.checked)}
-          />
+    <SectionCard
+      title={
+        <Group gap="xs">
+          <span>Cloudflare credentials</span>
+          <Badge size="xs" variant={canManage ? 'light' : 'default'} color={canManage ? 'teal' : 'gray'}>
+            {canManage ? 'Write-only token' : 'Server only'}
+          </Badge>
         </Group>
-
+      }
+      description="Use a read-only API token (Zone Read, optional Account Tunnel Read). API requests stay pinned to official Cloudflare."
+      rightSection={
+        <Switch
+          label={enabled ? 'On' : 'Off'}
+          checked={enabled}
+          disabled={!canManage}
+          onChange={(e) => setEnabled(e.currentTarget.checked)}
+        />
+      }
+      footer={
+        canManage ? (
+          <>
+            {dirty ? (
+              <Text size="xs" c="yellow">
+                Save or discard your other unsaved changes above before updating this connection.
+              </Text>
+            ) : (
+              <span />
+            )}
+            <Group gap="xs">
+              <Button size="xs" variant="default" loading={saving} disabled={dirty} leftSection={<IconCheck size={14} />} onClick={() => void submit(false)}>
+                Save &amp; apply
+              </Button>
+              <Button size="xs" loading={saving} disabled={dirty} leftSection={<IconPlugConnected size={14} />} onClick={() => void submit(true)}>
+                Save &amp; test connection
+              </Button>
+            </Group>
+          </>
+        ) : undefined
+      }
+    >
+      <Stack gap="md">
         {err && (
           <Alert color="red" variant="light" py="xs">
             <Text size="xs">{err}</Text>
@@ -117,7 +136,7 @@ export function CloudflareConnectionCard({ live, canManage, dirty = false, onSav
             <PasswordInput
               label={
                 <Group gap={6}>
-                  <FieldLabel label="Read-only API token" tip="Stored write-only (0600) in Aegis's secrets folder; never returned over the API." />
+                  <FieldLabel label="Read-only API token" tip="Stored write-only (0600) on disk; never returned over the API." />
                   {hasSavedToken && !clearToken && (
                     <Badge size="xs" variant="light" color="teal">
                       Saved
@@ -144,7 +163,7 @@ export function CloudflareConnectionCard({ live, canManage, dirty = false, onSav
           </Stack>
 
           <TextInput
-            label={<FieldLabel label="API base URL" tip="Pinned to official Cloudflare API v4 so tokens can never be sent elsewhere." />}
+            label={<FieldLabel label="API base URL" tip="Pinned to official Cloudflare API v4 so tokens cannot be sent elsewhere." />}
             value={live?.api_base_url || 'https://api.cloudflare.com/client/v4'}
             disabled
             rightSection={<IconLock size={14} />}
@@ -158,28 +177,8 @@ export function CloudflareConnectionCard({ live, canManage, dirty = false, onSav
             onChange={(e) => setAccountID(e.currentTarget.value)}
           />
         </SimpleGrid>
-
-        {canManage && (
-          <Group justify="space-between" align="center" gap="xs" wrap="wrap">
-            {dirty ? (
-              <Text size="xs" c="yellow">
-                Apply or discard your other unsaved changes above before saving this connection.
-              </Text>
-            ) : (
-              <span />
-            )}
-            <Group gap="xs">
-              <Button size="xs" variant="default" loading={saving} disabled={dirty} leftSection={<IconCheck size={14} />} onClick={() => void submit(false)}>
-                Save &amp; apply
-              </Button>
-              <Button size="xs" loading={saving} disabled={dirty} leftSection={<IconPlugConnected size={14} />} onClick={() => void submit(true)}>
-                Save &amp; test connection
-              </Button>
-            </Group>
-          </Group>
-        )}
       </Stack>
-    </Card>
+    </SectionCard>
   );
 }
 

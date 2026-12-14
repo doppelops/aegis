@@ -2,6 +2,7 @@
 //   1. a tiny origin (HTML at /, a JSON-RPC answer at /mcp/search)
 //   2. the real ./bin/aegis with a NON-default profile ("mysite"), two local feeds and an MCP route
 //   3. the real ./bin/aegis-ui serving ui/dist in front of aegis's admin API
+//   4. ./bin/aegis-e2e-panels (Aegis with one demo plugin panel) and a second aegis-ui in front of it
 // State (ports, pids, temp dir) goes to .run/state.json for the tests; teardown kills the processes.
 import { ChildProcess, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -23,6 +24,9 @@ export interface State {
   proxyPort: number;
   adminPort: number;
   uiPort: number;
+  /** The Aegis with a demo plugin panel, and the Console in front of it. */
+  panelAdminPort: number;
+  panelUiPort: number;
   pids: number[];
   /** Private key (PEM) of the one signing bot the proxy trusts, so tests can sign real Web Bot Auth requests. */
   botKeyPem: string;
@@ -102,6 +106,22 @@ function aegisConfig(s: State): string {
   return JSON.stringify(cfg, null, 2);
 }
 
+// The plugin Aegis: one site, writable admin API, the hold step on.
+function panelConfig(s: State, proxyPort: number): string {
+  return JSON.stringify({
+    version: 1,
+    server: {
+      mode: 'proxy',
+      listen: `127.0.0.1:${proxyPort}`,
+      admin_listen: `127.0.0.1:${s.panelAdminPort}`,
+      admin: { writable: true, token_file: path.join(s.dir, 'admin.token') },
+      proxy: { routes: [{ name: 'panels', hosts: ['panels.test'], paths: ['/*'], upstream: `http://127.0.0.1:${s.originPort}` }] },
+    },
+    // Hold for flagged visitors, so the code step picker shows on Protection > Scoring & challenges.
+    challenge: { interaction: { mode: 'step_up' }, token: { signing_keys_file: path.join(s.dir, 'keys.json') } },
+  });
+}
+
 async function waitFor(url: string, what: string, ms = 20000): Promise<void> {
   const end = Date.now() + ms;
   let last = '';
@@ -126,14 +146,17 @@ function launch(cmd: string, args: string[], env: NodeJS.ProcessEnv, log: string
 export async function start(): Promise<void> {
   const aegis = path.join(repoRoot, 'bin', 'aegis');
   const ui = path.join(repoRoot, 'bin', 'aegis-ui');
+  const panels = path.join(repoRoot, 'bin', 'aegis-e2e-panels');
   const dist = path.join(repoRoot, 'ui', 'dist');
-  for (const f of [aegis, ui, path.join(dist, 'index.html')]) {
+  for (const f of [aegis, ui, panels, path.join(dist, 'index.html')]) {
     if (!fs.existsSync(f)) throw new Error(`${f} is missing: run "make test-e2e" (it builds aegis, aegis-ui and the console first)`);
   }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aegis-e2e-'));
-  const [originPort, proxyPort, adminPort, uiPort] = await Promise.all([freePort(), freePort(), freePort(), freePort()]);
+  const [originPort, proxyPort, adminPort, uiPort, panelProxyPort, panelAdminPort, panelUiPort] = await Promise.all(
+    Array.from({ length: 7 }, () => freePort()),
+  );
   const bot = crypto.generateKeyPairSync('ed25519');
-  const s: State = { dir, originPort, proxyPort, adminPort, uiPort, pids: [process.pid], botKeyPem: bot.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString() };
+  const s: State = { dir, originPort, proxyPort, adminPort, uiPort, panelAdminPort, panelUiPort, pids: [process.pid], botKeyPem: bot.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString() };
   const x = (bot.publicKey.export({ format: 'jwk' }) as { x: string }).x;
   fs.writeFileSync(path.join(dir, 'bot-jwks.json'), JSON.stringify({ keys: [{ kty: 'OKP', crv: 'Ed25519', x, use: 'sig', kid: BOT_KEY_ID }] }), { mode: 0o600 });
   const origin = await startOrigin(originPort);
@@ -148,16 +171,24 @@ export async function start(): Promise<void> {
   const check = spawnSync(aegis, ['validate', '--config', cfgPath], { encoding: 'utf8' });
   if (check.status !== 0) throw new Error(`the e2e config is invalid:\n${check.stdout}${check.stderr}`);
 
+  const panelCfg = path.join(dir, 'panels.yaml');
+  fs.writeFileSync(panelCfg, panelConfig(s, panelProxyPort), { mode: 0o600 });
+
   const a = launch(aegis, ['--config', cfgPath], {}, path.join(dir, 'aegis.log'));
   const u = launch(ui, ['--static-dir', dist], { AEGIS_UI_LISTEN: `127.0.0.1:${uiPort}`, AEGIS_TOKEN_FILE: path.join(dir, 'admin.token'), AEGIS_ADDR: `http://127.0.0.1:${adminPort}` }, path.join(dir, 'aegis-ui.log'));
-  s.pids.push(a.pid!, u.pid!);
+  const pa = launch(panels, ['--config', panelCfg], {}, path.join(dir, 'aegis-panels.log'));
+  const pu = launch(ui, ['--static-dir', dist], { AEGIS_UI_LISTEN: `127.0.0.1:${panelUiPort}`, AEGIS_TOKEN_FILE: path.join(dir, 'admin.token'), AEGIS_ADDR: `http://127.0.0.1:${panelAdminPort}` }, path.join(dir, 'aegis-ui-panels.log'));
+  s.pids.push(a.pid!, u.pid!, pa.pid!, pu.pid!);
   fs.mkdirSync(path.dirname(stateFile), { recursive: true });
   fs.writeFileSync(stateFile, JSON.stringify(s));
   try {
     await waitFor(`http://127.0.0.1:${adminPort}/readyz`, 'aegis');
     await waitFor(`http://127.0.0.1:${uiPort}/`, 'aegis-ui');
+    await waitFor(`http://127.0.0.1:${panelAdminPort}/readyz`, 'aegis-e2e-panels');
+    await waitFor(`http://127.0.0.1:${panelUiPort}/`, 'aegis-ui (panels)');
   } catch (e) {
-    throw new Error(`${e}\n--- aegis.log ---\n${tail(path.join(dir, 'aegis.log'))}\n--- aegis-ui.log ---\n${tail(path.join(dir, 'aegis-ui.log'))}`);
+    const logs = ['aegis.log', 'aegis-ui.log', 'aegis-panels.log', 'aegis-ui-panels.log'].map((f) => `--- ${f} ---\n${tail(path.join(dir, f))}`);
+    throw new Error(`${e}\n${logs.join('\n')}`);
   }
 }
 

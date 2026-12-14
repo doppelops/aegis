@@ -141,6 +141,21 @@ components:
         api_version:
           const: v1
           type: string
+        code_steps:
+          description: 'Code steps challenge.step_up.code accepts: digits first, then by id'
+          items:
+            properties:
+              id:
+                type: string
+              label:
+                type: string
+              summary:
+                type: string
+            required:
+              - id
+              - label
+            type: object
+          type: array
         config_writable:
           type: boolean
         endpoints:
@@ -549,6 +564,127 @@ components:
       required:
         - cloudflare
       type: object
+    PluginPanel:
+      properties:
+        actions:
+          items:
+            properties:
+              confirm:
+                type: string
+              help:
+                type: string
+              id:
+                type: string
+              label:
+                type: string
+            required:
+              - id
+              - label
+            type: object
+          type: array
+        badge:
+          type: string
+        category:
+          enum:
+            - system
+            - protection
+            - integrations
+          type: string
+        fields:
+          items:
+            properties:
+              group:
+                type: string
+              help:
+                type: string
+              key:
+                type: string
+              kind:
+                enum:
+                  - mode
+                  - bool
+                  - int
+                  - select
+                  - string
+                  - multi_select
+                  - string_list
+                type: string
+              label:
+                type: string
+              max:
+                type: integer
+              min:
+                type: integer
+              options:
+                items:
+                  properties:
+                    label:
+                      type: string
+                    value:
+                      type: string
+                  required:
+                    - value
+                    - label
+                  type: object
+                type: array
+              read_only:
+                type: boolean
+              unit:
+                type: string
+              value:
+                description: 'mode: off, observe or enforce; bool; int; select: an option value; string; multi_select: a list of option values; string_list: a list of texts'
+            required:
+              - key
+              - label
+              - kind
+              - value
+            type: object
+          type: array
+        id:
+          type: string
+        metrics:
+          items:
+            properties:
+              detail:
+                type: string
+              label:
+                type: string
+              value:
+                type: string
+            required:
+              - label
+              - value
+            type: object
+          type: array
+        order:
+          type: integer
+        read_only_reason:
+          type: string
+        status:
+          enum:
+            - ok
+            - observe
+            - "off"
+            - warn
+            - error
+          type: string
+        summary:
+          type: string
+        title:
+          type: string
+        writable:
+          type: boolean
+      required:
+        - id
+        - title
+        - category
+        - order
+        - status
+        - metrics
+        - fields
+        - actions
+        - writable
+      type: object
     ProbeStatus:
       properties:
         status:
@@ -664,6 +800,8 @@ components:
       type: object
     Status:
       properties:
+        commit:
+          type: string
         enforcement:
           type: string
         integrations:
@@ -692,6 +830,8 @@ components:
           type: object
         uptime_seconds:
           type: integer
+        version:
+          type: string
       required:
         - ready
         - mode
@@ -1819,6 +1959,152 @@ paths:
                 $ref: '#/components/schemas/Error'
           description: Another test is running
       summary: Run a read-only connection test against the Cloudflare API
+  /api/v1/plugins:
+    get:
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                properties:
+                  plugins:
+                    items:
+                      $ref: '#/components/schemas/PluginPanel'
+                    type: array
+                required:
+                  - plugins
+                type: object
+          description: Panels (an empty list when no plugin has one)
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unauthorized
+      summary: 'The plugins'' Console panels: status, counters, settings and actions, by category (system, protection, integrations), then order, then id'
+  /api/v1/plugins/{id}:
+    put:
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            pattern: ^[a-z0-9][a-z0-9_-]{0,31}$
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              additionalProperties: false
+              properties:
+                values:
+                  description: Field key to new value (<= 64 KiB)
+                  minProperties: 1
+                  type: object
+              required:
+                - values
+              type: object
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PluginPanel'
+          description: The panel after the change
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Invalid value
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Writes disabled or the panel is read-only
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: No such panel
+        "504":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: The plugin did not answer in time
+      summary: 'Change a panel''s settings (requires writable: true). Only fields the panel lists as changeable, each checked against its kind.'
+  /api/v1/plugins/{id}/actions/{action}:
+    post:
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            pattern: ^[a-z0-9][a-z0-9_-]{0,31}$
+            type: string
+        - in: path
+          name: action
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                properties:
+                  message:
+                    type: string
+                  ok:
+                    type: boolean
+                  state:
+                    $ref: '#/components/schemas/PluginPanel'
+                required:
+                  - ok
+                  - message
+                type: object
+          description: What the action did
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Refused
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Writes disabled
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: No such panel or action
+        "504":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: The plugin did not answer in time
+      summary: 'Run one of a panel''s actions (requires writable: true)'
   /api/v1/status:
     get:
       responses:

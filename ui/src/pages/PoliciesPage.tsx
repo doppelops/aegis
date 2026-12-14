@@ -4,14 +4,11 @@ import {
   Alert,
   Badge,
   Button,
-  Card,
   Code,
   Group,
   Modal,
-  Paper,
   SegmentedControl,
   Select,
-  SimpleGrid,
   Stack,
   Switch,
   Table,
@@ -32,6 +29,7 @@ import { FieldLabel } from '../components/FieldLabel';
 import { RuleBuilderModal, RuleModalStart } from '../components/RuleBuilderModal';
 import type { RuleDraft } from '../utils/ruleBuilder';
 import { ConfigPageHeader } from '../components/PageHeader';
+import { EmptyState, SectionCard, SettingRow, StatusBadge } from '../components/ui';
 
 interface Props {
   draft: AegisConfig | null;
@@ -202,10 +200,10 @@ export function PoliciesPage({
         : 'Delete this profile.';
 
   return (
-    <Stack gap="md">
+    <div className="aegis-page">
       <ConfigPageHeader
-        title="Profiles & Rules"
-        description="Reusable preset and rule sets attached to one or more sites."
+        title="Profiles & rules"
+        description="Reusable preset and rule sets assigned to one or more routes."
         dirty={dirty}
         canApply={canApply}
         canValidate={isAdmin}
@@ -215,12 +213,15 @@ export function PoliciesPage({
         onDiscard={onDiscard}
       />
 
-      <Card withBorder padding="md">
+      <SectionCard
+        title="Profile settings"
+        description="Pick a profile to edit its mode, presets, and custom rules."
+      >
         <Stack gap="md">
           <Group justify="space-between" align="flex-end" wrap="wrap" gap="sm">
             <Group gap="xs" align="flex-end" wrap="wrap">
               <Select
-                label={<FieldLabel label="Active profile" tip="Choose a policy profile to view or edit." />}
+                label={<FieldLabel label="Active profile" tip="Choose a profile to view or edit." />}
                 data={profileNames}
                 value={profileName}
                 allowDeselect={false}
@@ -228,7 +229,7 @@ export function PoliciesPage({
                 w={220}
               />
               <Button
-                variant="light"
+                variant="default"
                 size="sm"
                 leftSection={<IconPlus size={14} />}
                 onClick={() => {
@@ -259,7 +260,7 @@ export function PoliciesPage({
               <Text size="xs" fw={500} mb={4}>
                 <FieldLabel
                   label="Profile mode"
-                  tip="Overrides global mode for sites using this profile, unless the site itself sets a mode."
+                  tip="Overrides global enforcement for routes using this profile, unless a route sets its own mode."
                 />
               </Text>
               <SegmentedControl
@@ -280,10 +281,10 @@ export function PoliciesPage({
             </div>
           </Group>
 
-          <Paper withBorder p="xs" radius="md">
+          <div className="aegis-banner-row">
             <Group gap="xs" align="center" wrap="wrap">
               <Text size="xs" c="dimmed">
-                Assigned sites:
+                Assigned routes:
               </Text>
               {sitesUsingProfile.length === 0 ? (
                 <Text size="xs" c="dimmed">
@@ -294,9 +295,8 @@ export function PoliciesPage({
                   <Badge
                     key={s.name}
                     size="sm"
-                    variant="light"
-                    color="indigo"
-                    style={{ cursor: 'pointer' }}
+                    variant="default"
+                    className="aegis-clickable-row"
                     onClick={() => onOpenSite(s.name)}
                   >
                     {s.name}
@@ -304,66 +304,60 @@ export function PoliciesPage({
                 ))
               )}
             </Group>
-          </Paper>
-        </Stack>
-      </Card>
-
-      <Card withBorder padding="md">
-        <Stack gap="sm">
-          <div>
-            <Text fw={600}>Starter presets</Text>
-            <Text size="xs" c="dimmed">
-              Built-in rule bundles for <Code>{profileName}</Code>. Custom rules run before presets.
-            </Text>
           </div>
-          <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm">
-            {STARTER_PRESETS.map((p) => (
-              <Paper key={p.id} withBorder p="sm" radius="md">
-                <Group justify="space-between" wrap="nowrap" gap="sm">
-                  <div>
-                    <Text size="sm" fw={600}>
-                      {p.label}
-                    </Text>
-                    <Text size="xs" c="dimmed">
-                      {p.desc}
-                    </Text>
-                  </div>
-                  <Switch
-                    checked={activePresets.includes(p.id)}
-                    onChange={(e) => togglePreset(p.id, e.currentTarget.checked)}
-                  />
-                </Group>
-              </Paper>
-            ))}
-          </SimpleGrid>
         </Stack>
-      </Card>
+      </SectionCard>
 
-      <Card withBorder padding="md">
-        <Group justify="space-between" align="flex-start" mb="sm" wrap="wrap">
-          <div>
-            <Text fw={600}>Custom rules</Text>
-            <Text size="xs" c="dimmed">
-              Checked in order. The first matching allow or deny rule stops evaluation; weight rules add to the running score.
-            </Text>
-          </div>
+      <SectionCard
+        title="Starter rule presets"
+        description={
+          <>
+            Built-in rule bundles for <Code>{profileName}</Code>. Custom rules below run before presets.
+          </>
+        }
+      >
+        <div className="aegis-setting-list">
+          {STARTER_PRESETS.map((p) => (
+            <SettingRow
+              key={p.id}
+              label={p.label}
+              description={p.desc}
+              control={
+                <Switch
+                  aria-label={p.label}
+                  checked={activePresets.includes(p.id)}
+                  onChange={(e) => togglePreset(p.id, e.currentTarget.checked)}
+                />
+              }
+            />
+          ))}
+        </div>
+      </SectionCard>
+
+      <SectionCard
+        title="Custom rules"
+        description="Checked top to bottom. The first matching allow or block rule stops evaluation; score rules add points."
+        rightSection={
           <Button size="xs" leftSection={<IconPlus size={14} />} onClick={openAdd}>
             Add rule
           </Button>
-        </Group>
+        }
+        flush
+      >
         {rules.length === 0 ? (
-          <Text size="sm" c="dimmed">
-            No custom rules in <Code>{profileName}</Code>.
-          </Text>
+          <EmptyState
+            title={`No custom rules in ${profileName}`}
+            description="Add a rule to allow, challenge, block, or score requests by path, IP list, network, or User-Agent."
+          />
         ) : (
-          <Table.ScrollContainer minWidth={720}>
-            <Table striped highlightOnHover verticalSpacing="xs">
+          <div className="aegis-table-wrap">
+            <Table highlightOnHover>
               <Table.Thead>
                 <Table.Tr>
                   <Table.Th w={36}>#</Table.Th>
                   <Table.Th>Rule</Table.Th>
-                  <Table.Th>Effect</Table.Th>
-                  <Table.Th>Matchers</Table.Th>
+                  <Table.Th>Action</Table.Th>
+                  <Table.Th>Conditions</Table.Th>
                   <Table.Th w={130}>Actions</Table.Th>
                 </Table.Tr>
               </Table.Thead>
@@ -381,18 +375,21 @@ export function PoliciesPage({
                     <Table.Td>
                       <Group gap={4}>
                         {r.action ? (
-                          <Badge color={r.action === 'allow' ? 'teal' : r.action === 'deny' ? 'red' : 'blue'} variant="light">
-                            {r.action}
-                          </Badge>
+                          <StatusBadge
+                            size="xs"
+                            tone={r.action === 'allow' ? 'allow' : r.action === 'deny' ? 'block' : 'challenge'}
+                          >
+                            {r.action === 'allow' ? 'Allow' : r.action === 'deny' ? 'Block (403)' : 'Challenge'}
+                          </StatusBadge>
                         ) : (
-                          <Badge color={(r.weight ?? 0) > 0 ? 'orange' : 'teal'} variant="light">
+                          <Badge size="xs" variant="default">
                             score {(r.weight ?? 0) > 0 ? `+${r.weight}` : r.weight}
                           </Badge>
                         )}
                         {r.mode && (
-                          <Badge size="xs" color={r.mode === 'shadow' ? 'gray' : 'indigo'} variant="outline">
-                            {r.mode === 'shadow' ? 'watch only' : 'enforce'}
-                          </Badge>
+                          <StatusBadge size="xs" tone={r.mode === 'shadow' ? 'watch' : 'enforce'}>
+                            {r.mode === 'shadow' ? 'Watch only' : 'Enforce'}
+                          </StatusBadge>
                         )}
                       </Group>
                     </Table.Td>
@@ -467,11 +464,11 @@ export function PoliciesPage({
                 ))}
               </Table.Tbody>
             </Table>
-          </Table.ScrollContainer>
+          </div>
         )}
-      </Card>
+      </SectionCard>
 
-      <Modal opened={newProfileOpen} onClose={closeNewProfile} title="New policy profile" size="sm">
+      <Modal opened={newProfileOpen} onClose={closeNewProfile} title="New profile" size="sm">
         <form onSubmit={handleCreateProfile}>
           <Stack gap="sm">
             {newProfileErr && (
@@ -480,7 +477,7 @@ export function PoliciesPage({
               </Alert>
             )}
             <TextInput
-              label={<FieldLabel label="Profile name" tip="Short identifier used to assign this profile to sites." />}
+              label={<FieldLabel label="Profile name" tip="Short identifier used to assign this profile to routes." />}
               placeholder="strict-api"
               value={newProfileName}
               onChange={(e) => setNewProfileName(e.currentTarget.value)}
@@ -509,6 +506,6 @@ export function PoliciesPage({
           onSave={saveRule}
         />
       )}
-    </Stack>
+    </div>
   );
 }

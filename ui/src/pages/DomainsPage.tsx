@@ -3,17 +3,14 @@ import {
   Alert,
   Badge,
   Button,
-  Card,
   Code,
   Collapse,
   Divider,
   Drawer,
   Group,
   Loader,
-  Paper,
   SegmentedControl,
   Select,
-  SimpleGrid,
   Stack,
   Table,
   Text,
@@ -43,6 +40,7 @@ import {
   formatAge,
 } from '../api/client';
 import { PageHeader } from '../components/PageHeader';
+import { EmptyState, SectionCard, StatGrid, StatusBadge } from '../components/ui';
 import { attentionCount, isAttention } from '../utils/domains';
 import { plainHostname } from '../utils/input';
 
@@ -69,7 +67,7 @@ const STATUS_META: Record<DomainStatus, { label: string; color: string; tip: str
   },
   catch_all: {
     label: 'Landing on the catch-all',
-    color: 'orange',
+    color: 'yellow',
     tip: 'Visits arrived for this hostname, and only the catch-all site matched them.',
   },
   not_set_up: {
@@ -84,7 +82,7 @@ const STATUS_META: Record<DomainStatus, { label: string; color: string; tip: str
   },
   watch_only: {
     label: 'Watch-only',
-    color: 'yellow',
+    color: 'blue',
     tip: 'A site lists this hostname and visits are arriving, in watch-only (shadow) mode.',
   },
   protected: {
@@ -254,7 +252,7 @@ export function DomainsPage({ isAdmin = true, onOpenSite, onAddSiteForHost, onOp
                 <Table.Td>
                   <Code>{h.host}</Code>
                 </Table.Td>
-                <Table.Td style={{ whiteSpace: 'nowrap' }}>
+                <Table.Td className="aegis-nowrap">
                   {h.site ? (
                     <Group gap={6} wrap="nowrap">
                       <Button
@@ -267,7 +265,7 @@ export function DomainsPage({ isAdmin = true, onOpenSite, onAddSiteForHost, onOp
                         {h.site}
                       </Button>
                       {h.status === 'catch_all' && (
-                        <Badge size="xs" color="orange" variant="light">
+                        <Badge size="xs" variant="default">
                           catch-all
                         </Badge>
                       )}
@@ -278,21 +276,21 @@ export function DomainsPage({ isAdmin = true, onOpenSite, onAddSiteForHost, onOp
                     </Text>
                   )}
                 </Table.Td>
-                <Table.Td style={{ whiteSpace: 'nowrap' }}>
+                <Table.Td className="aegis-nowrap">
                   <Tooltip label={meta.tip} multiline w={280} withArrow>
-                    <Badge size="xs" variant="light" color={meta.color} style={{ cursor: 'help', minWidth: 'max-content' }}>
+                    <Badge size="xs" variant="light" color={meta.color} className="aegis-badge-help">
                       {meta.label}
                     </Badge>
                   </Tooltip>
                 </Table.Td>
-                <Table.Td style={{ whiteSpace: 'nowrap' }}>
+                <Table.Td className="aegis-nowrap">
                   <Text size="xs" fw={h.requests > 0 ? 600 : 400} c={h.requests > 0 ? undefined : 'dimmed'}>
                     {h.requests.toLocaleString()}
                   </Text>
                 </Table.Td>
-                <Table.Td style={{ whiteSpace: 'nowrap' }}>
+                <Table.Td className="aegis-nowrap">
                   <Group gap={4} wrap="nowrap">
-                    <Text size="xs" c={h.challenged > 0 ? 'orange' : 'dimmed'}>
+                    <Text size="xs" c={h.challenged > 0 ? 'yellow' : 'dimmed'}>
                       {h.challenged.toLocaleString()}
                     </Text>
                     <Text size="xs" c="dimmed">
@@ -303,18 +301,18 @@ export function DomainsPage({ isAdmin = true, onOpenSite, onAddSiteForHost, onOp
                     </Text>
                   </Group>
                 </Table.Td>
-                <Table.Td style={{ whiteSpace: 'nowrap' }}>
+                <Table.Td className="aegis-nowrap">
                   <Text size="xs" c="dimmed">
                     {h.last_seen ? formatAge(h.last_seen) : 'none in window'}
                   </Text>
                 </Table.Td>
-                <Table.Td style={{ whiteSpace: 'nowrap' }}>
+                <Table.Td className="aegis-nowrap">
                   <Group gap={4} wrap="nowrap">
                     {needsSetup ? (
                       <Button
                         size="compact-xs"
                         variant="light"
-                        color={h.status === 'unmatched' ? 'red' : 'orange'}
+                        color={h.status === 'unmatched' ? 'red' : undefined}
                         disabled={!isAdmin}
                         leftSection={<IconPlus size={12} />}
                         onClick={() =>
@@ -376,10 +374,10 @@ export function DomainsPage({ isAdmin = true, onOpenSite, onAddSiteForHost, onOp
   );
 
   return (
-    <Stack gap="md">
+    <div className="aegis-page">
       <PageHeader
         title="Domains"
-        description="A site is a website Aegis protects. It can answer to several domains."
+        description="Every domain seen in traffic, configured routes, or read-only Cloudflare zones."
         rightSection={
           <Group gap="xs">
             <SegmentedControl
@@ -394,7 +392,7 @@ export function DomainsPage({ isAdmin = true, onOpenSite, onAddSiteForHost, onOp
             />
             <Button
               size="xs"
-              variant="light"
+              variant="default"
               loading={loading}
               leftSection={<IconRefresh size={14} />}
               onClick={() => void loadDomains(windowKey)}
@@ -405,95 +403,42 @@ export function DomainsPage({ isAdmin = true, onOpenSite, onAddSiteForHost, onOp
         }
       />
 
-      <SimpleGrid cols={{ base: 2, md: 4 }} spacing="md">
-        <Card
-          withBorder
-          padding="md"
-          style={{ cursor: 'pointer', borderColor: statusFilter === 'attention' ? 'var(--mantine-primary-color-filled)' : undefined }}
-          onClick={() => setStatusFilter((cur) => (cur === 'attention' ? 'all' : 'attention'))}
-        >
-          <Text size="xs" tt="uppercase" fw={700} c="dimmed">
-            Needs attention
-          </Text>
-          <Group justify="space-between" mt="xs">
-            <Text size="xl" fw={700} c={summary.attention > 0 ? 'orange' : 'teal'}>
-              {summary.attention}
-            </Text>
-            <Badge size="xs" variant="light" color={summary.attention > 0 ? 'orange' : 'teal'}>
-              {summary.attention > 0 ? 'Review' : 'All set'}
-            </Badge>
-          </Group>
-          <Text size="xs" c="dimmed" mt={4}>
-            Unmatched, catch-all, or not set up
-          </Text>
-        </Card>
-
-        <Card
-          withBorder
-          padding="md"
-          style={{ cursor: 'pointer', borderColor: statusFilter === 'protected' ? 'var(--mantine-primary-color-filled)' : undefined }}
-          onClick={() => setStatusFilter((cur) => (cur === 'protected' ? 'all' : 'protected'))}
-        >
-          <Text size="xs" tt="uppercase" fw={700} c="dimmed">
-            Protected
-          </Text>
-          <Group justify="space-between" mt="xs">
-            <Text size="xl" fw={700}>
-              {summary.protectedCount}
-            </Text>
-            <Badge size="xs" variant="light" color="teal">
-              Enforce
-            </Badge>
-          </Group>
-          <Text size="xs" c="dimmed" mt={4}>
-            Active traffic on enforcing sites
-          </Text>
-        </Card>
-
-        <Card
-          withBorder
-          padding="md"
-          style={{ cursor: 'pointer', borderColor: statusFilter === 'watch_only' ? 'var(--mantine-primary-color-filled)' : undefined }}
-          onClick={() => setStatusFilter((cur) => (cur === 'watch_only' ? 'all' : 'watch_only'))}
-        >
-          <Text size="xs" tt="uppercase" fw={700} c="dimmed">
-            Watch-only
-          </Text>
-          <Group justify="space-between" mt="xs">
-            <Text size="xl" fw={700}>
-              {summary.watchOnly}
-            </Text>
-            <Badge size="xs" variant="light" color="yellow">
-              Shadow
-            </Badge>
-          </Group>
-          <Text size="xs" c="dimmed" mt={4}>
-            Logging decisions without blocking
-          </Text>
-        </Card>
-
-        <Card
-          withBorder
-          padding="md"
-          style={{ cursor: 'pointer', borderColor: statusFilter === 'no_traffic' ? 'var(--mantine-primary-color-filled)' : undefined }}
-          onClick={() => setStatusFilter((cur) => (cur === 'no_traffic' ? 'all' : 'no_traffic'))}
-        >
-          <Text size="xs" tt="uppercase" fw={700} c="dimmed">
-            No visits yet
-          </Text>
-          <Group justify="space-between" mt="xs">
-            <Text size="xl" fw={700}>
-              {summary.noTraffic}
-            </Text>
-            <Badge size="xs" variant="light" color="gray">
-              Quiet
-            </Badge>
-          </Group>
-          <Text size="xs" c="dimmed" mt={4}>
-            Configured on a site, 0 hits in {windowKey}
-          </Text>
-        </Card>
-      </SimpleGrid>
+      <StatGrid
+        items={[
+          {
+            label: 'Needs attention',
+            value: summary.attention,
+            tone: summary.attention > 0 ? 'yellow' : 'teal',
+            hint: 'Unmatched, catch-all, or not routed yet',
+            active: statusFilter === 'attention',
+            onClick: () => setStatusFilter((cur) => (cur === 'attention' ? 'all' : 'attention')),
+          },
+          {
+            label: 'Protected (Enforce)',
+            value: summary.protectedCount,
+            tone: 'teal',
+            hint: 'Active traffic on enforcing routes',
+            active: statusFilter === 'protected',
+            onClick: () => setStatusFilter((cur) => (cur === 'protected' ? 'all' : 'protected')),
+          },
+          {
+            label: 'Watch only',
+            value: summary.watchOnly,
+            tone: 'blue',
+            hint: 'Logging decisions without blocking',
+            active: statusFilter === 'watch_only',
+            onClick: () => setStatusFilter((cur) => (cur === 'watch_only' ? 'all' : 'watch_only')),
+          },
+          {
+            label: 'No visits yet',
+            value: summary.noTraffic,
+            tone: 'dimmed',
+            hint: `Configured on a route, 0 hits in ${windowKey}`,
+            active: statusFilter === 'no_traffic',
+            onClick: () => setStatusFilter((cur) => (cur === 'no_traffic' ? 'all' : 'no_traffic')),
+          },
+        ]}
+      />
 
       {report && report.truncated > 0 && (
         <Alert color="yellow" variant="light" icon={<IconAlertTriangle size={16} />}>
@@ -505,13 +450,13 @@ export function DomainsPage({ isAdmin = true, onOpenSite, onAddSiteForHost, onOp
 
       {checkResult && (
         <Alert
-          color={checkResult.behind_aegis && checkResult.problems.length === 0 ? 'teal' : 'orange'}
+          color={checkResult.behind_aegis && checkResult.problems.length === 0 ? 'teal' : 'yellow'}
           variant="light"
           withCloseButton
           onClose={() => setCheckResult(null)}
           title={
             checkResult.behind_aegis
-              ? `${checkResult.host} is reaching this Aegis (site "${checkResult.route}")`
+              ? `${checkResult.host} reaches this Aegis (route "${checkResult.route}")`
               : `${checkResult.host} check found issues`
           }
         >
@@ -531,11 +476,11 @@ export function DomainsPage({ isAdmin = true, onOpenSite, onAddSiteForHost, onOp
         </Alert>
       )}
 
-      <Card withBorder padding="sm">
-        <Group gap="sm" wrap="wrap">
+      <SectionCard>
+        <div className="aegis-filter-bar">
           <TextInput
-            style={{ flex: 1, minWidth: 220 }}
-            placeholder="Filter by domain, hostname, or site..."
+            className="aegis-filter-search"
+            placeholder="Filter by domain, hostname, or route..."
             leftSection={<IconSearch size={16} />}
             value={query}
             onChange={(e) => setQuery(e.currentTarget.value)}
@@ -547,8 +492,8 @@ export function DomainsPage({ isAdmin = true, onOpenSite, onAddSiteForHost, onOp
             onChange={(v) => setStatusFilter(v ?? 'all')}
             w={240}
           />
-        </Group>
-      </Card>
+        </div>
+      </SectionCard>
 
       {error && (
         <Alert color="red" variant="light" title="Could not load domains">
@@ -564,11 +509,9 @@ export function DomainsPage({ isAdmin = true, onOpenSite, onAddSiteForHost, onOp
           </Text>
         </Group>
       ) : realDomains.length === 0 && !oddGroup ? (
-        <Card withBorder padding="md">
-          <Text size="sm" c="dimmed">
-            No domains match your current filters.
-          </Text>
-        </Card>
+        <SectionCard>
+          <EmptyState title="No domains match your filters" />
+        </SectionCard>
       ) : (
         <Stack gap="md">
           {realDomains.map((d) => {
@@ -576,87 +519,77 @@ export function DomainsPage({ isAdmin = true, onOpenSite, onAddSiteForHost, onOp
             const totalReq = d.hostnames.reduce((sum, h) => sum + h.requests, 0);
             const totalBlocked = d.hostnames.reduce((sum, h) => sum + h.blocked, 0);
             return (
-              <Card key={d.domain} withBorder padding="md">
-                <Stack gap="sm">
-                  <Group justify="space-between" align="center" wrap="wrap" gap="xs">
-                    <Group gap="xs" wrap="wrap">
-                      <Text fw={700} size="md">
-                        {d.domain}
-                      </Text>
-                      <Badge size="xs" variant="light" color={meta.color}>
-                        {meta.label}
+              <SectionCard
+                key={d.domain}
+                title={
+                  <Group gap="xs" wrap="wrap">
+                    <Text fw={600} size="sm">{d.domain}</Text>
+                    <Badge size="xs" variant="light" color={meta.color}>{meta.label}</Badge>
+                    {d.cloudflare && (
+                      <Badge size="xs" variant="default" leftSection={<IconCloud size={11} />}>
+                        Cloudflare
                       </Badge>
-                      {d.cloudflare && (
-                        <Badge size="xs" variant="outline" color="blue" leftSection={<IconCloud size={11} />}>
-                          Cloudflare
-                        </Badge>
-                      )}
-                    </Group>
-                    <Group gap="sm">
-                      <Text size="xs" c="dimmed">
-                        {totalReq.toLocaleString()} req · {totalBlocked.toLocaleString()} blocked ({windowKey})
-                      </Text>
-                      {d.hostnames.length === 0 && plainHostname(d.domain) !== '' && (
-                        <Button
-                          size="compact-xs"
-                          variant="light"
-                          color="orange"
-                          leftSection={<IconPlus size={12} />}
-                          onClick={() =>
-                            setSetupTarget({
-                              host: d.domain,
-                              domain: d.domain,
-                              status: d.status,
-                              cloudflare: d.cloudflare,
-                              catchAll: report?.catch_all,
-                            })
-                          }
-                        >
-                          Set up
-                        </Button>
-                      )}
-                    </Group>
+                    )}
                   </Group>
-
-                  {d.hostnames.length > 0 ? (
-                    renderHostTable(d)
-                  ) : (
+                }
+                rightSection={
+                  <Group gap="sm">
                     <Text size="xs" c="dimmed">
-                      Listed as a Cloudflare zone with no Aegis site or traffic yet. Click Set up to add a site for {d.domain}.
+                      {totalReq.toLocaleString()} req · {totalBlocked.toLocaleString()} blocked ({windowKey})
                     </Text>
-                  )}
-                </Stack>
-              </Card>
+                    {d.hostnames.length === 0 && plainHostname(d.domain) !== '' && (
+                      <Button
+                        size="compact-xs"
+                        variant="default"
+                        leftSection={<IconPlus size={12} />}
+                        onClick={() =>
+                          setSetupTarget({
+                            host: d.domain,
+                            domain: d.domain,
+                            status: d.status,
+                            cloudflare: d.cloudflare,
+                            catchAll: report?.catch_all,
+                          })
+                        }
+                      >
+                        Set up
+                      </Button>
+                    )}
+                  </Group>
+                }
+                flush={d.hostnames.length > 0}
+              >
+                {d.hostnames.length > 0 ? (
+                  <div className="aegis-table-wrap">{renderHostTable(d)}</div>
+                ) : (
+                  <Text size="xs" c="dimmed">
+                    Listed as a Cloudflare zone with no Aegis route or traffic yet. Click Set up to add a route for {d.domain}.
+                  </Text>
+                )}
+              </SectionCard>
             );
           })}
 
           {oddGroup && (
-            <Card withBorder padding="md">
-              <Stack gap="sm">
-                <Group
-                  justify="space-between"
-                  align="center"
-                  style={{ cursor: 'pointer' }}
-                  onClick={() => setShowOddHosts((v) => !v)}
-                >
-                  <Group gap="xs">
-                    {showOddHosts ? <IconChevronDown size={16} /> : <IconChevronRight size={16} />}
-                    <div>
-                      <Text fw={600} size="sm">
-                        Direct IP addresses &amp; unrecognized hosts ({oddGroup.hostnames.length})
-                      </Text>
-                      <Text size="xs" c="dimmed">
-                        Usually scanners probing your server IP directly or sending odd Host headers.
-                      </Text>
-                    </div>
-                  </Group>
-                  <Badge size="xs" variant="light" color={STATUS_META[oddGroup.status].color}>
-                    {STATUS_META[oddGroup.status].label}
-                  </Badge>
+            <SectionCard
+              title={
+                <Group gap="xs" className="aegis-clickable-row" onClick={() => setShowOddHosts((v) => !v)}>
+                  {showOddHosts ? <IconChevronDown size={16} /> : <IconChevronRight size={16} />}
+                  <span>Direct IP addresses &amp; unrecognized hosts ({oddGroup.hostnames.length})</span>
                 </Group>
-                <Collapse in={showOddHosts}>{renderHostTable(oddGroup)}</Collapse>
-              </Stack>
-            </Card>
+              }
+              description="Usually scanners probing your server IP directly or sending odd Host headers."
+              rightSection={
+                <Badge size="xs" variant="light" color={STATUS_META[oddGroup.status].color}>
+                  {STATUS_META[oddGroup.status].label}
+                </Badge>
+              }
+              flush={showOddHosts}
+            >
+              <Collapse in={showOddHosts}>
+                <div className="aegis-table-wrap">{renderHostTable(oddGroup)}</div>
+              </Collapse>
+            </SectionCard>
           )}
         </Stack>
       )}
@@ -671,23 +604,16 @@ export function DomainsPage({ isAdmin = true, onOpenSite, onAddSiteForHost, onOp
         {setupTarget && (
           <Stack gap="md">
             <Text size="xs" c="dimmed">
-              A site is the website Aegis protects; it can answer to several domains. Aegis never changes your Cloudflare DNS or tunnel settings, so
-              you control every step.
+              Aegis never modifies your DNS or Cloudflare Tunnel settings, so you stay in control of each step.
             </Text>
 
-            <Paper withBorder p="sm" radius="md">
+            <SectionCard
+              title="1. Add a route in Aegis"
+              rightSection={<StatusBadge size="xs" tone="watch">Starts in watch only</StatusBadge>}
+            >
               <Stack gap="xs">
-                <Group justify="space-between">
-                  <Text size="sm" fw={600}>
-                    1. Add a site in Aegis
-                  </Text>
-                  <Badge size="xs" variant="light" color="indigo">
-                    Start in watch-only
-                  </Badge>
-                </Group>
                 <Text size="xs" c="dimmed">
-                  We will prefill the new site form with{' '}
-                  <Code>{suggestedHostsLabel(setupTarget.host, setupTarget.domain)}</Code> in watch-only mode above{' '}
+                  Prefills a new route for <Code>{suggestedHostsLabel(setupTarget.host, setupTarget.domain)}</Code> in watch-only mode above{' '}
                   {setupTarget.catchAll ? (
                     <>
                       catch-all <Code>{setupTarget.catchAll}</Code>
@@ -697,72 +623,64 @@ export function DomainsPage({ isAdmin = true, onOpenSite, onAddSiteForHost, onOp
                   )}
                   , so visitors are never blocked while you verify routing.
                 </Text>
-                <Button
-                  size="xs"
-                  leftSection={<IconPlus size={14} />}
-                  onClick={() => {
-                    const target = setupTarget;
-                    setSetupTarget(null);
-                    onAddSiteForHost(target.host, target.domain || undefined);
-                  }}
-                >
-                  Open Add site form
-                </Button>
+                <div>
+                  <Button
+                    size="xs"
+                    leftSection={<IconPlus size={14} />}
+                    onClick={() => {
+                      const target = setupTarget;
+                      setSetupTarget(null);
+                      onAddSiteForHost(target.host, target.domain || undefined);
+                    }}
+                  >
+                    Open Add route form
+                  </Button>
+                </div>
               </Stack>
-            </Paper>
+            </SectionCard>
 
-            <Paper withBorder p="sm" radius="md">
-              <Stack gap="xs">
-                <Group justify="space-between">
-                  <Text size="sm" fw={600}>
-                    2. Point traffic to Aegis
-                  </Text>
-                  {setupTarget.status === 'catch_all' || setupTarget.status === 'unmatched' ? (
-                    <Badge size="xs" variant="light" color="teal" leftSection={<IconCheck size={11} />}>
-                      Already reaching Aegis
-                    </Badge>
-                  ) : (
-                    <Badge size="xs" variant="light" color="orange">
-                      Operator action
-                    </Badge>
-                  )}
-                </Group>
-                {setupTarget.status === 'catch_all' || setupTarget.status === 'unmatched' ? (
-                  <Text size="xs" c="dimmed">
-                    Visits for <Code>{setupTarget.host}</Code> are already arriving at Aegis. No DNS or Cloudflare Tunnel change is needed unless
-                    you also want the <Code>www.</Code> hostname routed here.
-                  </Text>
+            <SectionCard
+              title="2. Point traffic to Aegis"
+              rightSection={
+                setupTarget.status === 'catch_all' || setupTarget.status === 'unmatched' ? (
+                  <Badge size="xs" variant="light" color="teal" leftSection={<IconCheck size={11} />}>
+                    Already reaching Aegis
+                  </Badge>
                 ) : (
-                  <Stack gap={6}>
-                    <Text size="xs" c="dimmed">
-                      In Cloudflare (or your DNS/proxy provider), route <Code>{suggestedHostsLabel(setupTarget.host, setupTarget.domain)}</Code> to
-                      this Aegis node:
-                    </Text>
-                    <Text size="xs">
-                      • <strong>Cloudflare Tunnel:</strong> Zero Trust &gt; Networks &gt; Tunnels &gt; Public Hostname &gt; Service: the address
-                      of Aegis inside your tunnel network (<Code>http://aegis:8080</Code> in the example compose)
-                    </Text>
-                    <Text size="xs">
-                      • <strong>Direct proxied DNS:</strong> Point A/AAAA/CNAME to your Aegis server and ensure <Code>cloudflare</Code> (or your
-                      proxy CIDR) is in <Code>identity.trusted_proxies</Code>.
-                    </Text>
-                  </Stack>
-                )}
-              </Stack>
-            </Paper>
-
-            <Paper withBorder p="sm" radius="md">
-              <Stack gap="xs">
-                <Text size="sm" fw={600}>
-                  3. Verify &amp; switch to Enforce
-                </Text>
+                  <StatusBadge size="xs" tone="warn">Action required</StatusBadge>
+                )
+              }
+            >
+              {setupTarget.status === 'catch_all' || setupTarget.status === 'unmatched' ? (
                 <Text size="xs" c="dimmed">
-                  After saving the site, click <strong>Check</strong> on the Routes or Domains page (or run{' '}
-                  <Code>aegisctl check {setupTarget.host}</Code>). Once it confirms traffic reaches this Aegis cleanly, switch the site from{' '}
-                  <strong>Watch-only</strong> to <strong>Enforce</strong>.
+                  Traffic for <Code>{setupTarget.host}</Code> already arrives at Aegis. No DNS or tunnel change is needed unless you also want{' '}
+                  <Code>www.</Code> routed here.
                 </Text>
-              </Stack>
-            </Paper>
+              ) : (
+                <Stack gap={6}>
+                  <Text size="xs" c="dimmed">
+                    In Cloudflare (or your DNS/proxy provider), route <Code>{suggestedHostsLabel(setupTarget.host, setupTarget.domain)}</Code> to this
+                    Aegis node:
+                  </Text>
+                  <Text size="xs">
+                    • <strong>Cloudflare Tunnel:</strong> Zero Trust &gt; Networks &gt; Tunnels &gt; Public Hostname &gt; Service: Aegis&apos;s address
+                    on your tunnel network (<Code>http://aegis:8080</Code> in the example compose).
+                  </Text>
+                  <Text size="xs">
+                    • <strong>Direct proxied DNS:</strong> Point A/AAAA/CNAME to your Aegis server and ensure <Code>cloudflare</Code> (or your proxy
+                    CIDR) is in <Code>identity.trusted_proxies</Code>.
+                  </Text>
+                </Stack>
+              )}
+            </SectionCard>
+
+            <SectionCard title="3. Verify & switch to Enforce">
+              <Text size="xs" c="dimmed">
+                After saving the route, click <strong>Check</strong> on the Routes or Domains page (or run{' '}
+                <Code>aegisctl check {setupTarget.host}</Code>). Once confirmed, switch the route from <strong>Watch only</strong> to{' '}
+                <strong>Enforce</strong>.
+              </Text>
+            </SectionCard>
 
             <Divider />
             <Group justify="flex-end">
@@ -773,6 +691,6 @@ export function DomainsPage({ isAdmin = true, onOpenSite, onAddSiteForHost, onOp
           </Stack>
         )}
       </Drawer>
-    </Stack>
+    </div>
   );
 }

@@ -36,6 +36,14 @@ var digitClips embed.FS
 // Name is the step's name in challenge.step_up.code.
 func (Digits) Name() string { return "digits" }
 
+// Label and Summary describe the step in the Console's code step picker (engine.DescribedStep).
+func (Digits) Label() string { return "Six-digit picture" }
+
+// Summary says what the visitor does.
+func (Digits) Summary() string {
+	return "Distorted six-digit image with spoken audio fallback."
+}
+
 // Normalize keeps the digits only.
 func (Digits) Normalize(s string) string { return Normalize(s) }
 

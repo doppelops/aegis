@@ -192,6 +192,7 @@ type runtimeState struct {
 	tokenCodec    *challenge.HS256Codec
 	challenger    *challenge.Challenger
 	plugins       *plugin.Set // built once at start-up; reloads keep them
+	panels        []plugin.Panel
 	idExt         *identity.Extractor
 	stateStore    engine.StateStore
 	bus           *engine.EventBus // for settings a reload changes
@@ -236,8 +237,10 @@ func run(ctx context.Context, stop context.CancelFunc, cfg cliConfig, hooks runH
 	if err != nil {
 		return err
 	}
-	rt.attachRuntime(cfg.configPath, watcher, evStores, cfClient)
 	defer rt.close()
+	if err := rt.attachRuntime(cfg.configPath, watcher, evStores, cfClient); err != nil {
+		return err
+	}
 	adminLn, proxyLn, err := openListeners(bootCfg.Server.AdminListen, bootCfg.Server.Listen, bootCfg.Server.AdminMTLSEnabled(), hooks.listen)
 	if err != nil {
 		return err
@@ -254,7 +257,7 @@ func run(ctx context.Context, stop context.CancelFunc, cfg cliConfig, hooks runH
 	}
 	// Registered after rt.close so LIFO stops remote feeds and drains queued auto-bans before bbolt closes.
 	defer rt.startBackground(ctx)()
-	adminHandler := admin.New(metrics, admin.Options{
+	rt.adminHandler = admin.New(metrics, admin.Options{
 		Store: rt.stateStore, Config: bootCfg, BearerDigests: adminDigests, Engine: rt.eng, Events: ring, History: evStores.historyOr(ring), PublishEvent: bus.Publish, LookupIP: rt.idExt.LookupIPInfo, IsDatacenter: rt.feedStore.IsDatacenter,
 		ValidateConfig:    func(c config.Config) error { return dryRunValidateConfig(bootCfg, c) },
 		ApplyConfig:       rt.applyConfigHook(),
@@ -264,9 +267,11 @@ func run(ctx context.Context, stop context.CancelFunc, cfg cliConfig, hooks runH
 		Monitor:           rt.siteMonitor,
 		Integrations:      rt.integrationsStatus,
 		TestIntegration:   rt.testIntegration,
+		Panels:            rt.panels,
+		Version:           version,
+		Commit:            commit,
 	})
-	rt.adminHandler = adminHandler
-	adminSrv, unixSrv := newHTTPServer(adminHandler, logger), newAdminUnixServer(adminHandler, logger)
+	adminSrv, unixSrv := newHTTPServer(rt.adminHandler, logger), newAdminUnixServer(rt.adminHandler, logger)
 	if hooks.onListen != nil {
 		hooks.onListen(proxyLn.Addr().String(), adminLn.Addr().String())
 	}
@@ -279,7 +284,7 @@ func run(ctx context.Context, stop context.CancelFunc, cfg cliConfig, hooks runH
 
 	serveErr := rt.waitForShutdown(ctx, stop, hooks, errCh)
 
-	adminHandler.SetReady(false)
+	rt.adminHandler.SetReady(false)
 	drainDelay, shutdownTimeout := rt.shutdownTimeouts()
 	logger.Info("shutting down", "drain_delay", drainDelay)
 	waitDrain(hooks.waitDrain, drainDelay)
@@ -946,9 +951,14 @@ func newBusSinks(cfg config.Config, metrics *telemetry.Metrics, logger *slog.Log
 	return ring, engine.NewEventBus(0, metrics.IncEventsDropped, sinks...).RecordRequests(cfg.Events.RecordRequests), nil
 }
 
-func (rt *runtimeState) attachRuntime(configPath string, watcher *fileWatcher, stores *eventStores, cfClient *cloudflare.Client) {
+// attachRuntime hands rt what run opened around it, and collects the plugins' Console panels (the
+// event writers are built before the other plugins).
+func (rt *runtimeState) attachRuntime(configPath string, watcher *fileWatcher, stores *eventStores, cfClient *cloudflare.Client) error {
 	rt.configPath, rt.watcher, rt.watchSyncCh, rt.alerts, rt.cloudflare = configPath, watcher, make(chan struct{}, 1), stores.alerts, cfClient
 	rt.setIngested, rt.setSiteHosts = stores.setIngested, stores.setSiteHosts
+	var err error
+	rt.panels, err = plugin.CollectPanels(rt.plugins, stores.plugins)
+	return err
 }
 
 // applyHistory hands the reloaded event settings (history, request recording) to what is running.

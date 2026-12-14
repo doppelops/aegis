@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import { Alert, Badge, Box, Card, Group, Loader, Stack, Text, useComputedColorScheme } from '@mantine/core';
+import { Alert, Badge, Group, Loader, Stack, Text, useComputedColorScheme } from '@mantine/core';
 import type { ECElementEvent, EChartsCoreOption } from 'echarts/core';
 import { EventCount } from '../api/client';
 import {
@@ -10,6 +10,7 @@ import {
   isPersistentHistoryBackend,
 } from '../api/configTypes';
 import { EChart } from './EChart';
+import { EmptyState, SectionCard } from './ui';
 
 interface Props {
   counts: EventCount[];
@@ -168,10 +169,10 @@ export function EventCountsChart({
         splitLine: { lineStyle: { color: splitLine, type: 'dashed' } },
       },
       series: [
-        { name: 'Allowed / solved', type: 'bar', stack: 'ev', itemStyle: { color: '#12b886' }, data: buckets.map((b) => b.allowed) },
-        { name: 'Challenged', type: 'bar', stack: 'ev', itemStyle: { color: '#fd7e14' }, data: buckets.map((b) => b.challenged) },
-        { name: 'Denied / dropped', type: 'bar', stack: 'ev', itemStyle: { color: '#fa5252' }, data: buckets.map((b) => b.denied) },
-        { name: 'Other', type: 'bar', stack: 'ev', itemStyle: { color: '#7950f2', borderRadius: [2, 2, 0, 0] }, data: buckets.map((b) => b.other) },
+        { name: 'Allowed / solved', type: 'bar', stack: 'ev', itemStyle: { color: '#0ca678' }, data: buckets.map((b) => b.allowed) },
+        { name: 'Challenged', type: 'bar', stack: 'ev', itemStyle: { color: '#d97706' }, data: buckets.map((b) => b.challenged) },
+        { name: 'Denied / dropped', type: 'bar', stack: 'ev', itemStyle: { color: '#e03131' }, data: buckets.map((b) => b.denied) },
+        { name: 'Other', type: 'bar', stack: 'ev', itemStyle: { color: '#64748b', borderRadius: [2, 2, 0, 0] }, data: buckets.map((b) => b.other) },
       ],
     };
   }, [buckets, multiDay, isDark]);
@@ -195,36 +196,39 @@ export function EventCountsChart({
         : null;
 
   return (
-    <Card withBorder padding="md">
-      <Stack gap="xs">
-        <Group justify="space-between" align="center" wrap="wrap" gap="xs">
-          <Group gap="xs" align="center">
-            <Text fw={600} size="sm">
-              Activity timeline
-            </Text>
-            <Badge size="xs" variant="light" color="gray">
-              {formatBucketStep(bucketMs)} bars
-            </Badge>
-            {loading && <Loader size={12} />}
-          </Group>
-          <Group gap="xs" wrap="wrap">
-            <Badge size="xs" variant="light" color="teal">
-              Allowed: {totals.allowed.toLocaleString()}
-            </Badge>
-            <Badge size="xs" variant="light" color="orange">
-              Challenged: {totals.challenged.toLocaleString()}
-            </Badge>
-            <Badge size="xs" variant="light" color="red">
-              Denied / dropped: {totals.denied.toLocaleString()}
-            </Badge>
-            {totals.other > 0 && (
-              <Badge size="xs" variant="light" color="violet">
-                Other: {totals.other.toLocaleString()}
-              </Badge>
-            )}
-          </Group>
+    <SectionCard
+      title={
+        <Group gap="xs" align="center">
+          <span>Activity timeline</span>
+          <Badge size="xs" variant="default">{formatBucketStep(bucketMs)} bars</Badge>
+          {loading && <Loader size={12} />}
         </Group>
-
+      }
+      rightSection={
+        <Group gap="xs" wrap="wrap">
+          <Badge size="xs" variant="light" color="teal">Allowed: {totals.allowed.toLocaleString()}</Badge>
+          <Badge size="xs" variant="light" color="yellow">Challenged: {totals.challenged.toLocaleString()}</Badge>
+          <Badge size="xs" variant="light" color="red">Blocked / dropped: {totals.denied.toLocaleString()}</Badge>
+          {totals.other > 0 && <Badge size="xs" variant="default">Other: {totals.other.toLocaleString()}</Badge>}
+        </Group>
+      }
+      footer={
+        <>
+          <Text size="xs" c="dimmed">
+            {persistent
+              ? `Stored in ${historyBackendLabel(backend)} history${isDatabaseHistoryBackend(backend) ? '' : ' on disk'}.`
+              : 'In-memory event history only — restarts clear older bars.'}{' '}
+            {samplingNotice ?? ''}
+          </Text>
+          {onOpenHistorySettings && (
+            <Text size="xs" c="blue" fw={500} className="aegis-clickable-row" onClick={onOpenHistorySettings}>
+              History settings
+            </Text>
+          )}
+        </>
+      }
+    >
+      <Stack gap="xs">
         {error && (
           <Alert color="yellow" variant="light" py="xs">
             <Text size="xs">{error}</Text>
@@ -232,35 +236,11 @@ export function EventCountsChart({
         )}
 
         {totals.total === 0 && !loading ? (
-          <Box py="md" ta="center">
-            <Text size="xs" c="dimmed">
-              No events recorded in this time window.
-            </Text>
-          </Box>
+          <EmptyState title="No events in this time window" />
         ) : (
           <EChart option={option} height={150} onPointClick={handleClick} />
         )}
-
-        <Group justify="space-between" align="center" wrap="wrap" gap="xs">
-          <Text size="xs" c="dimmed">
-            {persistent
-              ? `Backed by ${historyBackendLabel(backend)} history${isDatabaseHistoryBackend(backend) ? '' : ' on disk'}.`
-              : 'In-memory event history only — restarts clear older bars.'}{' '}
-            {samplingNotice ?? ''}
-          </Text>
-          {onOpenHistorySettings && (
-            <Text
-              size="xs"
-              c="indigo"
-              fw={500}
-              style={{ cursor: 'pointer' }}
-              onClick={onOpenHistorySettings}
-            >
-              History settings
-            </Text>
-          )}
-        </Group>
       </Stack>
-    </Card>
+    </SectionCard>
   );
 }

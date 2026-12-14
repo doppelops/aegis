@@ -256,17 +256,23 @@ func (h *History) SetIngestedPolicy(p engine.IngestedPolicy) {
 	h.policy, h.lastPrune = p, time.Time{}
 }
 
-// chosen applies events.history.record (listed kinds always, allowed visits by percentage) and, for
-// ingested events, events.history.ingested.enabled.
-func (h *History) chosen(kind engine.EventKind) bool {
-	listed := h.keep[kind] || h.d.eventsOnly
-	if engine.IsIngestedEventKind(kind) {
+// chosen applies events.history.record (listed kinds and notable allowed visits always, routine
+// allowed visits by percentage) and, for ingested events, events.history.ingested.enabled.
+func (h *History) chosen(ev engine.Event) bool {
+	listed := h.keep[ev.Kind] || h.d.eventsOnly
+	if engine.IsIngestedEventKind(ev.Kind) {
 		return h.policy.Saves(listed)
 	}
 	if listed {
 		return true
 	}
-	if kind != engine.EventRequestAllowed || h.o.AllowedSamplePercent <= 0 {
+	if ev.Kind != engine.EventRequestAllowed {
+		return false
+	}
+	if engine.AlwaysRecordAllowed(ev) {
+		return true
+	}
+	if h.o.AllowedSamplePercent <= 0 {
 		return false
 	}
 	h.sampleAcc += h.o.AllowedSamplePercent
@@ -295,7 +301,7 @@ func (h *History) WriteBatch(ctx context.Context, batch []engine.Event) error {
 	var keep []engine.Event
 	for _, ev := range batch {
 		counts[countKey{minute(ev.Timestamp), ev.Kind, h.hosts.Host(ev.Timestamp, ev.Kind, hostKey(ev.Host))}]++
-		if h.chosen(ev.Kind) {
+		if h.chosen(ev) {
 			keep = append(keep, ev)
 		}
 	}

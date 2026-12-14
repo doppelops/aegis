@@ -24,6 +24,7 @@ type eventStores struct {
 	seed    []engine.Event      // newest stored events, used to refill the ring at startup
 	sinks   []*events.Sink
 	alerts  *alerts.Dispatcher
+	plugins []plugin.NamedEventWriter // the plugins' writers, for their Console panels
 }
 
 // newEventStores opens events.history (backend file) and events.outputs. stdout receives stdout outputs.
@@ -67,6 +68,7 @@ func newEventStores(cfg config.Config, stdout io.Writer, metrics *telemetry.Metr
 	if err != nil {
 		return nil, errors.Join(err, es.close())
 	}
+	es.plugins = writers
 	for _, nw := range writers {
 		es.add(nw.Writer, "plugin-"+nw.Name, metrics, logger) // each with its own queue: a slow one holds up no other
 	}

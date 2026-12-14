@@ -1,0 +1,568 @@
+/* Shared Console design-system layout and utility classes.
+ * All pages use these primitives instead of one-off inline styles. */
+
+.aegis-shell-surface {
+  background-color: var(--aegis-shell);
+}
+
+.aegis-shell-footer {
+  border-top: 1px solid var(--mantine-color-default-border);
+}
+
+.aegis-page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.aegis-page-wide {
+  max-width: 1360px;
+  margin: 0 auto;
+}
+
+.aegis-page-fluid {
+  width: 100%;
+  max-width: 100%;
+}
+
+.aegis-span-full {
+  grid-column: 1 / -1;
+}
+
+/* Right-click context menu & Rule actions menu */
+.aegis-ctx-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 999;
+}
+
+.aegis-ctx-menu {
+  position: fixed;
+  z-index: 1000;
+  min-width: 350px;
+  max-width: 410px;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+  background-color: var(--aegis-surface);
+  border: 1px solid var(--mantine-color-default-border);
+  border-radius: var(--mantine-radius-sm);
+  box-shadow: var(--mantine-shadow-lg);
+  padding: 6px;
+}
+
+.aegis-ctx-label {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--mantine-color-dimmed);
+  padding: 5px 8px 3px;
+}
+
+.aegis-ctx-divider {
+  height: 1px;
+  background-color: var(--mantine-color-default-border);
+  margin: 5px 0;
+}
+
+.aegis-ctx-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: none;
+  border-radius: var(--mantine-radius-xs);
+  background: transparent;
+  color: var(--mantine-color-text);
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.aegis-ctx-item:hover:not(:disabled) {
+  background-color: var(--mantine-color-default-hover);
+}
+
+.aegis-ctx-item:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.aegis-ctx-item--danger {
+  color: var(--mantine-color-red-6);
+}
+
+.aegis-ctx-item--allow {
+  color: var(--mantine-color-teal-6);
+}
+
+.aegis-ctx-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 5px 8px;
+  border-radius: var(--mantine-radius-xs);
+}
+
+.aegis-ctx-row:hover {
+  background-color: var(--mantine-color-default-hover);
+}
+
+.aegis-ctx-row-title {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--mantine-color-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex: 1;
+}
+
+.aegis-ctx-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.aegis-ctx-pill {
+  padding: 3px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.25;
+  border-radius: var(--mantine-radius-xs);
+  border: 1px solid var(--mantine-color-default-border);
+  background: transparent;
+  color: var(--mantine-color-text);
+  cursor: pointer;
+  transition: background-color 100ms ease, border-color 100ms ease;
+}
+
+.aegis-ctx-pill:hover:not(:disabled) {
+  background-color: var(--mantine-color-default-hover);
+}
+
+.aegis-ctx-pill:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.aegis-ctx-pill--allow {
+  color: var(--mantine-color-teal-5);
+  border-color: color-mix(in srgb, var(--mantine-color-teal-6) 45%, transparent);
+}
+
+.aegis-ctx-pill--allow:hover:not(:disabled) {
+  background-color: color-mix(in srgb, var(--mantine-color-teal-6) 16%, transparent);
+}
+
+.aegis-ctx-pill--challenge {
+  color: var(--mantine-color-yellow-5);
+  border-color: color-mix(in srgb, var(--mantine-color-yellow-6) 45%, transparent);
+}
+
+.aegis-ctx-pill--challenge:hover:not(:disabled) {
+  background-color: color-mix(in srgb, var(--mantine-color-yellow-6) 16%, transparent);
+}
+
+.aegis-ctx-pill--block {
+  color: var(--mantine-color-red-5);
+  border-color: color-mix(in srgb, var(--mantine-color-red-6) 45%, transparent);
+}
+
+.aegis-ctx-pill--block:hover:not(:disabled) {
+  background-color: color-mix(in srgb, var(--mantine-color-red-6) 16%, transparent);
+}
+
+/* Section cards: one consistent header / body / footer chrome across every page */
+.aegis-section {
+  background-color: var(--aegis-surface);
+  border: 1px solid var(--mantine-color-default-border);
+  border-radius: var(--mantine-radius-sm);
+  display: flex;
+  flex-direction: column;
+}
+
+.aegis-section-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 14px 16px 12px;
+  border-bottom: 1px solid var(--mantine-color-default-border);
+}
+
+.aegis-section-header--plain {
+  border-bottom: none;
+  padding-bottom: 4px;
+}
+
+.aegis-section-heading {
+  flex: 1;
+  min-width: 200px;
+}
+
+.aegis-page-title {
+  letter-spacing: -0.015em;
+}
+
+.aegis-brand-title {
+  letter-spacing: -0.01em;
+}
+
+.aegis-section-body {
+  padding: 16px;
+  flex: 1;
+}
+
+.aegis-section-body--flush {
+  padding: 0;
+}
+
+.aegis-subsection-header {
+  padding: 12px 16px 8px;
+}
+
+.aegis-section-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 16px;
+  border-top: 1px solid var(--mantine-color-default-border);
+  background-color: var(--mantine-color-default-hover);
+}
+
+/* Category / subsection eyebrow */
+.aegis-eyebrow {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--mantine-color-dimmed);
+}
+
+/* Uniform KPI / Stat grid used across Overview, Domains, Events, Bans, Agents, Add-ons */
+.aegis-stat-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 10px;
+}
+
+.aegis-stat-grid--compact {
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 8px;
+}
+
+.aegis-stat-cell {
+  background-color: var(--aegis-surface);
+  border: 1px solid var(--mantine-color-default-border);
+  border-radius: var(--mantine-radius-sm);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.aegis-stat-cell--nested {
+  background-color: transparent;
+  padding: 10px 12px;
+}
+
+.aegis-stat-cell--interactive {
+  cursor: pointer;
+}
+
+.aegis-stat-cell--interactive:hover {
+  border-color: var(--mantine-primary-color-filled);
+}
+
+.aegis-stat-cell--active {
+  border-color: var(--mantine-primary-color-filled);
+  box-shadow: inset 0 0 0 1px var(--mantine-primary-color-filled);
+}
+
+.aegis-stat-label {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--mantine-color-dimmed);
+}
+
+.aegis-stat-value {
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+}
+
+.aegis-stat-value--sm {
+  font-size: 18px;
+}
+
+.aegis-stat-hint {
+  font-size: 12px;
+  color: var(--mantine-color-dimmed);
+  line-height: 1.35;
+}
+
+/* Structured key-value metadata rows */
+.aegis-kv-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.aegis-kv-row {
+  display: grid;
+  grid-template-columns: minmax(120px, 190px) 1fr;
+  gap: 12px;
+  align-items: baseline;
+  font-size: 13px;
+}
+
+.aegis-kv-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.aegis-kv-grid--single {
+  grid-template-columns: 1fr;
+}
+
+.aegis-kv-full {
+  grid-column: 1 / -1;
+}
+
+/* Setting rows: label + 1-line description on left, control on right */
+.aegis-setting-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.aegis-setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 12px 0;
+}
+
+.aegis-setting-row:first-child {
+  padding-top: 0;
+}
+
+.aegis-setting-row:last-child {
+  padding-bottom: 0;
+}
+
+.aegis-setting-row + .aegis-setting-row {
+  border-top: 1px solid var(--mantine-color-default-border);
+}
+
+.aegis-setting-copy {
+  flex: 1;
+  min-width: 240px;
+}
+
+/* Semantic status dot */
+.aegis-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.aegis-dot--neutral { background-color: var(--mantine-color-gray-5); }
+.aegis-dot--muted   { background-color: var(--mantine-color-gray-6); }
+.aegis-dot--blue    { background-color: var(--mantine-color-blue-6); }
+.aegis-dot--teal    { background-color: var(--mantine-color-teal-6); }
+.aegis-dot--yellow  { background-color: var(--mantine-color-yellow-6); }
+.aegis-dot--red     { background-color: var(--mantine-color-red-6); }
+
+/* Tables */
+.aegis-table-wrap {
+  overflow-x: auto;
+}
+
+.aegis-table-wrap table thead th {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--mantine-color-dimmed);
+  white-space: nowrap;
+}
+
+.aegis-nowrap {
+  white-space: nowrap;
+}
+
+.aegis-clickable-row {
+  cursor: pointer;
+}
+
+.aegis-code-wrap {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.aegis-badge-help {
+  cursor: help;
+  min-width: max-content;
+}
+
+.aegis-no-shrink {
+  flex-shrink: 0;
+}
+
+/* Filter bar above tables */
+.aegis-table-toolbar {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.aegis-filter-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.aegis-filter-search {
+  flex: 1;
+  min-width: 200px;
+}
+
+/* Full-height drawer form with sticky action bar */
+.aegis-drawer-form {
+  display: flex;
+  flex-direction: column;
+  height: calc(100vh - 90px);
+}
+
+.aegis-drawer-body {
+  flex: 1;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+/* Empty states */
+.aegis-empty {
+  padding: 24px 16px;
+  text-align: center;
+  color: var(--mantine-color-dimmed);
+}
+
+/* Score ladder bar */
+.aegis-score-bar {
+  display: flex;
+  height: 10px;
+  border-radius: var(--mantine-radius-sm);
+  overflow: hidden;
+  border: 1px solid var(--mantine-color-default-border);
+}
+
+.aegis-score-seg--allow     { background-color: var(--mantine-color-gray-4); }
+.aegis-score-seg--soft      { background-color: var(--mantine-color-gray-6); }
+.aegis-score-seg--challenge { background-color: var(--mantine-color-blue-6); }
+.aegis-score-seg--block     { background-color: var(--mantine-color-red-7); }
+
+/* Sidebar nav links */
+.aegis-nav-link {
+  border-radius: var(--mantine-radius-sm);
+}
+
+.aegis-nav-warning {
+  display: flex;
+  color: var(--mantine-color-yellow-6);
+}
+
+/* Interactive clickable banner/notice */
+.aegis-banner-row {
+  padding: 12px 14px;
+  border-radius: var(--mantine-radius-sm);
+  border: 1px solid var(--mantine-color-default-border);
+  background-color: var(--aegis-surface);
+}
+
+.aegis-notice-accent {
+  border-left: 3px solid var(--mantine-primary-color-filled);
+}
+
+.aegis-min-w-0 {
+  min-width: 0;
+}
+
+.aegis-shield-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: var(--mantine-radius-sm);
+  border: 1px solid var(--mantine-color-default-border);
+  background-color: var(--aegis-surface);
+  transition: border-color 120ms ease;
+}
+
+.aegis-shield-pill:hover {
+  border-color: var(--mantine-primary-color-filled);
+}
+
+.aegis-link-action {
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+.aegis-flex-fill {
+  flex: 1;
+}
+
+.aegis-full-height {
+  height: 100%;
+}
+
+.aegis-icon-inline {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.aegis-route-tile {
+  padding: 12px 14px;
+  border-radius: var(--mantine-radius-sm);
+  border: 1px solid var(--mantine-color-default-border);
+  background-color: var(--aegis-surface);
+  cursor: pointer;
+  transition: border-color 120ms ease;
+}
+
+.aegis-route-tile:hover {
+  border-color: var(--mantine-primary-color-filled);
+}
+
+@media (max-width: 640px) {
+  .aegis-kv-row {
+    grid-template-columns: 1fr;
+    gap: 2px;
+  }
+  .aegis-kv-grid {
+    grid-template-columns: 1fr;
+  }
+}

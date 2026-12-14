@@ -53,9 +53,9 @@ export function outcomeLabel(ev: Pick<AegisEvent, 'kind' | 'mode'>): OutcomeLabe
     case 'request.denied':
       return { label: 'Block', color: 'red', watch };
     case 'challenge.issued':
-      return { label: 'Challenge', color: 'orange', watch: false };
+      return { label: 'Challenge', color: 'yellow', watch: false };
     case 'firewall.drop':
-      return { label: 'Drop', color: 'grape', watch: false };
+      return { label: 'Drop', color: 'red', watch: false };
     case 'challenge.solved':
       return { label: 'Solved', color: 'teal', watch: false };
     case 'challenge.failed':

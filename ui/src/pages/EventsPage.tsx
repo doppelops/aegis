@@ -3,7 +3,6 @@ import {
   Alert,
   Badge,
   Button,
-  Card,
   Chip,
   Code,
   Divider,
@@ -11,10 +10,8 @@ import {
   Group,
   Loader,
   MultiSelect,
-  Paper,
   SegmentedControl,
   Select,
-  SimpleGrid,
   Stack,
   Text,
   TextInput,
@@ -23,6 +20,7 @@ import {
 import {
   IconBan,
   IconBug,
+  IconDownload,
   IconFilter,
   IconHistory,
   IconPlayerPause,
@@ -45,7 +43,8 @@ import {
   formatBytes,
 } from '../api/client';
 import { DataTable } from '../components/DataTable';
-import { RuleActionsMenu } from '../components/RuleActionsMenu';
+import { RowContextMenu, RuleActionsMenu } from '../components/RuleActionsMenu';
+import type { ThrottleTarget } from '../utils/ruleActions';
 import type { RuleDraft } from '../utils/ruleBuilder';
 import { OUTCOME_OPTIONS, OutcomeFilter, matchesOutcome } from '../utils/outcome';
 import { parseUserAgent } from '../utils/userAgent';
@@ -57,6 +56,7 @@ import {
 } from '../api/configTypes';
 import { EventCountsChart } from '../components/EventCountsChart';
 import { PageHeader } from '../components/PageHeader';
+import { EmptyState, GroupHeading, KeyValueList, SectionCard, StatusBadge } from '../components/ui';
 import { trafficMeta } from '../utils/traffic';
 
 /** A filter the Overview cards open the Events page with. */
@@ -82,8 +82,9 @@ interface Props {
   onTogglePause: () => void;
   onClear: () => void;
   canWrite: boolean;
-  onQuickBan: (ip: string) => void;
+  onQuickBan: (ip: string, ttl?: string) => void;
   onRuleAction: (draft: RuleDraft, route?: string) => void;
+  onThrottle?: (target: ThrottleTarget) => void;
   onTestRequest: (prefill: Partial<ExplainRequest>) => void;
   onOpenSite: (routeName: string) => void;
   onAddSiteForHost: (host: string) => void;
@@ -122,6 +123,49 @@ function eventDedupKey(ev: AegisEvent): string {
   return `${ev.timestamp}|${ev.kind}|${ev.client_ip ?? ''}|${ev.route ?? ''}|${ev.host ?? ''}|${ev.method ?? ''}|${ev.path ?? ''}|${ev.score}`;
 }
 
+function csvCell(v: unknown): string {
+  const s = v == null ? '' : String(v);
+  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+function downloadEventsCSV(rows: AegisEvent[]) {
+  const headers = ['timestamp', 'kind', 'action', 'mode', 'host', 'route', 'method', 'path', 'status_code', 'client_ip', 'asn', 'asn_org', 'country', 'datacenter', 'traffic', 'score', 'reason', 'user_agent'];
+  const lines = [
+    headers.join(','),
+    ...rows.map((e) =>
+      [
+        e.timestamp,
+        e.kind,
+        e.action ?? '',
+        e.mode ?? '',
+        e.host ?? '',
+        e.route ?? '',
+        e.method ?? '',
+        e.path ?? '',
+        e.status_code ?? '',
+        e.client_ip ?? '',
+        e.asn ?? '',
+        e.asn_org ?? '',
+        e.country ?? '',
+        e.datacenter ? 'true' : 'false',
+        e.traffic ?? '',
+        e.score,
+        e.reason ?? '',
+        e.user_agent ?? '',
+      ]
+        .map(csvCell)
+        .join(','),
+    ),
+  ];
+  const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `aegis-events-${new Date().toISOString().replace(/[:.]/g, '-')}.csv`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
 /** The recorded request details of an event on one line (empty when events.record_requests was off). */
 function requestDetailsLine(ev: AegisEvent): string {
   const fetch = [ev.sec_fetch_site, ev.sec_fetch_mode].filter(Boolean).join('/');
@@ -153,6 +197,7 @@ export function EventsPage({
   canWrite,
   onQuickBan,
   onRuleAction,
+  onThrottle,
   onTestRequest,
   onOpenSite,
   onAddSiteForHost,
@@ -168,6 +213,7 @@ export function EventsPage({
   const [kindFilters, setKindFilters] = useState<string[]>([]);
   const [query, setQuery] = useState('');
   const [selectedEvent, setSelectedEvent] = useState<AegisEvent | null>(null);
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; event: AegisEvent } | null>(null);
 
   const [outcomeFilter, setOutcomeFilter] = useState<OutcomeFilter>('all');
   const [datacenterOnly, setDatacenterOnly] = useState(false);
@@ -503,59 +549,31 @@ export function EventsPage({
 
   const visibleRows = isLive ? filtered.slice(0, 200) : filtered;
   const columns = useMemo(
-    () => buildEventColumns({ showDate: showDateInTable, catchAllRoutes, canWrite, onQuickBan, onRule: onRuleAction }),
-    [showDateInTable, catchAllRoutes, canWrite, onQuickBan, onRuleAction],
+    () => buildEventColumns({ showDate: showDateInTable, catchAllRoutes, canWrite, onQuickBan, onRule: onRuleAction, onThrottle }),
+    [showDateInTable, catchAllRoutes, canWrite, onQuickBan, onRuleAction, onThrottle],
   );
 
   return (
-    <Stack gap="md">
+    <div className="aegis-page">
       <PageHeader
         title="Events"
         description={
           isLive
-            ? `Real-time stream of Aegis decisions (${filtered.length} shown). Click any row to inspect details.`
-            : `Saved event history (${filtered.length} matching of ${historyEvents.length} loaded). Click any row to inspect details.`
+            ? `Real-time stream of Aegis decisions (${filtered.length} shown). Click any row to inspect details, or right-click for quick actions.`
+            : `Saved event history (${filtered.length} matching of ${historyEvents.length} loaded). Click any row to inspect details, or right-click for quick actions.`
         }
         rightSection={
-          <Group gap="xs" wrap="wrap">
-            <SegmentedControl
-              size="xs"
-              value={rangePreset}
-              onChange={(v) => handleRangeChange(v as RangePreset)}
-              data={RANGE_OPTIONS}
-            />
-            {isLive ? (
-              <>
-                <Button
-                  variant={paused ? 'filled' : 'light'}
-                  color={paused ? 'teal' : 'yellow'}
-                  size="xs"
-                  leftSection={paused ? <IconPlayerPlay size={14} /> : <IconPlayerPause size={14} />}
-                  onClick={onTogglePause}
-                >
-                  {paused ? 'Resume' : 'Pause'}
-                </Button>
-                <Button variant="subtle" color="gray" size="xs" leftSection={<IconTrash size={14} />} onClick={onClear}>
-                  Clear
-                </Button>
-              </>
-            ) : (
-              <Button
-                variant="light"
-                size="xs"
-                leftSection={<IconRefresh size={14} />}
-                loading={historyLoading}
-                onClick={() => setRefreshTick((t) => t + 1)}
-              >
-                Refresh
-              </Button>
-            )}
-          </Group>
+          <SegmentedControl
+            size="xs"
+            value={rangePreset}
+            onChange={(v) => handleRangeChange(v as RangePreset)}
+            data={RANGE_OPTIONS}
+          />
         }
       />
 
       {rangePreset === 'custom' && (
-        <Card withBorder padding="sm">
+        <SectionCard>
           <Stack gap="xs">
             <Group gap="sm" align="flex-end" wrap="wrap">
               <TextInput
@@ -587,7 +605,7 @@ export function EventsPage({
               </Text>
             )}
           </Stack>
-        </Card>
+        </SectionCard>
       )}
 
       <EventCountsChart
@@ -601,134 +619,175 @@ export function EventsPage({
         onOpenHistorySettings={onOpenHistorySettings}
       />
 
-      <Card withBorder padding="sm">
-        <Group gap="sm" wrap="wrap" align="center" mb="xs">
-          <SegmentedControl
-            size="xs"
-            aria-label="Outcome"
-            value={outcomeFilter}
-            onChange={(v) => setOutcomeFilter(v as OutcomeFilter)}
-            data={OUTCOME_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
-          />
-          <Chip size="xs" variant="light" checked={datacenterOnly} onChange={setDatacenterOnly} color="violet">
-            Datacenter only
-          </Chip>
-          <Text size="xs" c="dimmed">
-            {OUTCOME_OPTIONS.find((o) => o.value === outcomeFilter)?.tip}
-          </Text>
-        </Group>
-        <Group gap="sm" wrap="wrap" align="center">
-          <TextInput
-            style={{ flex: 1, minWidth: 200 }}
-            placeholder="Search IP, ASN, org, client type, User-Agent, datacenter, JA4, country, or reason..."
-            leftSection={<IconSearch size={16} />}
-            value={query}
-            onChange={(e) => setQuery(e.currentTarget.value)}
-          />
-          <Select
-            placeholder="All domains"
-            data={domainOptions}
-            value={hostFilter}
-            onChange={(v) => setHostFilter(v)}
-            searchable
-            clearable
-            w={200}
-            nothingFoundMessage="No matching domain"
-          />
-          <Select
-            data={siteOptions}
-            value={routeFilter}
-            allowDeselect={false}
-            onChange={(v) => onRouteFilterChange(v ?? 'all')}
-            w={160}
-          />
-          <MultiSelect
-            placeholder="All event kinds"
-            data={EVENT_KIND_OPTIONS}
-            value={kindFilters}
-            onChange={setKindFilters}
-            clearable
-            searchable
-            maxDropdownHeight={260}
-            w={240}
-          />
-          {hasActiveFilters && (
-            <Button
-              variant="subtle"
-              color="gray"
-              size="xs"
-              leftSection={<IconX size={14} />}
-              onClick={clearAllFilters}
-            >
-              Reset
-            </Button>
-          )}
-        </Group>
-      </Card>
-
       {historyError && !isLive && (
         <Alert color="red" variant="light" title="Could not load event history">
           {historyError}
         </Alert>
       )}
 
-      <Card withBorder padding="md">
-        {historyLoading && !isLive && historyEvents.length === 0 ? (
-          <Group gap="xs" py="md" justify="center">
-            <Loader size="sm" />
-            <Text size="sm" c="dimmed">
-              Loading event history...
-            </Text>
-          </Group>
-        ) : visibleRows.length === 0 ? (
-          <Text size="sm" c="dimmed">
-            {isLive
-              ? 'No matching events in the live buffer. Switch to a time range (1h, 24h, 7d) to search saved history.'
-              : 'No matching events found in this time range.'}
-          </Text>
-        ) : (
-          <Stack gap="sm">
+      <SectionCard>
+        <Stack gap="sm">
+          <div className="aegis-filter-bar">
+            <TextInput
+              size="xs"
+              className="aegis-filter-search"
+              placeholder="Search IP, ASN, org, client type, User-Agent, datacenter, JA4, country, or reason..."
+              leftSection={<IconSearch size={14} />}
+              value={query}
+              onChange={(e) => setQuery(e.currentTarget.value)}
+            />
+            <Select
+              size="xs"
+              placeholder="All domains"
+              data={domainOptions}
+              value={hostFilter}
+              onChange={(v) => setHostFilter(v)}
+              searchable
+              clearable
+              w={190}
+              nothingFoundMessage="No matching domain"
+            />
+            <Select
+              size="xs"
+              data={siteOptions}
+              value={routeFilter}
+              allowDeselect={false}
+              onChange={(v) => onRouteFilterChange(v ?? 'all')}
+              w={150}
+            />
+            <MultiSelect
+              size="xs"
+              placeholder="All event kinds"
+              data={EVENT_KIND_OPTIONS}
+              value={kindFilters}
+              onChange={setKindFilters}
+              clearable
+              searchable
+              maxDropdownHeight={260}
+              w={220}
+            />
+            {hasActiveFilters && (
+              <Button
+                variant="subtle"
+                color="gray"
+                size="xs"
+                leftSection={<IconX size={14} />}
+                onClick={clearAllFilters}
+              >
+                Reset
+              </Button>
+            )}
+          </div>
+
+          {historyLoading && !isLive && historyEvents.length === 0 ? (
+            <Group gap="xs" py="md" justify="center">
+              <Loader size="sm" />
+              <Text size="sm" c="dimmed">
+                Loading event history...
+              </Text>
+            </Group>
+          ) : (
             <DataTable
               id="events"
               data={visibleRows}
               columns={columns}
               getRowId={(ev) => String(ev._seq ?? eventDedupKey(ev))}
               onRowClick={setSelectedEvent}
+              onRowContextMenu={(ev, me) => setCtxMenu({ x: me.clientX, y: me.clientY, event: ev })}
               groupOrder={EVENT_COLUMN_GROUPS}
-              height="clamp(480px, calc(100vh - 340px), 780px)"
-            />
-
-            {!isLive && (
-              <Group justify="space-between" align="center" pt="xs">
-                <Text size="xs" c="dimmed">
-                  Showing {visibleRows.length}
-                  {visibleRows.length !== historyEvents.length ? ` matching of ${historyEvents.length}` : ''} loaded events
-                  {isPersistentHistoryBackend(historyConfig?.backend) &&
-                  effectiveAllowedSamplePercent(historyConfig) < 100 &&
-                  (kindFilters.length === 0 || kindFilters.includes('request.allowed'))
-                    ? ` (allowed visits sampled at ${effectiveAllowedSamplePercent(historyConfig)}%; timeline totals are exact)`
-                    : ''}
-                </Text>
-                {hasMore ? (
-                  <Button
+              height="clamp(520px, calc(100vh - 300px), 840px)"
+              empty={
+                <EmptyState
+                  title={isLive ? 'No matching events in the live buffer' : 'No matching events in this time range'}
+                  description={isLive ? 'Switch to 1h, 24h, or 7d above to search saved history.' : undefined}
+                />
+              }
+              toolbar={
+                <>
+                  {isLive ? (
+                    <>
+                      <Button
+                        variant={paused ? 'filled' : 'default'}
+                        color={paused ? 'yellow' : undefined}
+                        size="compact-xs"
+                        leftSection={paused ? <IconPlayerPlay size={13} /> : <IconPlayerPause size={13} />}
+                        onClick={onTogglePause}
+                      >
+                        {paused ? 'Resume' : 'Pause'}
+                      </Button>
+                      <Button variant="subtle" color="gray" size="compact-xs" leftSection={<IconTrash size={13} />} onClick={onClear}>
+                        Clear
+                      </Button>
+                    </>
+                  ) : (
+                    <Button
+                      variant="default"
+                      size="compact-xs"
+                      leftSection={<IconRefresh size={13} />}
+                      loading={historyLoading}
+                      onClick={() => setRefreshTick((t) => t + 1)}
+                    >
+                      Refresh
+                    </Button>
+                  )}
+                  <SegmentedControl
                     size="xs"
-                    variant="light"
-                    leftSection={<IconHistory size={14} />}
-                    loading={loadingOlder}
-                    onClick={() => void handleLoadOlder()}
+                    aria-label="Outcome"
+                    value={outcomeFilter}
+                    onChange={(v) => setOutcomeFilter(v as OutcomeFilter)}
+                    data={OUTCOME_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
+                  />
+                  <Chip size="xs" variant="light" checked={datacenterOnly} onChange={setDatacenterOnly}>
+                    Datacenter only
+                  </Chip>
+                  <Button
+                    variant="subtle"
+                    color="gray"
+                    size="compact-xs"
+                    leftSection={<IconDownload size={13} />}
+                    disabled={filtered.length === 0}
+                    onClick={() => downloadEventsCSV(filtered)}
                   >
-                    Load older events
+                    CSV
                   </Button>
-                ) : (
                   <Text size="xs" c="dimmed">
-                    End of matching events in this range
+                    {visibleRows.length} shown{paused && isLive ? ' · paused' : ''}
                   </Text>
-                )}
-              </Group>
-            )}
-          </Stack>
-        )}
-      </Card>
+                </>
+              }
+            />
+          )}
+
+          {!isLive && visibleRows.length > 0 && (
+            <Group justify="space-between" align="center" pt="xs">
+              <Text size="xs" c="dimmed">
+                Showing {visibleRows.length}
+                {visibleRows.length !== historyEvents.length ? ` matching of ${historyEvents.length}` : ''} loaded events
+                {isPersistentHistoryBackend(historyConfig?.backend) &&
+                effectiveAllowedSamplePercent(historyConfig) < 100 &&
+                (kindFilters.length === 0 || kindFilters.includes('request.allowed'))
+                  ? ` (routine allowed visits sampled at ${effectiveAllowedSamplePercent(historyConfig)}%; notable and agent events always kept; timeline totals are exact)`
+                  : ''}
+              </Text>
+              {hasMore ? (
+                <Button
+                  size="xs"
+                  variant="default"
+                  leftSection={<IconHistory size={14} />}
+                  loading={loadingOlder}
+                  onClick={() => void handleLoadOlder()}
+                >
+                  Load older events
+                </Button>
+              ) : (
+                <Text size="xs" c="dimmed">
+                  End of matching events in this range
+                </Text>
+              )}
+            </Group>
+          )}
+        </Stack>
+      </SectionCard>
 
       <Drawer
         opened={Boolean(selectedEvent)}
@@ -742,7 +801,7 @@ export function EventsPage({
                 {selectedEvent.kind}
               </Badge>
               {selectedEvent.action && (
-                <Badge color={actionColor(selectedEvent.action)} variant="outline">
+                <Badge color={actionColor(selectedEvent.action)} variant="light">
                   {selectedEvent.action}
                 </Badge>
               )}
@@ -754,8 +813,8 @@ export function EventsPage({
       >
         {selectedEvent && (
           <Stack gap="md">
-            <Paper withBorder p="sm" radius="md">
-              <SimpleGrid cols={2} spacing="xs">
+            <SectionCard>
+              <div className="aegis-kv-grid">
                 <div>
                   <Text size="xs" c="dimmed">Timestamp</Text>
                   <Text size="xs" ff="monospace">{new Date(selectedEvent.timestamp).toLocaleString()}</Text>
@@ -768,25 +827,38 @@ export function EventsPage({
                   <Text size="xs" c="dimmed">Domain</Text>
                   <Code>{selectedEvent.host || '-'}</Code>
                 </div>
+                <div>
+                  <Text size="xs" c="dimmed">Mode</Text>
+                  <Text size="xs">{selectedEvent.mode === 'shadow' ? 'Watch only' : selectedEvent.mode || '-'}</Text>
+                </div>
+                <div>
+                  <Text size="xs" c="dimmed">Route</Text>
+                  <Group gap={4}>
+                    <Text size="xs">{selectedEvent.route || '-'}</Text>
+                    {selectedEvent.route && catchAllRoutes.includes(selectedEvent.route) && (
+                      <Badge size="xs" variant="default">catch-all</Badge>
+                    )}
+                  </Group>
+                </div>
                 {selectedEvent.path && (
-                  <div style={{ gridColumn: '1 / -1' }}>
+                  <div className="aegis-kv-full">
                     <Text size="xs" c="dimmed">Request</Text>
-                    <Code style={{ overflowWrap: 'anywhere' }}>
+                    <Code className="aegis-code-wrap">
                       {selectedEvent.method ? `${selectedEvent.method} ` : ''}
                       {selectedEvent.path}
                     </Code>
                   </div>
                 )}
                 {selectedEvent.user_agent && (
-                  <div style={{ gridColumn: '1 / -1' }}>
+                  <div className="aegis-kv-full">
                     <Text size="xs" c="dimmed">User-Agent</Text>
-                    <Code style={{ overflowWrap: 'anywhere' }}>{selectedEvent.user_agent}</Code>
+                    <Code className="aegis-code-wrap">{selectedEvent.user_agent}</Code>
                   </div>
                 )}
                 {selectedEvent.status_code ? (
-                  <div style={{ gridColumn: '1 / -1' }}>
+                  <div className="aegis-kv-full">
                     <Text size="xs" c="dimmed">Response</Text>
-                    <Code style={{ overflowWrap: 'anywhere' }}>
+                    <Code className="aegis-code-wrap">
                       {[
                         String(selectedEvent.status_code),
                         selectedEvent.content_type,
@@ -799,15 +871,15 @@ export function EventsPage({
                   </div>
                 ) : null}
                 {selectedEvent.referer && (
-                  <div style={{ gridColumn: '1 / -1' }}>
+                  <div className="aegis-kv-full">
                     <Text size="xs" c="dimmed">Referer</Text>
-                    <Code style={{ overflowWrap: 'anywhere' }}>{selectedEvent.referer}</Code>
+                    <Code className="aegis-code-wrap">{selectedEvent.referer}</Code>
                   </div>
                 )}
                 {(selectedEvent.profile || selectedEvent.protocol || selectedEvent.verified || selectedEvent.pass_tier) && (
-                  <div style={{ gridColumn: '1 / -1' }}>
-                    <Text size="xs" c="dimmed">Judged as</Text>
-                    <Code style={{ overflowWrap: 'anywhere' }}>
+                  <div className="aegis-kv-full">
+                    <Text size="xs" c="dimmed">Evaluated as</Text>
+                    <Code className="aegis-code-wrap">
                       {[
                         selectedEvent.profile ? `profile ${selectedEvent.profile}` : undefined,
                         selectedEvent.protocol,
@@ -820,11 +892,11 @@ export function EventsPage({
                   </div>
                 )}
                 {selectedEvent.tags && selectedEvent.tags.length > 0 && (
-                  <div style={{ gridColumn: '1 / -1' }}>
-                    <Text size="xs" c="dimmed">Signals that fired</Text>
+                  <div className="aegis-kv-full">
+                    <Text size="xs" c="dimmed">Signals</Text>
                     <Group gap={4} mt={2}>
                       {selectedEvent.tags.map((t) => (
-                        <Badge key={t} size="xs" variant="light" color="gray" tt="none">
+                        <Badge key={t} size="xs" variant="default">
                           {t}
                         </Badge>
                       ))}
@@ -832,95 +904,39 @@ export function EventsPage({
                   </div>
                 )}
                 {requestDetailsLine(selectedEvent) && (
-                  <div style={{ gridColumn: '1 / -1' }}>
+                  <div className="aegis-kv-full">
                     <Text size="xs" c="dimmed">Request details</Text>
-                    <Code style={{ overflowWrap: 'anywhere' }}>{requestDetailsLine(selectedEvent)}</Code>
+                    <Code className="aegis-code-wrap">{requestDetailsLine(selectedEvent)}</Code>
                   </div>
                 )}
-                <div>
-                  <Text size="xs" c="dimmed">Route</Text>
-                  <Group gap={4}>
-                    <Text size="xs">{selectedEvent.route || '-'}</Text>
-                    {selectedEvent.route && catchAllRoutes.includes(selectedEvent.route) && (
-                      <Badge size="xs" color="orange" variant="light">
-                        catch-all
-                      </Badge>
-                    )}
-                  </Group>
-                </div>
-                <div>
-                  <Text size="xs" c="dimmed">Mode</Text>
-                  <Text size="xs">{selectedEvent.mode === 'shadow' ? 'watch only' : selectedEvent.mode || '-'}</Text>
-                </div>
-              </SimpleGrid>
-            </Paper>
+              </div>
+            </SectionCard>
 
-            <Stack gap="xs">
-              <Text size="xs" fw={600} c="dimmed" tt="uppercase">
-                Visitor
-              </Text>
-              <Paper withBorder p="sm" radius="md">
-                <Stack gap="xs">
-                  <Group justify="space-between">
-                    <Text size="xs" c="dimmed">Client IP</Text>
-                    <Code>{selectedEvent.client_ip || '-'}</Code>
-                  </Group>
-                  <Group justify="space-between">
-                    <Text size="xs" c="dimmed">Subnet prefix</Text>
-                    <Code>{selectedEvent.prefix || '-'}</Code>
-                  </Group>
-                  <Group justify="space-between">
-                    <Text size="xs" c="dimmed">ASN</Text>
-                    <Code>{selectedEvent.asn ? `AS${selectedEvent.asn}` : '-'}</Code>
-                  </Group>
-                  {selectedEvent.asn_org && (
-                    <Group justify="space-between" wrap="nowrap" gap="sm">
-                      <Text size="xs" c="dimmed">Network org</Text>
-                      <Text size="xs" fw={500} ta="right">{selectedEvent.asn_org}</Text>
-                    </Group>
-                  )}
-                  {selectedEvent.traffic && (
-                    <Group justify="space-between">
-                      <Text size="xs" c="dimmed">Client type</Text>
-                      <Badge size="xs" variant="light" color={trafficMeta(selectedEvent.traffic).color}>
-                        {trafficMeta(selectedEvent.traffic).label}
-                      </Badge>
-                    </Group>
-                  )}
-                  <Group justify="space-between">
-                    <Text size="xs" c="dimmed">Network type</Text>
-                    {selectedEvent.datacenter ? (
-                      <Badge size="xs" variant="light" color="violet">
-                        Datacenter / cloud
-                      </Badge>
-                    ) : (
-                      <Text size="xs" c="dimmed">Standard / unknown</Text>
-                    )}
-                  </Group>
-                  <Group justify="space-between">
-                    <Text size="xs" c="dimmed">Country</Text>
-                    <Code>{selectedEvent.country || '-'}</Code>
-                  </Group>
-                  <Group justify="space-between" wrap="nowrap" gap="sm">
-                    <Text size="xs" c="dimmed">JA4</Text>
-                    <Code style={{ wordBreak: 'break-all' }}>{selectedEvent.ja4 || '-'}</Code>
-                  </Group>
-                  {selectedEvent.token_id && (
-                    <Group justify="space-between" wrap="nowrap" gap="sm">
-                      <Text size="xs" c="dimmed">Token ID</Text>
-                      <Code style={{ wordBreak: 'break-all' }}>{selectedEvent.token_id}</Code>
-                    </Group>
-                  )}
-                </Stack>
-              </Paper>
-            </Stack>
+            <SectionCard title="Visitor">
+              <KeyValueList
+                items={[
+                  { label: 'Client IP', value: selectedEvent.client_ip || '-', mono: true },
+                  { label: 'Subnet prefix', value: selectedEvent.prefix || '-', mono: true },
+                  { label: 'ASN', value: selectedEvent.asn ? `AS${selectedEvent.asn}` : '-', mono: true },
+                  ...(selectedEvent.asn_org ? [{ label: 'Network org', value: selectedEvent.asn_org }] : []),
+                  ...(selectedEvent.traffic
+                    ? [{ label: 'Client type', value: <Badge size="xs" variant="light" color={trafficMeta(selectedEvent.traffic).color}>{trafficMeta(selectedEvent.traffic).label}</Badge> }]
+                    : []),
+                  {
+                    label: 'Network type',
+                    value: selectedEvent.datacenter ? <StatusBadge size="xs" tone="tag">Datacenter / cloud</StatusBadge> : 'Standard / unknown',
+                  },
+                  { label: 'Country', value: selectedEvent.country || '-', mono: true },
+                  { label: 'JA4', value: selectedEvent.ja4 || '-', mono: true },
+                  ...(selectedEvent.token_id ? [{ label: 'Token ID', value: selectedEvent.token_id, mono: true }] : []),
+                ]}
+              />
+            </SectionCard>
 
             {selectedEvent.reason && (
               <Stack gap="xs">
                 <Group gap="xs" align="center">
-                  <Text size="xs" fw={600} c="dimmed" tt="uppercase">
-                    Decision reason
-                  </Text>
+                  <GroupHeading>Decision reason</GroupHeading>
                   {(() => {
                     const tag = reasonBadge(selectedEvent.reason, selectedEvent.mode);
                     return tag ? (
@@ -953,7 +969,7 @@ export function EventsPage({
               {selectedEvent.client_ip && (
                 <Button
                   size="xs"
-                  variant="light"
+                  variant="default"
                   leftSection={<IconBug size={14} />}
                   onClick={() => {
                     onTestRequest({
@@ -967,26 +983,39 @@ export function EventsPage({
                     setSelectedEvent(null);
                   }}
                 >
-                  Test in simulator
+                  Test request
                 </Button>
               )}
               <RuleActionsMenu
                 asButton
+                ip={selectedEvent.client_ip}
                 asn={selectedEvent.asn}
                 userAgent={selectedEvent.user_agent}
                 path={selectedEvent.path}
+                verifiedCaller={selectedEvent.verified_caller}
                 disabled={!canWrite}
                 onRule={(d) => {
                   const route = selectedEvent.route;
                   setSelectedEvent(null);
                   onRuleAction(d, route);
                 }}
+                onQuickBan={(ip, ttl) => {
+                  setSelectedEvent(null);
+                  onQuickBan(ip, ttl);
+                }}
+                onThrottle={
+                  onThrottle
+                    ? (target) => {
+                        setSelectedEvent(null);
+                        onThrottle(target);
+                      }
+                    : undefined
+                }
               />
               {selectedEvent.host && selectedEvent.route && catchAllRoutes.includes(selectedEvent.route) && (
                 <Button
                   size="xs"
-                  color="orange"
-                  variant="light"
+                  variant="default"
                   leftSection={<IconPlus size={14} />}
                   onClick={() => {
                     const h = selectedEvent.host!;
@@ -994,7 +1023,7 @@ export function EventsPage({
                     onAddSiteForHost(h);
                   }}
                 >
-                  Add site for {selectedEvent.host}
+                  Add route for {selectedEvent.host}
                 </Button>
               )}
               {selectedEvent.route && (
@@ -1008,7 +1037,7 @@ export function EventsPage({
                     onOpenSite(r);
                   }}
                 >
-                  Open site
+                  Open route
                 </Button>
               )}
               {selectedEvent.client_ip && (
@@ -1034,6 +1063,41 @@ export function EventsPage({
           </Stack>
         )}
       </Drawer>
-    </Stack>
+
+      {ctxMenu && (
+        <RowContextMenu
+          x={ctxMenu.x}
+          y={ctxMenu.y}
+          subject={{
+            ip: ctxMenu.event.client_ip,
+            asn: ctxMenu.event.asn,
+            userAgent: ctxMenu.event.user_agent,
+            path: ctxMenu.event.path,
+            verifiedCaller: ctxMenu.event.verified_caller,
+          }}
+          canWrite={canWrite}
+          onClose={() => setCtxMenu(null)}
+          onInspect={() => setSelectedEvent(ctxMenu.event)}
+          onTestRequest={
+            ctxMenu.event.client_ip
+              ? () =>
+                  onTestRequest({
+                    client_ip: ctxMenu.event.client_ip,
+                    host: ctxMenu.event.host,
+                    route: ctxMenu.event.route,
+                    asn: ctxMenu.event.asn,
+                    country: ctxMenu.event.country,
+                    ja4: ctxMenu.event.ja4,
+                  })
+              : undefined
+          }
+          onRule={(d) => onRuleAction(d, ctxMenu.event.route)}
+          onQuickBan={onQuickBan}
+          onThrottle={onThrottle}
+          onFilterHost={ctxMenu.event.host ? () => setHostFilter(ctxMenu.event.host!) : undefined}
+          hostLabel={ctxMenu.event.host}
+        />
+      )}
+    </div>
   );
 }

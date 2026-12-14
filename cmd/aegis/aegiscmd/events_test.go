@@ -34,7 +34,7 @@ func TestEventStoresKeepHistoryAcrossRestart(t *testing.T) {
 	now := time.Now().UTC()
 	for _, s := range es.busSinks() {
 		_ = s.Handle(context.Background(), engine.Event{Kind: engine.EventRequestDenied, Timestamp: now, Host: "shop.example", Score: 77})
-		_ = s.Handle(context.Background(), engine.Event{Kind: engine.EventRequestAllowed, Timestamp: now, Score: 1})
+		_ = s.Handle(context.Background(), engine.Event{Kind: engine.EventRequestAllowed, Timestamp: now})
 	}
 	if err := es.close(); err != nil { // shutdown flushes the queues
 		t.Fatal(err)

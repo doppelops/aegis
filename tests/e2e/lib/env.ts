@@ -13,6 +13,8 @@ export function state(): State {
 export const proxyUrl = (): string => `http://127.0.0.1:${state().proxyPort}`;
 export const adminUrl = (): string => `http://127.0.0.1:${state().adminPort}`;
 export const consoleUrl = (): string => `http://127.0.0.1:${state().uiPort}`;
+/** The Console in front of the Aegis that has a demo plugin panel. */
+export const panelConsoleUrl = (): string => `http://127.0.0.1:${state().panelUiPort}`;
 
 /** A visitor of mysite.test arriving from `ip` (Aegis trusts 127.0.0.1, so X-Forwarded-For sets the address). */
 export class Visitor {

@@ -95,7 +95,7 @@ func TestControlAPIAuthHostCORSAndConfigJSON(t *testing.T) {
 	}
 	h := admin.New(telemetry.NewMetrics(), admin.Options{
 		Store: newMapStore(), Clock: fixedClock{now: time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)},
-		Config: cfg, BearerDigests: digests,
+		Config: cfg, BearerDigests: digests, Version: "v0.13.0", Commit: "abc1234",
 	})
 
 	// DNS rebinding Host rejected with 403.
@@ -112,6 +112,15 @@ func TestControlAPIAuthHostCORSAndConfigJSON(t *testing.T) {
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "http://127.0.0.1:9090/api/v1/decisions", strings.NewReader(`{}`)))
 	if rec.Code != http.StatusUnauthorized || rec.Header().Get("WWW-Authenticate") != "Bearer" {
 		t.Fatalf("unauth status=%d hdr=%q, want 401 Bearer", rec.Code, rec.Header().Get("WWW-Authenticate"))
+	}
+
+	// Status returns version and commit when configured.
+	req = httptest.NewRequest(http.MethodGet, "http://127.0.0.1:9090/api/v1/status", nil)
+	req.Header.Set("Authorization", "Bearer "+testTokA)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"version":"v0.13.0"`) || !strings.Contains(rec.Body.String(), `"commit":"abc1234"`) {
+		t.Fatalf("status version: code=%d body=%s", rec.Code, rec.Body.String())
 	}
 
 	// Disallowed CORS origin gets no ACAO header; allowed origin gets ACAO on preflight.

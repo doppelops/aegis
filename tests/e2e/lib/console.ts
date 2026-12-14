@@ -37,7 +37,7 @@ export function watchForErrors(page: Page): string[] {
 
 /** The first whole number written before `label` in the text of the element holding `anchor` (a Console stat card). */
 export async function statBefore(page: Page, anchor: string, label: string): Promise<number> {
-  const card = page.getByText(anchor, { exact: false }).first().locator('xpath=ancestor::*[contains(@class,"mantine-Card-root") or contains(@class,"mantine-Paper-root")][1]');
+  const card = page.getByText(anchor, { exact: false }).first().locator('xpath=ancestor::*[contains(@class,"aegis-stat-cell") or contains(@class,"aegis-section") or contains(@class,"mantine-Card-root") or contains(@class,"mantine-Paper-root")][1]');
   const text = (await card.innerText()).replace(/\s+/g, ' ');
   const m = new RegExp(`(\\d[\\d,]*)\\s+${label}`).exec(text);
   if (!m) throw new Error(`no "<number> ${label}" in the "${anchor}" card: ${text}`);

@@ -15,17 +15,17 @@ import { SummaryCountry, SummaryMethod, SummaryTimelineBucket } from '../api/cli
 import { EChart } from './EChart';
 
 const METHOD_COLORS: Record<string, string> = {
-  pow_wall: '#fd7e14',
-  automation: '#e64980',
-  interaction: '#d6336c',
-  ladder: '#f76707',
-  waf: '#fa5252',
-  traps: '#be4bdb',
-  threat_feeds: '#e8590c',
-  datacenter: '#7950f2',
-  impersonation: '#fab005',
-  rate_limit: '#4c6ef5',
-  policy_scoring: '#868e96',
+  pow_wall: '#d97706',
+  automation: '#e03131',
+  interaction: '#d97706',
+  ladder: '#d97706',
+  waf: '#e03131',
+  traps: '#e03131',
+  threat_feeds: '#e03131',
+  datacenter: '#64748b',
+  impersonation: '#d97706',
+  rate_limit: '#3b82f6',
+  policy_scoring: '#64748b',
 };
 
 const METHOD_SEARCH_HINTS: Record<string, string> = {
@@ -82,8 +82,8 @@ export function ProtectionTimelineChart({ timeline, showRouter, multiDay, height
         stack: 'web',
         smooth: 0.3,
         showSymbol: false,
-        lineStyle: { width: 2, color: '#12b886' },
-        itemStyle: { color: '#12b886' },
+        lineStyle: { width: 2, color: '#0ca678' },
+        itemStyle: { color: '#0ca678' },
         areaStyle: {
           color: {
             type: 'linear',
@@ -92,8 +92,8 @@ export function ProtectionTimelineChart({ timeline, showRouter, multiDay, height
             x2: 0,
             y2: 1,
             colorStops: [
-              { offset: 0, color: 'rgba(18, 184, 134, 0.34)' },
-              { offset: 1, color: 'rgba(18, 184, 134, 0.03)' },
+              { offset: 0, color: 'rgba(12, 166, 120, 0.28)' },
+              { offset: 1, color: 'rgba(12, 166, 120, 0.02)' },
             ],
           },
         },
@@ -105,8 +105,8 @@ export function ProtectionTimelineChart({ timeline, showRouter, multiDay, height
         stack: 'web',
         smooth: 0.3,
         showSymbol: false,
-        lineStyle: { width: 2, color: '#fd7e14' },
-        itemStyle: { color: '#fd7e14' },
+        lineStyle: { width: 2, color: '#d97706' },
+        itemStyle: { color: '#d97706' },
         areaStyle: {
           color: {
             type: 'linear',
@@ -115,8 +115,8 @@ export function ProtectionTimelineChart({ timeline, showRouter, multiDay, height
             x2: 0,
             y2: 1,
             colorStops: [
-              { offset: 0, color: 'rgba(253, 126, 20, 0.42)' },
-              { offset: 1, color: 'rgba(253, 126, 20, 0.05)' },
+              { offset: 0, color: 'rgba(217, 119, 6, 0.32)' },
+              { offset: 1, color: 'rgba(217, 119, 6, 0.04)' },
             ],
           },
         },
@@ -128,8 +128,8 @@ export function ProtectionTimelineChart({ timeline, showRouter, multiDay, height
         stack: 'web',
         smooth: 0.3,
         showSymbol: false,
-        lineStyle: { width: 2, color: '#fa5252' },
-        itemStyle: { color: '#fa5252' },
+        lineStyle: { width: 2, color: '#e03131' },
+        itemStyle: { color: '#e03131' },
         areaStyle: {
           color: {
             type: 'linear',
@@ -138,8 +138,8 @@ export function ProtectionTimelineChart({ timeline, showRouter, multiDay, height
             x2: 0,
             y2: 1,
             colorStops: [
-              { offset: 0, color: 'rgba(250, 82, 82, 0.48)' },
-              { offset: 1, color: 'rgba(250, 82, 82, 0.06)' },
+              { offset: 0, color: 'rgba(224, 49, 49, 0.36)' },
+              { offset: 1, color: 'rgba(224, 49, 49, 0.04)' },
             ],
           },
         },
@@ -154,8 +154,8 @@ export function ProtectionTimelineChart({ timeline, showRouter, multiDay, height
         yAxisIndex: 1,
         smooth: 0.25,
         showSymbol: false,
-        lineStyle: { width: 1.8, type: 'dashed', color: '#7950f2' },
-        itemStyle: { color: '#7950f2' },
+        lineStyle: { width: 1.8, type: 'dashed', color: '#64748b' },
+        itemStyle: { color: '#64748b' },
         data: router,
       });
     }
@@ -174,9 +174,9 @@ export function ProtectionTimelineChart({ timeline, showRouter, multiDay, height
       yAxes.push({
         type: 'value',
         name: 'Router',
-        nameTextStyle: { color: '#7950f2', fontSize: 11 },
+        nameTextStyle: { color: '#64748b', fontSize: 11 },
         minInterval: 1,
-        axisLabel: { color: '#7950f2', fontSize: 11 },
+        axisLabel: { color: '#64748b', fontSize: 11 },
         splitLine: { show: false },
       });
     }
@@ -411,7 +411,7 @@ export function TopCountriesChart({ countries, onSelectCountry, height = 220 }: 
           type: 'bar',
           stack: 'cc',
           barMaxWidth: 14,
-          itemStyle: { color: '#fa5252', borderRadius: [0, 3, 3, 0] },
+          itemStyle: { color: '#e03131', borderRadius: [0, 3, 3, 0] },
           data: top.map((c) => c.blocked),
         },
         {
@@ -419,7 +419,7 @@ export function TopCountriesChart({ countries, onSelectCountry, height = 220 }: 
           type: 'bar',
           stack: 'cc',
           barMaxWidth: 14,
-          itemStyle: { color: '#fd7e14', borderRadius: [0, 3, 3, 0] },
+          itemStyle: { color: '#d97706', borderRadius: [0, 3, 3, 0] },
           data: top.map((c) => c.challenged),
         },
       ],

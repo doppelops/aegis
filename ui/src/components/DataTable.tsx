@@ -116,6 +116,7 @@ interface Props<T> {
   /** A stable key for a row; rows with the same key are made distinct. */
   getRowId?: (row: T) => string;
   onRowClick?: (row: T) => void;
+  onRowContextMenu?: (row: T, event: MouseEvent) => void;
   initialSort?: { id: string; desc?: boolean }[];
   empty?: ReactNode;
   /** Shown to the left of the Columns button, above the table. */
@@ -131,7 +132,7 @@ function valueType<T>(c: DataColumn<T>, sample: T | undefined): 'number' | 'bool
   return typeof v === 'number' ? 'number' : typeof v === 'boolean' ? 'boolean' : 'text';
 }
 
-export function DataTable<T>({ id, data, columns, getRowId, onRowClick, initialSort, empty, toolbar, groupOrder, height }: Props<T>) {
+export function DataTable<T>({ id, data, columns, getRowId, onRowClick, onRowContextMenu, initialSort, empty, toolbar, groupOrder, height }: Props<T>) {
   const scheme = useComputedColorScheme('dark', { getInitialValueInEffect: true });
   const theme = useMemo(
     () =>
@@ -202,9 +203,9 @@ export function DataTable<T>({ id, data, columns, getRowId, onRowClick, initialS
               </div>
             );
           },
-          hide: !c.defaultVisible,
-          flex: c.fixed ? undefined : c.width,
-          width: c.fixed ? c.width : undefined,
+          initialHide: !c.defaultVisible,
+          initialFlex: c.fixed ? undefined : c.width,
+          initialWidth: c.fixed ? c.width : undefined,
           minWidth: c.fixed ? c.width : minWidth(c),
           maxWidth: c.fixed ? c.width : undefined,
           resizable: !c.fixed,
@@ -212,12 +213,12 @@ export function DataTable<T>({ id, data, columns, getRowId, onRowClick, initialS
           filter: c.fixed ? false : kind === 'number' ? 'agNumberColumnFilter' : 'agTextColumnFilter',
           filterValueGetter: kind === 'boolean' ? (p) => (p.data && c.accessor(p.data) ? 'yes' : 'no') : undefined,
           suppressHeaderFilterButton: c.fixed,
-          pinned: c.pinRight ? 'right' : undefined,
+          initialPinned: c.pinRight ? 'right' : undefined,
           lockPinned: c.pinRight,
           suppressMovable: c.fixed,
           headerClass: right ? 'ag-right-aligned-header' : undefined,
           cellClass: right ? 'ag-right-aligned-cell' : undefined,
-          sort: initialSort?.find((s) => s.id === c.id) ? (initialSort.find((s) => s.id === c.id)?.desc ? 'desc' : 'asc') : undefined,
+          initialSort: initialSort?.find((s) => s.id === c.id) ? (initialSort.find((s) => s.id === c.id)?.desc ? 'desc' : 'asc') : undefined,
         } satisfies ColDef<T>;
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -363,8 +364,8 @@ export function DataTable<T>({ id, data, columns, getRowId, onRowClick, initialS
 
   return (
     <Stack gap="xs">
-      <Group justify="space-between" gap="xs" wrap="wrap">
-        <div>{toolbar}</div>
+      <Group justify="space-between" align="center" gap="xs" wrap="wrap">
+        <div className="aegis-table-toolbar">{toolbar}</div>
         <Popover width={wide ? Math.min(660, 190 * groups.length) : 380} position="bottom-end" withArrow shadow="md" keepMounted={false}>
           <Popover.Target>
             <Button size="compact-xs" variant="light" leftSection={<IconColumns3 size={14} />}>
@@ -431,7 +432,16 @@ export function DataTable<T>({ id, data, columns, getRowId, onRowClick, initialS
         >
           <div style={{ width: topBar.content, height: 1 }} />
         </div>
-        <div style={gridStyle}>
+        <div
+          style={gridStyle}
+          onContextMenu={
+            onRowContextMenu
+              ? (e) => {
+                  if ((e.target as HTMLElement | null)?.closest('.ag-row')) e.preventDefault();
+                }
+              : undefined
+          }
+        >
         <AgGridReact<T>
           theme={theme}
           rowData={data}
@@ -454,6 +464,14 @@ export function DataTable<T>({ id, data, columns, getRowId, onRowClick, initialS
             const c = e.colDef.colId ? byId.get(e.colDef.colId) : undefined;
             if (onRowClick && e.data && !c?.pinRight) onRowClick(e.data);
           }}
+          preventDefaultOnContextMenu={Boolean(onRowContextMenu)}
+          onCellContextMenu={(e) => {
+            if (!onRowContextMenu || !e.data || !e.event) return;
+            const me = e.event as MouseEvent;
+            if (typeof me.clientX !== 'number') return;
+            me.preventDefault();
+            onRowContextMenu(e.data, me);
+          }}
           onBodyScroll={(e) => {
             if (e.direction !== 'horizontal' || !claimScroll('grid')) return;
             if (topRef.current && Math.abs(topRef.current.scrollLeft - e.left) > 1) topRef.current.scrollLeft = e.left;
@@ -461,6 +479,7 @@ export function DataTable<T>({ id, data, columns, getRowId, onRowClick, initialS
           onDisplayedColumnsChanged={measureTopBar}
           onGridSizeChanged={measureTopBar}
           onFirstDataRendered={measureTopBar}
+          maintainColumnOrder
           suppressDragLeaveHidesColumns
           suppressColumnVirtualisation
           suppressCellFocus

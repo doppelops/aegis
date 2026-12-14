@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ActionIcon, Badge, Button, Card, Code, Group, Stack, Text, ThemeIcon, Tooltip } from '@mantine/core';
+import { ActionIcon, Badge, Button, Code, Group, Stack, Text, ThemeIcon, Tooltip } from '@mantine/core';
 import { IconInfoCircle, IconPlus, IconX } from '@tabler/icons-react';
 import { formatAge } from '../api/client';
 import { CatchAllHitSummary } from '../utils/catchAll';
@@ -56,41 +56,36 @@ export function CatchAllNotice({ hits, onAddHost, onReviewSites }: Props) {
       {visible.map((entry) => {
         const { route, hosts } = entry;
         return (
-          <Card
-            key={route.name}
-            withBorder
-            padding="sm"
-            style={{ borderLeft: '3px solid var(--mantine-primary-color-filled)' }}
-          >
+          <div key={route.name} className="aegis-banner-row aegis-notice-accent">
             <Group justify="space-between" align="flex-start" wrap="nowrap" gap="sm">
-              <Group align="flex-start" wrap="nowrap" gap="sm" style={{ minWidth: 0 }}>
-                <ThemeIcon size="sm" variant="light" radius="md" mt={2} style={{ flexShrink: 0 }}>
+              <Group align="flex-start" wrap="nowrap" gap="sm" className="aegis-min-w-0">
+                <ThemeIcon size="sm" variant="light" radius="sm" mt={2} className="aegis-no-shrink">
                   <IconInfoCircle size={15} />
                 </ThemeIcon>
-                <Stack gap={6} style={{ minWidth: 0 }}>
+                <Stack gap={6} className="aegis-min-w-0">
                   <Group gap="xs" wrap="wrap" align="center">
                     <Text size="sm" fw={600}>
                       Unassigned domains hitting catch-all <Code>{route.name}</Code>
                     </Text>
-                    <Badge size="xs" variant="light" color="gray">
+                    <Badge size="xs" variant="default">
                       {route.requests.toLocaleString()} req since start
                     </Badge>
                   </Group>
                   <Text size="xs" c="dimmed">
-                    Domains without a dedicated site above <Code>{route.name}</Code> fall through to this catch-all route. Add a site to manage
-                    one separately, or dismiss this notice if the catch-all is intentional.
+                    Domains without a dedicated route above <Code>{route.name}</Code> fall through to this catch-all. Add a route to manage one
+                    separately, or dismiss this notice if intentional.
                   </Text>
                   <Group gap="xs" wrap="wrap" mt={2}>
                     {hosts.length > 0 ? (
                       hosts.map((h) => (
                         <Tooltip
                           key={h.host}
-                          label={`${h.events.toLocaleString()} recent event${h.events === 1 ? '' : 's'} (last seen ${formatAge(h.lastSeenAt)}). Click to add a dedicated site.`}
+                          label={`${h.events.toLocaleString()} recent event${h.events === 1 ? '' : 's'} (last seen ${formatAge(h.lastSeenAt)}). Click to add a dedicated route.`}
                           withArrow
                         >
                           <Button
                             size="compact-xs"
-                            variant="light"
+                            variant="default"
                             leftSection={<IconPlus size={12} />}
                             onClick={() => onAddHost(h.host)}
                           >
@@ -99,8 +94,8 @@ export function CatchAllNotice({ hits, onAddHost, onReviewSites }: Props) {
                         </Tooltip>
                       ))
                     ) : onReviewSites ? (
-                      <Button size="compact-xs" variant="light" onClick={onReviewSites}>
-                        Review sites
+                      <Button size="compact-xs" variant="default" onClick={onReviewSites}>
+                        Review routes
                       </Button>
                     ) : null}
                   </Group>
@@ -119,7 +114,7 @@ export function CatchAllNotice({ hits, onAddHost, onReviewSites }: Props) {
                 </ActionIcon>
               </Tooltip>
             </Group>
-          </Card>
+          </div>
         );
       })}
     </Stack>

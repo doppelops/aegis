@@ -13,6 +13,7 @@ export type TabKey =
   | 'protection'
   | 'proxy'
   | 'integrations'
+  | 'addons'
   | 'yaml';
 
 /** Where the Console is: a page, and the sub-tab on pages that have one. */
@@ -35,6 +36,7 @@ const SLUGS: Record<TabKey, string> = {
   protection: 'protection',
   proxy: 'proxy',
   integrations: 'integrations',
+  addons: 'add-ons',
   yaml: 'config',
 };
 

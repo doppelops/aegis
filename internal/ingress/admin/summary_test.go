@@ -201,6 +201,20 @@ func TestEventSummarySampledAllowed(t *testing.T) {
 	}
 }
 
+// Always-recorded allowed events (like MCP calls) are weighted as 1, not multiplied by the web sample weight.
+func TestEventSummaryAlwaysRecordedAllowedWeightOne(t *testing.T) {
+	mcpEv := visit(engine.EventRequestAllowed, "", fromCloud)
+	mcpEv.Protocol = "mcp"
+	history := scriptedHistory{
+		counts: []engine.EventCount{{Minute: pruneNow.Add(-10 * time.Minute), Kind: engine.EventRequestAllowed, Host: "a.example", Count: 102}},
+		events: []engine.Event{visit(engine.EventRequestAllowed, "", fromHome), mcpEv, mcpEv},
+	}
+	s := summaryOf(t, pruneHandler(false, NewEventRing(1), history), "")
+	if s.Web.Allowed != 102 || s.Web.DatacenterRequests != 2 {
+		t.Fatalf("web = %+v, want Allowed=102 DatacenterRequests=2 (2 un-sampled MCP events, not 68)", s.Web)
+	}
+}
+
 func TestEventSummaryTruncatedAndUnavailable(t *testing.T) {
 	many := make([]engine.Event, maxSummaryEvents+1)
 	for i := range many {

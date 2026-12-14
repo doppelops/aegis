@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/doppelops/aegis/internal/ingress"
 	"github.com/doppelops/aegis/internal/telemetry"
 	"github.com/doppelops/aegis/pkg/engine"
+	"github.com/doppelops/aegis/pkg/plugin"
 )
 
 // Options wires optional Control API dependencies into the admin Handler.
@@ -43,6 +45,11 @@ type Options struct {
 	Integrations      func() engine.IntegrationsStatus                          // optional Cloudflare runtime state for GET /api/v1/status
 	// TestIntegration runs a read-only connection test for POST /api/v1/integrations/test (optional).
 	TestIntegration func(ctx context.Context, name string) engine.IntegrationCheck
+	// Panels are the plugins' Console panels (GET /api/v1/plugins), checked by plugin.CollectPanels.
+	Panels []plugin.Panel
+	// Version and Commit identify the running build on GET /api/v1/status (optional).
+	Version string
+	Commit  string
 }
 
 // Handler serves /healthz, /readyz, /metrics, and /api/v1/* on the internal admin listener.
@@ -72,6 +79,10 @@ type Handler struct {
 	integrations      func() engine.IntegrationsStatus
 	testIntegration   func(ctx context.Context, name string) engine.IntegrationCheck
 	integrationSem    chan struct{}
+	panels            []plugin.Panel
+	version           string
+	commit            string
+	pluginMu          sync.Mutex    // one panel change or action at a time
 	bootCfg           config.Config // immutable boot baseline for reload-compat and restart-only diffs
 	clock             engine.Clock
 	startedAt         time.Time
@@ -102,7 +113,7 @@ func New(metrics *telemetry.Metrics, opts ...Options) *Handler {
 		validateConfig: o.ValidateConfig, applyConfig: o.ApplyConfig, validateSem: make(chan struct{}, maxConcurrentValidations), summarySem: make(chan struct{}, maxConcurrentSummaries),
 		manageConfig: o.ManageConfig, mtls: o.MTLS, onDecisionDeleted: o.OnDecisionDeleted,
 		monitor: o.Monitor, agents: cmp.Or(o.Agents, o.Monitor.Agents()), checkClient: o.CheckClient, checkURL: o.CheckURL, checkSem: make(chan struct{}, maxConcurrentChecks),
-		integrations: o.Integrations, testIntegration: o.TestIntegration, integrationSem: make(chan struct{}, 1), bootCfg: o.Config, clock: o.Clock, startedAt: o.Clock.Now(),
+		integrations: o.Integrations, testIntegration: o.TestIntegration, integrationSem: make(chan struct{}, 1), panels: o.Panels, version: o.Version, commit: o.Commit, bootCfg: o.Config, clock: o.Clock, startedAt: o.Clock.Now(),
 	}
 	h.UpdateState(o.Config, o.BearerDigests)
 	h.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { writeStatus(w, http.StatusOK, "ok") })

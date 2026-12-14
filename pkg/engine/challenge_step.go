@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"slices"
 	"sync"
 )
@@ -94,4 +95,43 @@ func ChallengeSteps() []string {
 	}
 	slices.Sort(names)
 	return names
+}
+
+// DescribedStep is a ChallengeStep that names itself for the Console's code step picker. A step
+// without it is shown by its Name.
+type DescribedStep interface {
+	ChallengeStep
+	Label() string   // a few words, e.g. "Six-digit picture"
+	Summary() string // one sentence on what the visitor does
+}
+
+// CodeStepInfo describes one registered code step (GET /api/v1/capabilities, code_steps).
+type CodeStepInfo struct {
+	ID      string `json:"id"`
+	Label   string `json:"label"`
+	Summary string `json:"summary,omitempty"`
+}
+
+// CodeSteps describes the registered code steps: the built-in "digits" first, then by name.
+func CodeSteps() []CodeStepInfo {
+	steps.RLock()
+	defer steps.RUnlock()
+	out := make([]CodeStepInfo, 0, len(steps.m))
+	for name, s := range steps.m {
+		info := CodeStepInfo{ID: name, Label: name}
+		if d, ok := s.(DescribedStep); ok {
+			info.Label, info.Summary = cmp.Or(d.Label(), name), d.Summary()
+		}
+		out = append(out, info)
+	}
+	builtinFirst := func(c CodeStepInfo) int {
+		if c.ID == "digits" {
+			return 0
+		}
+		return 1
+	}
+	slices.SortFunc(out, func(a, b CodeStepInfo) int {
+		return cmp.Or(cmp.Compare(builtinFirst(a), builtinFirst(b)), cmp.Compare(a.ID, b.ID))
+	})
+	return out
 }
