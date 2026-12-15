@@ -1,10 +1,42 @@
 package aegiscmd
 
 import (
+	"net/http"
 	"slices"
 
 	"github.com/doppelops/aegis/pkg/engine"
+	"github.com/doppelops/aegis/pkg/plugin"
 )
+
+func newEngine(pol engine.PolicyEvaluator, builtin []engine.SignalProvider, load engine.SignalProvider, plugins *plugin.Set) *engine.Engine {
+	eng := engine.New(engine.SystemClock{}, pol, signalProviders(builtin, load, plugins.Providers)...)
+	eng.AddDecisionObserver(plugins.Observers...)
+	return eng
+}
+
+type enrichingExtractor struct {
+	base      engine.IdentityExtractor
+	enrichers []engine.RequestEnricher
+}
+
+// withRequestEnrichers returns base alone when no plugin enriches requests.
+func withRequestEnrichers(base engine.IdentityExtractor, enrichers []engine.RequestEnricher) engine.IdentityExtractor {
+	if len(enrichers) == 0 {
+		return base
+	}
+	return enrichingExtractor{base: base, enrichers: enrichers}
+}
+
+func (e enrichingExtractor) Extract(r *http.Request) (engine.RequestMeta, error) {
+	meta, err := e.base.Extract(r)
+	if err != nil {
+		return meta, err
+	}
+	for _, en := range e.enrichers {
+		en.Enrich(&meta)
+	}
+	return meta, nil
+}
 
 // recorders fans one outcome out to the built-in recorder and every plugin recorder. Each one sees
 // every call (none is skipped because an earlier one already decided), so their counters stay right.

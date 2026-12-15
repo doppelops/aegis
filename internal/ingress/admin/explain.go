@@ -17,6 +17,7 @@ type explainReq struct {
 	Path      string            `json:"path"`
 	UserAgent string            `json:"user_agent"`
 	JA4       string            `json:"ja4"`
+	HeaderFP  string            `json:"header_fp"`
 	ASN       uint32            `json:"asn"`
 	ASNOrg    string            `json:"asn_org"`
 	Country   string            `json:"country"`
@@ -41,6 +42,9 @@ func (h *Handler) handleExplain(w http.ResponseWriter, r *http.Request, st apiSt
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
+	}
+	for _, e := range h.enrichers {
+		e.Enrich(&meta)
 	}
 	writeJSON(w, http.StatusOK, h.engine.Evaluate(engine.WithDryRun(r.Context()), meta))
 }
@@ -77,7 +81,7 @@ func (req explainReq) toMeta(cfg config.Config) (engine.RequestMeta, error) {
 		method = http.MethodGet
 	}
 	return engine.RequestMeta{
-		Host: req.Host, Method: method, Path: req.Path, UserAgent: req.UserAgent, JA4: req.JA4, IsTLS: req.JA4 != "",
+		Host: req.Host, Method: method, Path: req.Path, UserAgent: req.UserAgent, JA4: req.JA4, HeaderFP: req.HeaderFP, IsTLS: req.JA4 != "",
 		ClientIP: ip, Prefix: prefix, ASN: req.ASN, ASNOrg: req.ASNOrg, Country: strings.ToUpper(req.Country), Headers: hdr,
 		Route: req.Route, Profile: req.Profile,
 	}, nil

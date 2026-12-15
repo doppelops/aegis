@@ -94,9 +94,11 @@ type PanelState struct {
 	Order    int           `json:"order"` // within the category, lowest first
 	Status   PanelStatus   `json:"status"`
 	Badge    string        `json:"badge,omitempty"` // short text on the status badge, e.g. "3 errors"
-	Metrics  []PanelMetric `json:"metrics"`
-	Fields   []PanelField  `json:"fields"`
-	Actions  []PanelAction `json:"actions"`
+	// EventsTag, when set, is the signal tag prefix (e.g. "detector:") the Console links to on Events.
+	EventsTag string        `json:"events_tag,omitempty"`
+	Metrics   []PanelMetric `json:"metrics"`
+	Fields    []PanelField  `json:"fields"`
+	Actions   []PanelAction `json:"actions"`
 	// Writable says the fields can be changed now; ReadOnlyReason tells the operator why not.
 	Writable       bool   `json:"writable"`
 	ReadOnlyReason string `json:"read_only_reason,omitempty"`
@@ -107,6 +109,10 @@ type PanelMetric struct {
 	Label  string `json:"label"`
 	Value  string `json:"value"`
 	Detail string `json:"detail,omitempty"`
+	// EventsTag, when set, makes this metric open Events filtered to that signal tag or prefix.
+	EventsTag string `json:"events_tag,omitempty"`
+	// Secondary keeps breakdown or detail readings in the panel's detail drawer instead of the glance card.
+	Secondary bool `json:"secondary,omitzero"`
 }
 
 // PanelField is one setting. Value is a string (mode, select, string), a bool, an int, a []string

@@ -44,6 +44,7 @@ type rule struct {
 	mode               engine.Mode
 	paths              []func(string) bool
 	methods, tags      []string // tags with leading '!' require absence
+	emitTags           []string // optional 1-element static slice for RuleConfig.EmitTag
 	asn                []uint32
 	cidrs              []netip.Prefix
 	pathRe, uaRe       *regexp.Regexp
@@ -162,6 +163,9 @@ func compileRule(env *cel.Env, rc config.RuleConfig) (rule, error) {
 		id: rc.ID, reason: "policy:" + rc.ID, weight: rc.Weight, mode: engine.Mode(rc.Mode), skip: rc.Action == "skip_challenge",
 		methods: slices.Clone(rc.Methods), tags: slices.Clone(rc.Tags), asn: slices.Clone(rc.ASN),
 	}
+	if rc.EmitTag != "" {
+		r.emitTags = []string{rc.EmitTag}
+	}
 	if !r.skip {
 		r.action = engine.Action(rc.Action) // config validation limits this to "", allow, or deny
 	}
@@ -202,10 +206,11 @@ func (e *Evaluator) Evaluate(ctx context.Context, snap *engine.EvalSnapshot) (en
 		return engine.PolicyOutcome{}, fmt.Errorf("unknown policy profile %q", name)
 	}
 	out := engine.PolicyOutcome{Mode: prof.mode, ProfileMode: prof.mode}
+	tags := snap.Tags
 	var act map[string]any
 	for i := range prof.rules {
 		r := &prof.rules[i]
-		matched, err := r.match(ctx, snap, &act, snap.Score+out.ScoreDelta)
+		matched, err := r.match(ctx, snap, tags, &act, snap.Score+out.ScoreDelta)
 		if err != nil {
 			out.Audit = append(out.Audit, engine.AuditEntry{Provider: providerName, RuleID: r.id, Reason: engine.ReasonPolicyError, Err: err.Error()})
 			continue
@@ -217,9 +222,12 @@ func (e *Evaluator) Evaluate(ctx context.Context, snap *engine.EvalSnapshot) (en
 			noteTrial(&out, r)
 			continue
 		}
+		if len(r.emitTags) > 0 {
+			emitPolicyTag(&out, &tags, snap.Tags, r.emitTags, act)
+		}
 		out.ScoreDelta += r.weight
 		out.SkipChallenge = out.SkipChallenge || r.skip
-		out.Audit = append(out.Audit, engine.AuditEntry{Provider: providerName, RuleID: r.id, Reason: r.reason, Delta: r.weight, Action: r.action})
+		out.Audit = append(out.Audit, engine.AuditEntry{Provider: providerName, RuleID: r.id, Reason: r.reason, Tags: r.emitTags, Delta: r.weight, Action: r.action})
 		if r.action != "" { // only terminal rules may override the profile mode (config validation enforces it)
 			out.Action, out.Difficulty, out.Reason, out.Mode = r.action, r.difficulty, r.reason, cmp.Or(r.mode, prof.mode)
 			out.RuleMode = r.mode != ""
@@ -227,6 +235,32 @@ func (e *Evaluator) Evaluate(ctx context.Context, snap *engine.EvalSnapshot) (en
 		}
 	}
 	return out, nil
+}
+
+// emitPolicyTag records a matched rule's emit_tag in out.Tags and updates the local tags view
+// (never mutating snap.Tags) so downstream rules and CEL expressions in the same profile see it.
+func emitPolicyTag(out *engine.PolicyOutcome, tags *[]string, base, emit []string, act map[string]any) {
+	tag := emit[0]
+	if !slices.Contains(out.Tags, tag) {
+		if len(out.Tags) == 0 {
+			out.Tags = slices.Clip(emit)
+		} else {
+			out.Tags = append(out.Tags, tag)
+		}
+	}
+	if !slices.Contains(*tags, tag) {
+		if len(*tags) == 0 {
+			*tags = slices.Clip(emit)
+		} else {
+			if len(*tags) == len(base) {
+				*tags = slices.Clone(base)
+			}
+			*tags = append(*tags, tag)
+		}
+		if act != nil {
+			act["tags"] = *tags
+		}
+	}
 }
 
 // noteTrial records what a rule on trial would do; evaluation carries on as if it had not matched.
@@ -238,7 +272,7 @@ func noteTrial(out *engine.PolicyOutcome, r *rule) {
 }
 
 // match checks cheap structured and regex/CIDR matchers before CEL; act is built lazily on the first CEL rule.
-func (r *rule) match(ctx context.Context, snap *engine.EvalSnapshot, act *map[string]any, score int) (bool, error) {
+func (r *rule) match(ctx context.Context, snap *engine.EvalSnapshot, tags []string, act *map[string]any, score int) (bool, error) {
 	m := &snap.Meta
 	if (len(r.paths) > 0 && !slices.ContainsFunc(r.paths, func(f func(string) bool) bool { return f(m.Path) })) ||
 		(len(r.methods) > 0 && !slices.ContainsFunc(r.methods, func(s string) bool { return strings.EqualFold(s, m.Method) })) ||
@@ -246,7 +280,7 @@ func (r *rule) match(ctx context.Context, snap *engine.EvalSnapshot, act *map[st
 		return false, nil
 	}
 	for _, t := range r.tags {
-		if tag, negated := strings.CutPrefix(t, "!"); slices.Contains(snap.Tags, tag) == negated {
+		if tag, negated := strings.CutPrefix(t, "!"); slices.Contains(tags, tag) == negated {
 			return false, nil
 		}
 	}
@@ -254,7 +288,7 @@ func (r *rule) match(ctx context.Context, snap *engine.EvalSnapshot, act *map[st
 		return true, nil
 	}
 	if *act == nil {
-		*act = activation(snap)
+		*act = activation(snap, tags)
 	}
 	if r.anubisCEL && (*act)["path"] == nil {
 		(*act)["path"], (*act)["userAgent"], (*act)["remoteAddress"], (*act)["host"], (*act)["method"] =
@@ -281,7 +315,7 @@ func (r *rule) matchAnubis(m *engine.RequestMeta) bool {
 	return true
 }
 
-func activation(snap *engine.EvalSnapshot) map[string]any {
+func activation(snap *engine.EvalSnapshot, tags []string) map[string]any {
 	m := &snap.Meta
 	// Header maps are bounded by the server's MaxHeaderBytes and discarded after the request.
 	headers := make(map[string]string, len(m.Headers))
@@ -299,9 +333,9 @@ func activation(snap *engine.EvalSnapshot) map[string]any {
 	}
 	return map[string]any{
 		"req.ip": ip, "req.prefix": prefix, "req.asn": uint64(m.ASN), "req.asn_org": m.ASNOrg, "req.country": m.Country,
-		"req.ja4": m.JA4, "req.host": m.Host, "req.method": m.Method, "req.path": m.Path, "req.ua": m.UserAgent,
+		"req.ja4": m.JA4, "req.header_fp": m.HeaderFP, "req.host": m.Host, "req.method": m.Method, "req.path": m.Path, "req.ua": m.UserAgent,
 		"req.protocol": cmp.Or(m.Protocol, "web"), "req.mcp_method": m.MCPMethod, "req.mcp_tool": m.MCPTool,
-		"headers": headers, "tags": snap.Tags,
+		"headers": headers, "tags": tags,
 	}
 }
 
@@ -401,7 +435,7 @@ func newEnv() (*cel.Env, error) {
 		cel.Variable("tags", cel.ListType(cel.StringType)),
 		cel.Variable("score", cel.IntType),
 	}
-	for _, v := range []string{"ip", "prefix", "country", "ja4", "host", "method", "path", "ua", "protocol", "mcp_method", "mcp_tool"} {
+	for _, v := range []string{"ip", "prefix", "country", "ja4", "header_fp", "host", "method", "path", "ua", "protocol", "mcp_method", "mcp_tool"} {
 		opts = append(opts, cel.Variable("req."+v, cel.StringType))
 	}
 	for _, h := range helpers {

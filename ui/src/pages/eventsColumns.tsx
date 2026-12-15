@@ -5,7 +5,7 @@ import { RuleActionsMenu } from '../components/RuleActionsMenu';
 import type { ThrottleTarget } from '../utils/ruleActions';
 import type { RuleDraft } from '../utils/ruleBuilder';
 import { AegisEvent, actionColor, eventKindColor, formatBytes } from '../api/client';
-import { outcomeLabel } from '../utils/outcome';
+import { isNotableSignalTag, outcomeLabel } from '../utils/outcome';
 import { trafficMeta } from '../utils/traffic';
 import { parseUserAgent } from '../utils/userAgent';
 
@@ -75,7 +75,7 @@ interface Opts {
   showDate: boolean;
   catchAllRoutes: string[];
   canWrite: boolean;
-  onQuickBan: (ip: string, ttl?: string) => void;
+  onQuickBan: (key: string, ttl?: string, scope?: 'ip' | 'prefix') => void;
   /** 1-click rule: opens the rule builder filled in, on the profile of the event's route. */
   onRule: (draft: RuleDraft, route?: string) => void;
   /** Optional crawler pacing handler (shown when the crawler_throttle add-on is present & writable). */
@@ -106,7 +106,7 @@ export function buildEventColumns({ showDate, catchAllRoutes, canWrite, onQuickB
         <Group gap={4} wrap="nowrap">
           <Badge size="xs" color={o.color} variant="light">{o.label}</Badge>
           {o.watch && (
-            <Tooltip label="Watch only: this request was let through. It is also listed as allowed." withArrow>
+            <Tooltip label="Watch only: observed without enforcing on this request." withArrow>
               <Badge size="xs" color="yellow" variant="light">Watch</Badge>
             </Tooltip>
           )}
@@ -130,16 +130,34 @@ export function buildEventColumns({ showDate, catchAllRoutes, canWrite, onQuickB
         <Badge size="xs" variant="light" color={trafficMeta(e.traffic).color}>{trafficMeta(e.traffic).label}</Badge>
       </Tooltip>
     ) : dash), { group: NET, defaultVisible: true, width: 90 }),
-    col('reason', 'Reason', (e) => e.reason ?? '', (e) => {
+    col('reason', 'Reason', (e) => [e.reason ?? '', ...(e.tags ?? [])].filter(Boolean).join(' '), (e) => {
       const tag = reasonBadge(e.reason, e.mode);
-      if (!tag) return plain(e.reason);
-      return (
-        <Group gap={6} wrap="nowrap">
-          <Badge size="xs" variant="light" color={tag.color} className="aegis-no-shrink">{tag.label}</Badge>
-          <Text size="xs" c="dimmed" truncate="end">{tag.detail || '-'}</Text>
-        </Group>
-      );
-    }, { group: DEC, defaultVisible: true, width: 120, title: (e) => e.reason }),
+      if (tag) {
+        return (
+          <Group gap={6} wrap="nowrap">
+            <Badge size="xs" variant="light" color={tag.color} className="aegis-no-shrink">{tag.label}</Badge>
+            <Text size="xs" c="dimmed" truncate="end">{tag.detail || '-'}</Text>
+          </Group>
+        );
+      }
+      const signals = (e.tags ?? []).filter(isNotableSignalTag);
+      if (signals.length > 0) {
+        const shown = signals.slice(0, 2);
+        const extra = signals.length - shown.length;
+        return (
+          <Group gap={4} wrap="nowrap">
+            {shown.map((s) => (
+              <Badge key={s} size="xs" variant="light" color={e.kind === 'request.allowed' ? 'yellow' : 'gray'} tt="none" className="aegis-no-shrink">
+                {s}
+              </Badge>
+            ))}
+            {extra > 0 && <Text size="xs" c="dimmed" className="aegis-no-shrink">+{extra}</Text>}
+            {e.reason && <Text size="xs" c="dimmed" truncate="end">{e.reason}</Text>}
+          </Group>
+        );
+      }
+      return plain(e.reason);
+    }, { group: DEC, defaultVisible: true, width: 170, title: (e) => [e.reason, ...(e.tags ?? [])].filter(Boolean).join(' · ') }),
     col('ban', 'Ban', () => '', (e) => (
       e.client_ip ? (
         <Tooltip label={canWrite ? `Ban ${e.client_ip} for 1h` : 'Read-only mode'} withArrow>
@@ -154,6 +172,7 @@ export function buildEventColumns({ showDate, catchAllRoutes, canWrite, onQuickB
     col('rule', 'Rule', () => '', (e) => (
       <RuleActionsMenu
         ip={e.client_ip}
+        prefix={e.prefix}
         asn={e.asn}
         userAgent={e.user_agent}
         path={e.path}
@@ -177,6 +196,7 @@ export function buildEventColumns({ showDate, catchAllRoutes, canWrite, onQuickB
     col('platform', 'Platform', (e) => parseUserAgent(e.user_agent).platform, (e) => plain(parseUserAgent(e.user_agent).platform), { group: NET, width: 120, title: (e) => parseUserAgent(e.user_agent).platform }),
     col('user_agent', 'User-Agent', (e) => e.user_agent ?? '', (e) => plain(e.user_agent), { group: NET, width: 220, title: (e) => e.user_agent }),
     col('ja4', 'JA4', (e) => e.ja4 ?? '', (e) => mono(e.ja4), { group: NET, width: 200, title: (e) => e.ja4 }),
+    col('header_fp', 'Header FP', (e) => e.header_fp ?? '', (e) => mono(e.header_fp), { group: NET, width: 210, title: (e) => e.header_fp }),
     col('tls_sni', 'TLS SNI', (e) => e.tls_sni ?? '', (e) => mono(e.tls_sni), { group: NET, width: 150, title: (e) => e.tls_sni }),
     col('language', 'Language', (e) => e.accept_language ?? '', (e) => mono(e.accept_language), { group: NET, width: 90 }),
 

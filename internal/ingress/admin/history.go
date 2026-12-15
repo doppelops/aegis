@@ -3,6 +3,7 @@ package admin
 import (
 	"errors"
 	"net/http"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,7 +19,7 @@ const (
 	maxCountsWindow     = 31 * 24 * time.Hour
 )
 
-// queryEvents serves GET /api/v1/events with since, until, kind, host, datacenter or outcome (ADR-0011).
+// queryEvents serves GET /api/v1/events with since, until, kind, host, datacenter, outcome, tag, ip or header_fp (ADR-0011).
 func (h *Handler) queryEvents(w http.ResponseWriter, r *http.Request) {
 	q, err := parseEventQuery(r)
 	if err != nil {
@@ -49,14 +50,8 @@ func parseEventQuery(r *http.Request) (engine.EventQuery, error) {
 	if !q.Since.IsZero() && !q.Until.IsZero() && !q.Since.Before(q.Until) {
 		return q, errors.New("since must be before until")
 	}
-	if raw := v.Get("limit"); raw != "" {
-		n, err := strconv.Atoi(raw)
-		if err != nil || n < 0 || n > maxHistoryLimit {
-			return q, errors.New("limit must be between 0 and 10000 (0: the default, 1000)")
-		}
-		if n > 0 {
-			q.Limit = n
-		}
+	if q.Limit, err = parseHistoryLimit(v.Get("limit")); err != nil {
+		return q, err
 	}
 	if q.Kinds, err = parseKinds(v.Get("kind")); err != nil {
 		return q, err
@@ -64,13 +59,83 @@ func parseEventQuery(r *http.Request) (engine.EventQuery, error) {
 	if q.Datacenter, err = parseDatacenter(v.Get("datacenter")); err != nil {
 		return q, err
 	}
-	if o := engine.Outcome(strings.TrimSpace(v.Get("outcome"))); o != "" {
-		if o.Kinds() == nil {
-			return q, errors.New("outcome must be one of stopped, challenged, blocked, dropped, allowed")
-		}
-		q.Outcome = o
+	if q.Outcome, err = parseOutcome(v.Get("outcome")); err != nil {
+		return q, err
+	}
+	if q.Tag, err = parseTag(v.Get("tag")); err != nil {
+		return q, err
+	}
+	if q.ClientIP, err = parseIPFilter(v.Get("ip")); err != nil {
+		return q, err
+	}
+	if q.HeaderFP, err = parseHeaderFP(v.Get("header_fp")); err != nil {
+		return q, err
 	}
 	return q, nil
+}
+
+func parseHistoryLimit(raw string) (int, error) {
+	if raw == "" {
+		return defaultHistoryLimit, nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 0 || n > maxHistoryLimit {
+		return 0, errors.New("limit must be between 0 and 10000 (0: the default, 1000)")
+	}
+	if n == 0 {
+		return defaultHistoryLimit, nil
+	}
+	return n, nil
+}
+
+func parseOutcome(raw string) (engine.Outcome, error) {
+	o := engine.Outcome(strings.TrimSpace(raw))
+	if o != "" && o.Kinds() == nil {
+		return "", errors.New("outcome must be one of stopped, challenged, blocked, dropped, watched, allowed")
+	}
+	return o, nil
+}
+
+func parseTag(raw string) (string, error) {
+	tag := strings.TrimSpace(raw)
+	if len(tag) > engine.MaxEventTagLen {
+		return "", errors.New("tag is too long")
+	}
+	return tag, nil
+}
+
+func parseHeaderFP(raw string) (string, error) {
+	fp := strings.TrimSpace(raw)
+	if len(fp) > engine.MaxEventHeaderFPLen {
+		return "", errors.New("header_fp is too long")
+	}
+	return fp, nil
+}
+
+func parseIPFilter(raw string) (netip.Prefix, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return netip.Prefix{}, nil
+	}
+	if strings.Contains(s, "/") {
+		p, err := netip.ParsePrefix(s)
+		if err != nil || p.Addr().Zone() != "" {
+			return netip.Prefix{}, errors.New("ip must be a valid IP address or CIDR prefix")
+		}
+		if p.Addr().Is4In6() {
+			if p.Bits() < 96 {
+				return netip.Prefix{}, errors.New("ip must be a valid IP address or CIDR prefix")
+			}
+			p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)
+		}
+		return p.Masked(), nil
+	}
+	ip, err := netip.ParseAddr(s)
+	if err != nil || ip.Zone() != "" {
+		return netip.Prefix{}, errors.New("ip must be a valid IP address or CIDR prefix")
+	}
+	ip = ip.Unmap()
+	return netip.PrefixFrom(ip, ip.BitLen()), nil
 }
 
 // parseDatacenter reads datacenter=true (only datacenter addresses); empty or false means every address.

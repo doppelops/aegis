@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -453,9 +454,10 @@ func TestDatacenterAndOutcomeFilters(t *testing.T) {
 		{Kind: engine.EventRequestAllowed, Timestamp: t0.Add(time.Second), Host: "a.example", Reason: "allowed dc", Datacenter: true},
 		{Kind: engine.EventRequestDenied, Timestamp: t0.Add(2 * time.Second), Host: "a.example", Reason: "denied", Mode: engine.ModeEnforce},
 		{Kind: engine.EventRequestDenied, Timestamp: t0.Add(3 * time.Second), Host: "a.example", Reason: "denied watched", Mode: engine.ModeShadow},
-		{Kind: engine.EventChallengeIssued, Timestamp: t0.Add(4 * time.Second), Host: "a.example", Reason: "challenge dc", Datacenter: true},
-		{Kind: engine.EventChallengeSolved, Timestamp: t0.Add(5 * time.Second), Host: "a.example", Reason: "solved"},
-		{Kind: engine.EventFirewallDrop, Timestamp: t0.Add(6 * time.Second), Reason: "drop"},
+		{Kind: engine.EventChallengeIssued, Timestamp: t0.Add(4 * time.Second), Host: "a.example", Reason: "challenge dc", Datacenter: true, Tags: []string{"detector:alpha"}},
+		{Kind: engine.EventChallengeSolved, Timestamp: t0.Add(5 * time.Second), Host: "a.example", Reason: "automation-observed:webdriver"},
+		{Kind: engine.EventRequestAllowed, Timestamp: t0.Add(6 * time.Second), Host: "a.example", Reason: "allowed tagged", Tags: []string{"detector:beta"}},
+		{Kind: engine.EventFirewallDrop, Timestamp: t0.Add(7 * time.Second), Reason: "drop"},
 	}
 	for name, o := range backends(t) {
 		t.Run(name, func(t *testing.T) {
@@ -480,7 +482,11 @@ var filterQueries = []engine.EventQuery{
 	{Outcome: engine.OutcomeBlocked},
 	{Outcome: engine.OutcomeChallenged},
 	{Outcome: engine.OutcomeDropped},
+	{Outcome: engine.OutcomeWatched},
 	{Outcome: engine.OutcomeAllowed},
+	{Tag: "detector:"},
+	{Tag: "DETECTOR:ALPHA"},
+	{Tag: "detector:", Outcome: engine.OutcomeWatched},
 	{Datacenter: true, Outcome: engine.OutcomeStopped},
 	{Outcome: engine.OutcomeStopped, Kinds: []engine.EventKind{engine.EventRequestDenied}},
 	{Outcome: engine.OutcomeBlocked, Kinds: []engine.EventKind{engine.EventRequestAllowed}},
@@ -520,6 +526,36 @@ func TestUserAgentAndRefererRoundTrip(t *testing.T) {
 			got, err := h.QueryEvents(context.Background(), engine.EventQuery{})
 			if err != nil || len(got) != 1 || got[0].UserAgent != ev.UserAgent || got[0].Referer != ev.Referer || got[0].StatusCode != 403 || got[0].LatencyMs != 12 || got[0].ResponseBytes != 10 || got[0].ContentType != "text/plain" {
 				t.Fatalf("round trip = %+v, %v; want the request and response details back", got, err)
+			}
+		})
+	}
+}
+
+func TestClientIPAndCIDRFilter(t *testing.T) {
+	events := []engine.Event{
+		{Kind: engine.EventRequestDenied, Timestamp: t0, Reason: "v4a", ClientIP: netip.MustParseAddr("198.51.100.10")},
+		{Kind: engine.EventRequestDenied, Timestamp: t0.Add(time.Second), Reason: "v4b", ClientIP: netip.MustParseAddr("198.51.100.42")},
+		{Kind: engine.EventRequestDenied, Timestamp: t0.Add(2 * time.Second), Reason: "v6a", ClientIP: netip.MustParseAddr("2600:6c67:80:5:c218::1"), HeaderFP: "ge20nn12enus_abcdef012345"},
+		{Kind: engine.EventRequestDenied, Timestamp: t0.Add(3 * time.Second), Reason: "v6b", ClientIP: netip.MustParseAddr("2600:6c67:80:5:dc29::2"), HeaderFP: "ge20nn12enus_abcdef012345"},
+		{Kind: engine.EventRequestDenied, Timestamp: t0.Add(4 * time.Second), Reason: "v6c", ClientIP: netip.MustParseAddr("2600:6c67:80:9::3"), HeaderFP: "po11nn040000_112233445566"},
+	}
+	for name, o := range backends(t) {
+		t.Run(name, func(t *testing.T) {
+			h := open(t, o, &clock{now: t0})
+			if err := h.WriteBatch(t.Context(), events); err != nil {
+				t.Fatal(err)
+			}
+			for _, q := range []engine.EventQuery{
+				{ClientIP: netip.MustParsePrefix("198.51.100.10/32")},
+				{ClientIP: netip.MustParsePrefix("198.51.100.0/24")},
+				{ClientIP: netip.MustParsePrefix("2600:6c67:80:5:c218::1/128")},
+				{ClientIP: netip.MustParsePrefix("2600:6c67:80:5::/64")},
+				{ClientIP: netip.MustParsePrefix("2600:6c67:80::/56")},
+				{ClientIP: netip.MustParsePrefix("203.0.113.0/24")},
+				{HeaderFP: "ge20nn12enus_abcdef012345"},
+				{HeaderFP: "PO11NN"},
+			} {
+				checkFilter(t, h, events, q)
 			}
 		})
 	}

@@ -6,7 +6,17 @@ import { parseASNs } from './input';
 // score, raw tags, hand-written CEL) stays editable in Advanced exactly as it is in the YAML.
 
 export type CondType = 'ip' | 'datacenter' | 'botsig' | 'asn' | 'country' | 'path' | 'method' | 'ua' | 'mcp_method' | 'mcp_tool';
-export type Outcome = 'challenge' | 'block' | 'allow' | 'skip';
+export type Outcome = 'challenge' | 'block' | 'allow' | 'skip' | 'tag';
+
+export const EMIT_TAG_RE = /^[a-z0-9_.-]+:[a-z0-9_.:-]+$/;
+
+export function emitTagProblem(raw: string, required = false): string {
+  const tag = raw.trim();
+  if (!tag) return required ? 'Stamp tag: enter a tag like custom:webmcp.' : '';
+  if (tag.length > 64) return 'Stamp tag: at most 64 characters.';
+  if (!EMIT_TAG_RE.test(tag)) return 'Stamp tag: use namespace:name with lowercase letters, digits, ., _ or - (for example custom:webmcp).';
+  return '';
+}
 
 export interface Condition {
   type: CondType;
@@ -19,6 +29,8 @@ export interface RuleDraft {
   /** Keep verified search and AI crawlers allowed (adds the !feed:safelist tag). Challenge and Block rules only. */
   keepCrawlers: boolean;
   outcome: Outcome;
+  /** Optional tag stamped onto matching requests (required when outcome is 'tag'). */
+  emitTag?: string;
   /** Block and Allow only. */
   mode: '' | 'enforce' | 'shadow';
 }
@@ -49,6 +61,7 @@ export const OUTCOME_CHOICES: { value: Outcome; label: string; tip: string }[] =
   { value: 'block', label: 'Block (HTTP 403)', tip: 'Refuse the request.' },
   { value: 'allow', label: 'Allow', tip: 'Let the request through and stop checking other rules.' },
   { value: 'skip', label: 'Skip challenge', tip: 'Never challenge this traffic, but still block it if other rules say so.' },
+  { value: 'tag', label: 'Tag only (Watch)', tip: 'Stamp a searchable tag without blocking or challenging. View in Events or match in later rules and pacing.' },
 ];
 
 const list = (s: string) => s.split(',').map((x) => x.trim()).filter(Boolean);
@@ -58,7 +71,7 @@ const q = (s: string) => JSON.stringify(s);
 const celList = (xs: string[]) => (xs.length === 1 ? null : `[${xs.map(q).join(', ')}]`);
 
 export function emptyDraft(outcome: Outcome = 'challenge'): RuleDraft {
-  return { conditions: [{ type: 'path', value: '' }], keepCrawlers: outcome === 'challenge' || outcome === 'block', outcome, mode: '' };
+  return { conditions: [{ type: 'path', value: '' }], keepCrawlers: outcome === 'challenge' || outcome === 'block', outcome, emitTag: '', mode: '' };
 }
 
 /** What a Challenge rule adds to the score: enough to reach the proof-of-work threshold, never less than 40. */
@@ -108,7 +121,7 @@ export function draftProblem(draft: RuleDraft): string {
       return `${label}: enter a value.`;
     }
   }
-  return '';
+  return emitTagProblem(draft.emitTag ?? '', draft.outcome === 'tag');
 }
 
 /** The engine's fields for a draft (no id). Call draftProblem first. */
@@ -155,7 +168,11 @@ export function compileDraft(draft: RuleDraft, powThreshold?: number): Omit<Rule
     case 'skip':
       r.action = 'skip_challenge';
       break;
+    case 'tag':
+      break;
   }
+  const emitTag = draft.emitTag?.trim();
+  if (emitTag) r.emit_tag = emitTag;
   if ((draft.outcome === 'block' || draft.outcome === 'allow') && draft.mode) r.mode = draft.mode;
   return r;
 }
@@ -254,12 +271,14 @@ export function parseRule(rule: RuleConfig): RuleDraft | null {
   if (rule.action === 'deny') outcome = 'block';
   else if (rule.action === 'allow') outcome = 'allow';
   else if (rule.action === 'skip_challenge') outcome = 'skip';
+  else if (!rule.action && !rule.weight && rule.emit_tag) outcome = 'tag';
   else if (!rule.action && rule.weight !== undefined) outcome = 'challenge';
   else return null;
   const draft: RuleDraft = {
     conditions,
     keepCrawlers: tags.includes('!feed:safelist'),
     outcome,
+    emitTag: rule.emit_tag ?? '',
     mode: rule.mode === 'enforce' || rule.mode === 'shadow' ? rule.mode : '',
   };
   // Only a rule the builder would write itself opens in it. A Challenge keeps the score it has until it is saved again.
@@ -290,6 +309,7 @@ const OUTCOME_WORDS: Record<Outcome, string> = {
   block: 'Block (HTTP 403)',
   allow: 'Allow',
   skip: 'Skip challenges',
+  tag: 'Tag only (watch)',
 };
 
 /** One sentence that says what the rule does. */
@@ -306,12 +326,14 @@ export function summarizeDraft(draft: RuleDraft): string {
   const when = phrases.length ? `When ${phrases.join(' and ')}` : 'When (add a condition)';
   const keep = draft.keepCrawlers && (draft.outcome === 'challenge' || draft.outcome === 'block') ? ', keeping verified crawlers allowed' : '';
   const mode = (draft.outcome === 'block' || draft.outcome === 'allow') && draft.mode ? ` (${draft.mode === 'shadow' ? 'watch only' : 'enforce'})` : '';
-  return `${when}: ${OUTCOME_WORDS[draft.outcome]}${mode}${keep}.`;
+  const tag = draft.emitTag?.trim();
+  const stamped = draft.outcome === 'tag' ? (tag ? ` as "${tag}"` : '') : tag ? ` and tag "${tag}"` : '';
+  return `${when}: ${OUTCOME_WORDS[draft.outcome]}${stamped}${mode}${keep}.`;
 }
 
 /** A readable, unique rule id for a draft, like "challenge-as24651". */
 export function suggestRuleId(draft: RuleDraft, taken: string[]): string {
-  const bits: string[] = [{ challenge: 'challenge', block: 'block', allow: 'allow', skip: 'skip-challenge' }[draft.outcome]];
+  const bits: string[] = [{ challenge: 'challenge', block: 'block', allow: 'allow', skip: 'skip-challenge', tag: 'tag' }[draft.outcome]];
   for (const c of draft.conditions) {
     const first = c.type === 'datacenter' ? 'datacenter' : (c.type === 'ua' ? lines(c.value)[0] : list(c.value)[0]) ?? '';
     if (first) bits.push(first);

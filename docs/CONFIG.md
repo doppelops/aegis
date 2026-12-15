@@ -72,6 +72,7 @@ CEL expressions are type-checked and compiled at startup and reload. Runtime err
 | `req.asn_org` | `string` | Name of the organization running that network (empty unless the ASN database carries names) |
 | `req.country` | `string` | ISO-3166 alpha-2 country code |
 | `req.ja4` | `string` | TLS JA4 fingerprint (empty if unavailable) |
+| `req.header_fp` | `string` | Optional HTTP header-shape fingerprint populated by a registered enricher (empty if none) |
 | `req.host` | `string` | Request host |
 | `req.method` | `string` | HTTP method |
 | `req.path` | `string` | Canonicalized URL path |

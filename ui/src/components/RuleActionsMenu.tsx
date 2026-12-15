@@ -7,8 +7,8 @@ import type { RuleDraft } from '../utils/ruleBuilder';
 interface Props extends RuleSubject {
   /** Opens the rule builder, filled in, on the profile the traffic's route uses. */
   onRule: (draft: RuleDraft) => void;
-  /** Optional immediate IP ban handler (duration such as "1h" or "24h"). */
-  onQuickBan?: (ip: string, ttl?: string) => void;
+  /** Optional immediate IP or subnet ban handler (duration such as "1h", "24h", "7d"). */
+  onQuickBan?: (key: string, ttl?: string, scope?: 'ip' | 'prefix') => void;
   /** Optional crawler-throttling handler (shown when the crawler_throttle add-on is writable). */
   onThrottle?: (target: ThrottleTarget) => void;
   disabled?: boolean;
@@ -36,11 +36,13 @@ interface ActionBodyProps {
   canWrite: boolean;
   onClose?: () => void;
   onRule: (draft: RuleDraft) => void;
-  onQuickBan?: (ip: string, ttl?: string) => void;
+  onQuickBan?: (key: string, ttl?: string, scope?: 'ip' | 'prefix') => void;
   onThrottle?: (target: ThrottleTarget) => void;
   onInspect?: () => void;
   onTestRequest?: () => void;
   onFilterHost?: () => void;
+  onFilterIP?: () => void;
+  onFilterPrefix?: () => void;
   hostLabel?: string;
 }
 
@@ -55,12 +57,14 @@ function ActionsBody({
   onInspect,
   onTestRequest,
   onFilterHost,
+  onFilterIP,
+  onFilterPrefix,
   hostLabel,
 }: ActionBodyProps) {
   const groups = ruleActionGroupsFor(subject);
   const throttleTarget = onThrottle ? throttleTargetFor(subject) : null;
-  const hasQuick = Boolean((throttleTarget && onThrottle) || (subject.ip && onQuickBan));
-  const hasEventTools = Boolean(onInspect || onTestRequest || onFilterHost);
+  const hasQuick = Boolean((throttleTarget && onThrottle) || ((subject.ip || subject.prefix) && onQuickBan));
+  const hasEventTools = Boolean(onInspect || onTestRequest || onFilterHost || onFilterIP || onFilterPrefix);
 
   const run = (fn: () => void) => {
     onClose?.();
@@ -97,7 +101,7 @@ function ActionsBody({
                   title={`Ban ${subject.ip} for 1 hour`}
                   disabled={!canWrite}
                   className="aegis-ctx-pill aegis-ctx-pill--block"
-                  onClick={() => run(() => onQuickBan(subject.ip!, '1h'))}
+                  onClick={() => run(() => onQuickBan(subject.ip!, '1h', 'ip'))}
                 >
                   1h
                 </button>
@@ -108,10 +112,34 @@ function ActionsBody({
                   title={`Ban ${subject.ip} for 24 hours`}
                   disabled={!canWrite}
                   className="aegis-ctx-pill aegis-ctx-pill--block"
-                  onClick={() => run(() => onQuickBan(subject.ip!, '24h'))}
+                  onClick={() => run(() => onQuickBan(subject.ip!, '24h', 'ip'))}
                 >
                   24h
                 </button>
+              </div>
+            </div>
+          )}
+          {subject.prefix && onQuickBan && (
+            <div className="aegis-ctx-row">
+              <span className="aegis-ctx-row-title" title={`Immediately ban subnet ${subject.prefix}`}>
+                <IconBan size={13} style={{ verticalAlign: '-2px', marginRight: 6 }} />
+                Ban subnet ({subject.prefix})
+              </span>
+              <div className="aegis-ctx-pills">
+                {(['1h', '24h', '7d'] as const).map((ttl) => (
+                  <button
+                    key={ttl}
+                    type="button"
+                    role="menuitem"
+                    aria-label={`Ban subnet ${subject.prefix} (${ttl})`}
+                    title={`Ban ${subject.prefix} for ${ttl}`}
+                    disabled={!canWrite}
+                    className="aegis-ctx-pill aegis-ctx-pill--block"
+                    onClick={() => run(() => onQuickBan(subject.prefix!, ttl, 'prefix'))}
+                  >
+                    {ttl}
+                  </button>
+                ))}
               </div>
             </div>
           )}
@@ -165,6 +193,16 @@ function ActionsBody({
           {onFilterHost && hostLabel && (
             <button type="button" role="menuitem" className="aegis-ctx-item" onClick={() => run(onFilterHost)}>
               <IconFilter size={14} /> Filter by {hostLabel}
+            </button>
+          )}
+          {onFilterIP && subject.ip && (
+            <button type="button" role="menuitem" className="aegis-ctx-item" onClick={() => run(onFilterIP)}>
+              <IconFilter size={14} /> Filter by IP ({subject.ip})
+            </button>
+          )}
+          {onFilterPrefix && subject.prefix && (
+            <button type="button" role="menuitem" className="aegis-ctx-item" onClick={() => run(onFilterPrefix)}>
+              <IconFilter size={14} /> Filter by subnet ({subject.prefix})
             </button>
           )}
         </>
@@ -221,11 +259,13 @@ export interface ContextMenuProps {
   canWrite: boolean;
   onClose: () => void;
   onRule: (draft: RuleDraft) => void;
-  onQuickBan?: (ip: string, ttl?: string) => void;
+  onQuickBan?: (key: string, ttl?: string, scope?: 'ip' | 'prefix') => void;
   onThrottle?: (target: ThrottleTarget) => void;
   onInspect?: () => void;
   onTestRequest?: () => void;
   onFilterHost?: () => void;
+  onFilterIP?: () => void;
+  onFilterPrefix?: () => void;
   hostLabel?: string;
 }
 
@@ -242,6 +282,8 @@ export function RowContextMenu({
   onInspect,
   onTestRequest,
   onFilterHost,
+  onFilterIP,
+  onFilterPrefix,
   hostLabel,
 }: ContextMenuProps) {
   const [pos, setPos] = useState<{ left: number; top: number }>({
@@ -308,6 +350,8 @@ export function RowContextMenu({
           onInspect={onInspect}
           onTestRequest={onTestRequest}
           onFilterHost={onFilterHost}
+          onFilterIP={onFilterIP}
+          onFilterPrefix={onFilterPrefix}
           hostLabel={hostLabel}
         />
       </div>

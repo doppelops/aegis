@@ -52,6 +52,8 @@ const (
 	kindCheck
 	kindWriters // built apart, by BuildEventWriters
 	kindPanel
+	kindEnricher
+	kindObserver
 )
 
 var registry struct {
@@ -90,11 +92,26 @@ func RegisterVerifyCheck[T engine.VerifyCheck](name string, f func(Env) (T, erro
 	register(name, kindCheck, func(e Env) (any, error) { return f(e) })
 }
 
+// RegisterRequestEnricher adds a hook run immediately after identity extraction to populate derived
+// metadata on RequestMeta (such as HeaderFP) before signal providers, policy rules, and challenge
+// verification run.
+func RegisterRequestEnricher[T engine.RequestEnricher](name string, f func(Env) (T, error)) {
+	register(name, kindEnricher, func(e Env) (any, error) { return f(e) })
+}
+
+// RegisterDecisionObserver adds a read-only observer invoked once at the end of Engine.Evaluate with
+// the request metadata and final Decision.
+func RegisterDecisionObserver[T engine.DecisionObserver](name string, f func(Env) (T, error)) {
+	register(name, kindObserver, func(e Env) (any, error) { return f(e) })
+}
+
 // Set is the plugins built for one Aegis process.
 type Set struct {
 	Providers []engine.SignalProvider
 	Recorders []engine.OutcomeRecorder
 	Checks    []engine.VerifyCheck
+	Enrichers []engine.RequestEnricher
+	Observers []engine.DecisionObserver
 	Panels    []Panel // every built plugin that implements Panel, in build order (see CollectPanels)
 	closers   []io.Closer
 }
@@ -129,6 +146,10 @@ func (s *Set) add(k kind, v any) {
 		s.Recorders = append(s.Recorders, v.(engine.OutcomeRecorder))
 	case kindCheck:
 		s.Checks = append(s.Checks, v.(engine.VerifyCheck))
+	case kindEnricher:
+		s.Enrichers = append(s.Enrichers, v.(engine.RequestEnricher))
+	case kindObserver:
+		s.Observers = append(s.Observers, v.(engine.DecisionObserver))
 	case kindWriters, kindPanel: // writers never come here (Build skips them); a panel is added below
 	}
 	if p, ok := v.(Panel); ok {

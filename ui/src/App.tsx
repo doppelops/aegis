@@ -383,7 +383,7 @@ export function App({ themeId, onThemeChange }: AppProps) {
   const canWrite = Boolean(caps?.writable) && isAdmin;
   const canApply = Boolean(caps?.config_writable) && isAdmin;
 
-  const handleQuickBan = async (ip: string, ttl = '1h') => {
+  const handleQuickBan = async (key: string, ttl = '1h', scope: 'ip' | 'prefix' = 'ip') => {
     if (!canWrite) {
       notifications.show({
         color: 'yellow',
@@ -393,8 +393,18 @@ export function App({ themeId, onThemeChange }: AppProps) {
       return;
     }
     try {
-      await api.addDecision({ scope: 'ip', key: ip, action: 'deny', ttl, reason: 'console quick-ban' });
-      notifications.show({ color: 'red', title: 'IP banned', message: `Blocked ${ip} for ${ttl}` });
+      await api.addDecision({
+        scope,
+        key,
+        action: 'deny',
+        ttl,
+        reason: scope === 'prefix' ? 'console subnet quick-ban' : 'console quick-ban',
+      });
+      notifications.show({
+        color: 'red',
+        title: scope === 'prefix' ? 'Subnet banned' : 'IP banned',
+        message: `Blocked ${key} for ${ttl}`,
+      });
       void refreshDecisions();
     } catch (err) {
       notifications.show({ color: 'red', title: 'Ban failed', message: err instanceof Error ? err.message : String(err) });
@@ -977,6 +987,11 @@ export function App({ themeId, onThemeChange }: AppProps) {
               readOnlyNote={isAdmin ? 'Changes from the Console are off: set server.admin.writable: true in aegis.yaml.' : 'Your signed-in role is read-only.'}
               onRefresh={refreshPlugins}
               onReplace={replacePlugin}
+              onFilterEvents={(preset) => {
+                setEventsRouteFilter('all');
+                setEventsPreset(preset);
+                setTab('events');
+              }}
             />
           )}
           {tab === 'yaml' && (

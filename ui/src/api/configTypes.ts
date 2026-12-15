@@ -91,6 +91,7 @@ export interface RuleConfig {
   cel?: string;
   action?: string;
   weight?: number;
+  emit_tag?: string;
   mode?: string;
 }
 

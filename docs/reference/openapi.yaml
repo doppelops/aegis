@@ -371,6 +371,9 @@ components:
           type: string
         datacenter:
           type: boolean
+        header_fp:
+          description: Optional HTTP header-shape fingerprint populated by a registered enricher
+          type: string
         host:
           type: string
         http_proto:
@@ -456,6 +459,8 @@ components:
         client_ip:
           type: string
         country:
+          type: string
+        header_fp:
           type: string
         headers:
           additionalProperties:
@@ -590,6 +595,8 @@ components:
             - protection
             - integrations
           type: string
+        events_tag:
+          type: string
         fields:
           items:
             properties:
@@ -647,8 +654,12 @@ components:
             properties:
               detail:
                 type: string
+              events_tag:
+                type: string
               label:
                 type: string
+              secondary:
+                type: boolean
               value:
                 type: string
             required:
@@ -1271,7 +1282,7 @@ paths:
           name: datacenter
           schema:
             type: boolean
-        - description: 'stopped (enforced blocks and challenges issued: the Overview''s web threats stopped), challenged, blocked (enforced denies only), dropped (firewall drops) or allowed. Combines with kind (events must match both)'
+        - description: 'stopped (enforced blocks and challenges issued: the Overview''s web threats stopped), challenged, blocked (enforced denies only), dropped (firewall drops), watched (shadow/observe-only detections) or allowed. Combines with kind (events must match both)'
           in: query
           name: outcome
           schema:
@@ -1280,7 +1291,26 @@ paths:
               - challenged
               - blocked
               - dropped
+              - watched
               - allowed
+            type: string
+        - description: 'Signal tag prefix (case-insensitive), e.g. behavior: or feed:datacenter'
+          in: query
+          name: tag
+          schema:
+            maxLength: 64
+            type: string
+        - description: Client IP address or CIDR prefix (e.g. 203.0.113.10 or 2600:6c67:80::/56)
+          in: query
+          name: ip
+          schema:
+            maxLength: 64
+            type: string
+        - description: HTTP header-shape fingerprint prefix (case-insensitive)
+          in: query
+          name: header_fp
+          schema:
+            maxLength: 64
             type: string
         - in: query
           name: stream
@@ -1310,7 +1340,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
-          description: Invalid limit, time, kind, datacenter or outcome
+          description: Invalid limit, time, kind, datacenter, outcome, tag, ip or header_fp
         "401":
           content:
             application/json:
@@ -1323,7 +1353,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
           description: SSE subscriber cap reached or event history unavailable
-      summary: Recent lifecycle events, a time range from events.history (since, until, kind, host, datacenter, outcome), or an SSE stream (?stream=1)
+      summary: Recent lifecycle events, a time range from events.history (since, until, kind, host, datacenter, outcome, tag, ip, header_fp), or an SSE stream (?stream=1)
     post:
       requestBody:
         content:

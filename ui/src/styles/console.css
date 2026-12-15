@@ -557,6 +557,52 @@
   border-color: var(--mantine-primary-color-filled);
 }
 
+/* Add-ons glance cards + slide-out Configure drawer */
+.aegis-addon-card {
+  height: 100%;
+}
+
+.aegis-addon-card > .aegis-section {
+  height: 100%;
+}
+
+.aegis-addon-card .aegis-section-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.aegis-addon-summary {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.aegis-addon-card .aegis-stat-grid--compact {
+  grid-template-columns: repeat(auto-fit, minmax(108px, 1fr));
+  gap: 8px;
+}
+
+.aegis-addon-card .aegis-stat-value--sm {
+  font-size: 16px;
+}
+
+.aegis-drawer-footer {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 0 4px;
+  margin-top: 8px;
+  border-top: 1px solid var(--mantine-color-default-border);
+  background-color: var(--mantine-color-body);
+}
+
 @media (max-width: 640px) {
   .aegis-kv-row {
     grid-template-columns: 1fr;

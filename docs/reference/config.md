@@ -203,6 +203,7 @@ Generated from `internal/config.Config` and `config.Default()`. Unknown keys are
 | `policies.profiles.<name>.rules[].cel` | `string` | — | Optional canonical CEL boolean expression. |
 | `policies.profiles.<name>.rules[].action` | `string` | — | Rule action: allow, deny, or skip_challenge. |
 | `policies.profiles.<name>.rules[].weight` | `int` | — | Score delta accumulated when matched. |
+| `policies.profiles.<name>.rules[].emit_tag` | `string` | — | Optional tag stamped onto matching requests (namespace:name, e.g. custom:webmcp); flows into Events, downstream rules, and post-policy providers. |
 | `policies.profiles.<name>.rules[].mode` | `string` | — | Optional mode override for allow/deny rules only: enforce or shadow. |
 | `behavior` | `object` | — | Sharded, memory-bounded behavioral leaky buckets (v0.2). |
 | `behavior.enabled` | `bool` | `false` | Enable behavioral bucket scoring. |

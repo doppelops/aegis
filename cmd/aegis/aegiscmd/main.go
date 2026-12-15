@@ -268,6 +268,7 @@ func run(ctx context.Context, stop context.CancelFunc, cfg cliConfig, hooks runH
 		Integrations:      rt.integrationsStatus,
 		TestIntegration:   rt.testIntegration,
 		Panels:            rt.panels,
+		Enrichers:         rt.plugins.Enrichers,
 		Version:           version,
 		Commit:            commit,
 	})
@@ -1105,7 +1106,7 @@ func buildProxy(ctx context.Context, cfg config.Config, metrics *telemetry.Metri
 	}
 	// Manual operator Deny in StateStore runs ahead of safelist feeds and Web Bot Auth, then Feeds -> WebBotAuth -> Automated StateStore -> Behavior -> Load -> plugins -> Policy (docs/CONFIG.md §3).
 	builtin := []engine.SignalProvider{store.NewDecisionProvider(st), feedStore, wba, store.NewAutomatedDecisionProvider(st), beh}
-	eng := engine.New(engine.SystemClock{}, pol, signalProviders(builtin, loadTracker, plugins.Providers)...)
+	eng := newEngine(pol, builtin, loadTracker, plugins)
 	chal := newChallenger(tokenCodec, metrics, cfg.Challenge, plugins.Checks)
 	commitTemplates, err := prepareChallengePages(chal, cfg)
 	if err != nil {
@@ -1116,7 +1117,7 @@ func buildProxy(ctx context.Context, cfg config.Config, metrics *telemetry.Metri
 	if err := eng.Reload(snap); err != nil {
 		return fail(err)
 	}
-	px, fa, pub, err := buildPublicHandlers(cfg, eng, idExt, metrics, logger, bus, chal, withPluginRecorders(beh, plugins.Recorders), loadTracker.RecordClientLatency, snap, mon, st)
+	px, fa, pub, err := buildPublicHandlers(cfg, eng, withRequestEnrichers(idExt, plugins.Enrichers), metrics, logger, bus, chal, withPluginRecorders(beh, plugins.Recorders), loadTracker.RecordClientLatency, snap, mon, st)
 	if err != nil {
 		return fail(err)
 	}
@@ -1130,7 +1131,7 @@ func buildProxy(ctx context.Context, cfg config.Config, metrics *telemetry.Metri
 	}, nil
 }
 
-func buildPublicHandlers(cfg config.Config, eng *engine.Engine, idExt *identity.Extractor, metrics *telemetry.Metrics, logger *slog.Logger, bus *engine.EventBus, chal engine.Challenger, rec engine.OutcomeRecorder, onLatency func(netip.Prefix, time.Duration), snap engine.RuntimeSnapshot, mon *ingress.SiteMonitor, st engine.StateStore) (*proxy.Handler, *forwardauth.Handler, http.Handler, error) {
+func buildPublicHandlers(cfg config.Config, eng *engine.Engine, idExt engine.IdentityExtractor, metrics *telemetry.Metrics, logger *slog.Logger, bus *engine.EventBus, chal engine.Challenger, rec engine.OutcomeRecorder, onLatency func(netip.Prefix, time.Duration), snap engine.RuntimeSnapshot, mon *ingress.SiteMonitor, st engine.StateStore) (*proxy.Handler, *forwardauth.Handler, http.Handler, error) {
 	var px *proxy.Handler
 	var fa *forwardauth.Handler
 	var err error

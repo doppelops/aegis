@@ -55,7 +55,7 @@ func NewEvent(kind engine.EventKind, meta engine.RequestMeta, dec engine.Decisio
 	class, verified := Classify(meta, dec)
 	return withCanonicalFields(engine.Event{Traffic: class.String(),
 		Kind: kind, Timestamp: dec.EvaluatedAt, ClientIP: meta.ClientIP, Prefix: meta.Prefix, ASN: meta.ASN, ASNOrg: meta.ASNOrg, Country: meta.Country,
-		JA4: meta.JA4, Route: meta.Route, Host: eventHost(meta.Host), Method: eventText(meta.Method, engine.MaxEventMethodLen), Path: eventPath(meta.Path), UserAgent: eventLine(meta.UserAgent), Referer: eventReferer(meta.Headers.Get("Referer")), Action: dec.Action, Mode: dec.Mode, Score: dec.Score, Reason: dec.Reason, TokenID: tokenID,
+		JA4: meta.JA4, HeaderFP: eventLineN(meta.HeaderFP, engine.MaxEventHeaderFPLen), Route: meta.Route, Host: eventHost(meta.Host), Method: eventText(meta.Method, engine.MaxEventMethodLen), Path: eventPath(meta.Path), UserAgent: eventLine(meta.UserAgent), Referer: eventReferer(meta.Headers.Get("Referer")), Action: dec.Action, Mode: dec.Mode, Score: dec.Score, Reason: dec.Reason, TokenID: tokenID,
 		Datacenter: slices.ContainsFunc(dec.Audit, func(a engine.AuditEntry) bool { return slices.Contains(a.Tags, datacenterTag) }),
 	}, meta, dec, verified)
 }

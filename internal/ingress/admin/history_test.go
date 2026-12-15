@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 	"testing"
@@ -109,10 +110,12 @@ func TestEventsEndpointDatacenterAndOutcomeFilters(t *testing.T) {
 	ring, srv := newEventsServer(t)
 	at := time.Date(2026, 12, 9, 15, 0, 0, 0, time.UTC)
 	for _, ev := range []engine.Event{
-		{Kind: engine.EventRequestAllowed, Timestamp: at, Score: 1},
-		{Kind: engine.EventChallengeIssued, Timestamp: at.Add(time.Second), Score: 2, Datacenter: true},
-		{Kind: engine.EventRequestDenied, Timestamp: at.Add(2 * time.Second), Score: 3, Mode: engine.ModeEnforce, UserAgent: "Scrapy/2.11"},
-		{Kind: engine.EventRequestDenied, Timestamp: at.Add(3 * time.Second), Score: 4, Mode: engine.ModeShadow},
+		{Kind: engine.EventRequestAllowed, Timestamp: at, Score: 1, ClientIP: netip.MustParseAddr("198.51.100.10")},
+		{Kind: engine.EventChallengeIssued, Timestamp: at.Add(time.Second), Score: 2, Datacenter: true, Tags: []string{"detector:alpha", "detector:beta"}, ClientIP: netip.MustParseAddr("2600:6c67:80:5:c218::1"), HeaderFP: "ge20nn12enus_abcdef012345"},
+		{Kind: engine.EventRequestDenied, Timestamp: at.Add(2 * time.Second), Score: 3, Mode: engine.ModeEnforce, UserAgent: "Scrapy/2.11", ClientIP: netip.MustParseAddr("2600:6c67:80:5:dc29::2"), HeaderFP: "ge20nn12enus_abcdef012345"},
+		{Kind: engine.EventRequestDenied, Timestamp: at.Add(3 * time.Second), Score: 4, Mode: engine.ModeShadow, ClientIP: netip.MustParseAddr("2600:6c67:80:9::3"), HeaderFP: "po11cn060000_998877665544"},
+		{Kind: engine.EventRequestAllowed, Timestamp: at.Add(4 * time.Second), Score: 5, Tags: []string{"detector:gamma"}, ClientIP: netip.MustParseAddr("198.51.100.99")},
+		{Kind: engine.EventChallengeSolved, Timestamp: at.Add(5 * time.Second), Score: 6, Reason: "automation-observed:webdriver"},
 	} {
 		if err := ring.Handle(context.Background(), ev); err != nil {
 			t.Fatal(err)
@@ -133,20 +136,32 @@ func TestEventsEndpointDatacenterAndOutcomeFilters(t *testing.T) {
 	}
 	for query, want := range map[string]string{
 		"datacenter=true":                      "2",
-		"datacenter=false":                     "1,2,3,4",
+		"datacenter=false":                     "1,2,3,4,5,6",
 		"outcome=stopped":                      "2,3",
 		"outcome=blocked":                      "3",
 		"outcome=challenged":                   "2",
-		"outcome=allowed":                      "1",
+		"outcome=watched":                      "4,5,6",
+		"outcome=allowed":                      "1,5",
+		"tag=detector:":                        "2,5",
+		"tag=DETECTOR:BETA":                    "2",
+		"tag=detector:&outcome=watched":        "5",
 		"datacenter=true&outcome=stopped":      "2",
 		"outcome=stopped&kind=request.denied":  "3",
 		"outcome=blocked&kind=request.allowed": "",
+		"ip=198.51.100.10":                     "1",
+		"ip=198.51.100.0/24":                   "1,5",
+		"ip=2600:6c67:80:5:c218::1":            "2",
+		"ip=2600:6c67:80:5::/64":               "2,3",
+		"ip=2600:6c67:80::/56":                 "2,3,4",
+		"ip=2600:6c67:80::/56&outcome=blocked": "3",
+		"header_fp=ge20nn12enus_abcdef012345":  "2,3",
+		"header_fp=PO11CN":                     "4",
 	} {
 		if got := scores(query); got != want {
 			t.Errorf("events?%s = scores [%s], want [%s]", query, got, want)
 		}
 	}
-	for _, q := range []string{"outcome=bogus", "datacenter=maybe"} {
+	for _, q := range []string{"outcome=bogus", "datacenter=maybe", "tag=" + strings.Repeat("x", engine.MaxEventTagLen+1), "header_fp=" + strings.Repeat("x", engine.MaxEventHeaderFPLen+1), "ip=not-an-ip", "ip=198.51.100.0/99", "ip=fe80::1%25eth0"} {
 		if code, _ := getStatusBody(t, srv.URL+"/api/v1/events?"+q); code != http.StatusBadRequest {
 			t.Errorf("GET events?%s = %d, want 400", q, code)
 		}

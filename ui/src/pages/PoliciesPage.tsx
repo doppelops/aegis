@@ -381,9 +381,18 @@ export function PoliciesPage({
                           >
                             {r.action === 'allow' ? 'Allow' : r.action === 'deny' ? 'Block (403)' : 'Challenge'}
                           </StatusBadge>
+                        ) : !r.weight && r.emit_tag ? (
+                          <Badge size="xs" variant="light" color="violet">
+                            Tag only
+                          </Badge>
                         ) : (
                           <Badge size="xs" variant="default">
                             score {(r.weight ?? 0) > 0 ? `+${r.weight}` : r.weight}
+                          </Badge>
+                        )}
+                        {r.emit_tag && (
+                          <Badge size="xs" variant="outline" color="violet" tt="none">
+                            {r.emit_tag}
                           </Badge>
                         )}
                         {r.mode && (

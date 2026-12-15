@@ -969,7 +969,34 @@ func validateRuleMatchers(r RuleConfig) error {
 	if slices.Contains(r.Paths, "") || slices.Contains(r.Methods, "") || slices.Contains(r.Tags, "") || slices.Contains(r.Tags, "!") {
 		return fmt.Errorf("config: policy rule %q contains empty or bare '!' matcher", r.ID)
 	}
+	if r.EmitTag != "" {
+		if err := validateEmitTag(r.EmitTag); err != nil {
+			return fmt.Errorf("config: policy rule %q: %w", r.ID, err)
+		}
+	}
 	return nil
+}
+
+func validateEmitTag(tag string) error {
+	if len(tag) > engine.MaxEventTagLen {
+		return fmt.Errorf("emit_tag %q exceeds %d bytes", tag, engine.MaxEventTagLen)
+	}
+	ns, val, ok := strings.Cut(tag, ":")
+	if !ok || ns == "" || val == "" || !isTagChars(ns, false) || !isTagChars(val, true) {
+		return fmt.Errorf("emit_tag %q must match namespace:name using lowercase ASCII letters, digits, '.', '_', or '-'", tag)
+	}
+	return nil
+}
+
+func isTagChars(s string, allowColon bool) bool {
+	for i := range len(s) {
+		c := s[i]
+		ok := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-' || (allowColon && c == ':')
+		if !ok {
+			return false
+		}
+	}
+	return true
 }
 
 func oneOf(field, val string, allowed ...string) error {

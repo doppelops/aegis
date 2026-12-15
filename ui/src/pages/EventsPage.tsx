@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  ActionIcon,
   Alert,
   Badge,
   Button,
@@ -47,6 +48,7 @@ import { RowContextMenu, RuleActionsMenu } from '../components/RuleActionsMenu';
 import type { ThrottleTarget } from '../utils/ruleActions';
 import type { RuleDraft } from '../utils/ruleBuilder';
 import { OUTCOME_OPTIONS, OutcomeFilter, matchesOutcome } from '../utils/outcome';
+import { ipInFilter, parseIPOrCIDR } from '../utils/ipFilter';
 import { parseUserAgent } from '../utils/userAgent';
 import { EVENT_COLUMN_GROUPS, buildEventColumns, reasonBadge } from './eventsColumns';
 import {
@@ -66,6 +68,12 @@ export interface EventsPreset {
   query?: string;
   outcome?: OutcomeFilter;
   datacenter?: boolean;
+  /** Filter to events carrying a signal tag with this prefix (e.g. "behavior:"). */
+  tag?: string;
+  /** Filter to events matching this client IP or CIDR prefix (e.g. "2600:6c67:80::/56"). */
+  ip?: string;
+  /** Filter to events whose HTTP header-shape fingerprint starts with this prefix. */
+  headerFP?: string;
 }
 
 interface Props {
@@ -82,7 +90,7 @@ interface Props {
   onTogglePause: () => void;
   onClear: () => void;
   canWrite: boolean;
-  onQuickBan: (ip: string, ttl?: string) => void;
+  onQuickBan: (key: string, ttl?: string, scope?: 'ip' | 'prefix') => void;
   onRuleAction: (draft: RuleDraft, route?: string) => void;
   onThrottle?: (target: ThrottleTarget) => void;
   onTestRequest: (prefill: Partial<ExplainRequest>) => void;
@@ -129,7 +137,7 @@ function csvCell(v: unknown): string {
 }
 
 function downloadEventsCSV(rows: AegisEvent[]) {
-  const headers = ['timestamp', 'kind', 'action', 'mode', 'host', 'route', 'method', 'path', 'status_code', 'client_ip', 'asn', 'asn_org', 'country', 'datacenter', 'traffic', 'score', 'reason', 'user_agent'];
+  const headers = ['timestamp', 'kind', 'action', 'mode', 'host', 'route', 'method', 'path', 'status_code', 'client_ip', 'asn', 'asn_org', 'country', 'datacenter', 'traffic', 'header_fp', 'score', 'reason', 'tags', 'user_agent'];
   const lines = [
     headers.join(','),
     ...rows.map((e) =>
@@ -149,8 +157,10 @@ function downloadEventsCSV(rows: AegisEvent[]) {
         e.country ?? '',
         e.datacenter ? 'true' : 'false',
         e.traffic ?? '',
+        e.header_fp ?? '',
         e.score,
         e.reason ?? '',
+        (e.tags ?? []).join(' '),
         e.user_agent ?? '',
       ]
         .map(csvCell)
@@ -217,10 +227,21 @@ export function EventsPage({
 
   const [outcomeFilter, setOutcomeFilter] = useState<OutcomeFilter>('all');
   const [datacenterOnly, setDatacenterOnly] = useState(false);
+  const [tagFilter, setTagFilter] = useState('');
+  const [ipFilter, setIpFilter] = useState('');
+  const [headerFPFilter, setHeaderFPFilter] = useState('');
+
+  const queryIP = useMemo(() => parseIPOrCIDR(query) ?? '', [query]);
+  const [debouncedQueryIP, setDebouncedQueryIP] = useState('');
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedQueryIP(queryIP), 250);
+    return () => window.clearTimeout(timer);
+  }, [queryIP]);
+  const effectiveIPFilter = ipFilter.trim() || debouncedQueryIP;
 
   useEffect(() => {
     if (!initialPreset) return;
-    const { query: q, outcome, datacenter, range } = initialPreset;
+    const { query: q, outcome, datacenter, range, tag, ip, headerFP } = initialPreset;
     if (range) {
       setRangePreset(range);
       setCustomRangeError(null);
@@ -234,6 +255,9 @@ export function EventsPage({
     }
     setOutcomeFilter(outcome ?? 'all');
     setDatacenterOnly(Boolean(datacenter));
+    setTagFilter(tag ?? '');
+    setIpFilter(ip ?? '');
+    setHeaderFPFilter(headerFP ?? '');
     onConsumeInitialPreset?.();
   }, [initialPreset, onConsumeInitialPreset]);
 
@@ -343,6 +367,9 @@ export function EventsPage({
     const serverFilters = {
       outcome: outcomeFilter === 'all' ? undefined : outcomeFilter,
       datacenter: datacenterOnly || undefined,
+      tag: tagFilter || undefined,
+      ip: effectiveIPFilter || undefined,
+      header_fp: headerFPFilter || undefined,
     };
 
     Promise.allSettled([
@@ -378,7 +405,7 @@ export function EventsPage({
       active = false;
       controller.abort();
     };
-  }, [isLive, rangePreset, appliedCustom, hostFilter, kindFilters, outcomeFilter, datacenterOnly, refreshTick]);
+  }, [isLive, rangePreset, appliedCustom, hostFilter, kindFilters, outcomeFilter, datacenterOnly, tagFilter, effectiveIPFilter, headerFPFilter, refreshTick]);
 
   const handleRangeChange = (next: RangePreset) => {
     setRangePreset(next);
@@ -435,6 +462,9 @@ export function EventsPage({
         kinds: kindFilters.length ? kindFilters : undefined,
         outcome: outcomeFilter === 'all' ? undefined : outcomeFilter,
         datacenter: datacenterOnly || undefined,
+        tag: tagFilter || undefined,
+        ip: effectiveIPFilter || undefined,
+        header_fp: headerFPFilter || undefined,
         limit: PAGE_SIZE,
       });
       const olderBatch = (res.events ?? []).slice().reverse();
@@ -497,6 +527,9 @@ export function EventsPage({
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     const targetHost = hostFilter?.toLowerCase() ?? null;
+    const targetTag = tagFilter.trim().toLowerCase();
+    const targetIP = ipFilter.trim();
+    const targetFP = headerFPFilter.trim().toLowerCase();
     const kindSet = kindFilters.length > 0 ? new Set(kindFilters) : null;
 
     return sourceEvents.filter((ev) => {
@@ -505,10 +538,27 @@ export function EventsPage({
       if (isLive && kindSet && !kindSet.has(ev.kind)) return false;
       if (isLive && datacenterOnly && !ev.datacenter) return false;
       if (isLive && !matchesOutcome(ev, outcomeFilter)) return false;
+      if (isLive && targetTag && !(ev.tags ?? []).some((t) => t.toLowerCase().startsWith(targetTag))) return false;
+      if (isLive && targetIP && !ipInFilter(ev.client_ip, targetIP)) return false;
+      if (isLive && targetFP && !(ev.header_fp ?? '').toLowerCase().startsWith(targetFP)) return false;
       if (!q) return true;
+      if (queryIP) {
+        // In History mode, once debouncedQueryIP matches queryIP (and no separate ipFilter overrides it),
+        // the server already ran ?ip= across the full window; still verify CIDR in Live mode or mid-debounce.
+        if (!isLive && !targetIP && debouncedQueryIP === queryIP) return true;
+        return ipInFilter(ev.client_ip, queryIP);
+      }
       if (q.startsWith('country:')) {
         const want = q.slice('country:'.length).trim();
         return want !== '' && (ev.country ?? '').toLowerCase() === want;
+      }
+      if (q.startsWith('tag:')) {
+        const want = q.slice('tag:'.length).trim();
+        return want !== '' && (ev.tags ?? []).some((t) => t.toLowerCase().includes(want));
+      }
+      if (q.startsWith('header_fp:')) {
+        const want = q.slice('header_fp:'.length).trim();
+        return want !== '' && (ev.header_fp ?? '').toLowerCase().startsWith(want);
       }
       if (q === 'datacenter' || (q.length >= 4 && 'datacenter'.startsWith(q))) {
         if (ev.datacenter) return true;
@@ -516,22 +566,25 @@ export function EventsPage({
       return (
         (ev.host ?? '').toLowerCase().includes(q) ||
         (ev.client_ip ?? '').toLowerCase().includes(q) ||
+        (ev.prefix ?? '').toLowerCase().includes(q) ||
         (ev.route ?? '').toLowerCase().includes(q) ||
         (ev.reason ?? '').toLowerCase().includes(q) ||
+        (ev.tags ?? []).some((t) => t.toLowerCase().includes(q)) ||
         (ev.path ?? '').toLowerCase().includes(q) ||
         (q.length >= 3 && ((ev.content_type ?? '').toLowerCase().includes(q) || (ev.user_agent ?? '').toLowerCase().includes(q) || (ev.referer ?? '').toLowerCase().includes(q))) ||
         (q.length >= 3 && trafficMeta(ev.traffic ?? '').label.toLowerCase().includes(q)) ||
         (q.length >= 3 && `${parseUserAgent(ev.user_agent).browser} ${parseUserAgent(ev.user_agent).platform}`.toLowerCase().includes(q)) ||
         (ev.ja4 ?? '').toLowerCase().includes(q) ||
+        (ev.header_fp ?? '').toLowerCase().includes(q) ||
         (ev.country ?? '').toLowerCase() === q ||
         (ev.asn ? `as${ev.asn}` : '').includes(q) ||
         (ev.asn_org ?? '').toLowerCase().includes(q) ||
         (q.length >= 4 && ev.kind.toLowerCase().includes(q))
       );
     });
-  }, [sourceEvents, routeFilter, isLive, hostFilter, kindFilters, datacenterOnly, outcomeFilter, query]);
+  }, [sourceEvents, routeFilter, isLive, hostFilter, kindFilters, datacenterOnly, outcomeFilter, tagFilter, ipFilter, headerFPFilter, query, queryIP, debouncedQueryIP]);
 
-  const hasActiveFilters = Boolean(query.trim() || hostFilter || routeFilter !== 'all' || kindFilters.length > 0 || outcomeFilter !== 'all' || datacenterOnly);
+  const hasActiveFilters = Boolean(query.trim() || hostFilter || routeFilter !== 'all' || kindFilters.length > 0 || outcomeFilter !== 'all' || datacenterOnly || tagFilter || ipFilter || headerFPFilter);
   const clearAllFilters = () => {
     setQuery('');
     setHostFilter(null);
@@ -539,6 +592,9 @@ export function EventsPage({
     setKindFilters([]);
     setOutcomeFilter('all');
     setDatacenterOnly(false);
+    setTagFilter('');
+    setIpFilter('');
+    setHeaderFPFilter('');
   };
 
   const showDateInTable = useMemo(() => {
@@ -631,7 +687,7 @@ export function EventsPage({
             <TextInput
               size="xs"
               className="aegis-filter-search"
-              placeholder="Search IP, ASN, org, client type, User-Agent, datacenter, JA4, country, or reason..."
+              placeholder="Search IP or CIDR (/56, /64, /24), ASN, org, tag, User-Agent, JA4, or reason..."
               leftSection={<IconSearch size={14} />}
               value={query}
               onChange={(e) => setQuery(e.currentTarget.value)}
@@ -740,6 +796,55 @@ export function EventsPage({
                   <Chip size="xs" variant="light" checked={datacenterOnly} onChange={setDatacenterOnly}>
                     Datacenter only
                   </Chip>
+                  {tagFilter && (
+                    <Badge
+                      size="sm"
+                      variant="light"
+                      color="yellow"
+                      tt="none"
+                      data-testid="active-tag-filter"
+                      rightSection={
+                        <ActionIcon size={14} variant="transparent" color="yellow" onClick={() => setTagFilter('')} aria-label="Clear tag filter">
+                          <IconX size={11} />
+                        </ActionIcon>
+                      }
+                    >
+                      Tag: {tagFilter}
+                    </Badge>
+                  )}
+                  {ipFilter && (
+                    <Badge
+                      size="sm"
+                      variant="light"
+                      color="blue"
+                      tt="none"
+                      data-testid="active-ip-filter"
+                      rightSection={
+                        <ActionIcon size={14} variant="transparent" color="blue" onClick={() => setIpFilter('')} aria-label="Clear IP filter">
+                          <IconX size={11} />
+                        </ActionIcon>
+                      }
+                    >
+                      IP: {ipFilter}
+                    </Badge>
+                  )}
+                  {headerFPFilter && (
+                    <Badge
+                      size="sm"
+                      variant="light"
+                      color="violet"
+                      tt="none"
+                      ff="monospace"
+                      data-testid="active-header-fp-filter"
+                      rightSection={
+                        <ActionIcon size={14} variant="transparent" color="violet" onClick={() => setHeaderFPFilter('')} aria-label="Clear header fingerprint filter">
+                          <IconX size={11} />
+                        </ActionIcon>
+                      }
+                    >
+                      Header FP: {headerFPFilter}
+                    </Badge>
+                  )}
                   <Button
                     variant="subtle"
                     color="gray"
@@ -893,12 +998,23 @@ export function EventsPage({
                 )}
                 {selectedEvent.tags && selectedEvent.tags.length > 0 && (
                   <div className="aegis-kv-full">
-                    <Text size="xs" c="dimmed">Signals</Text>
+                    <Text size="xs" c="dimmed">Signals (click to filter)</Text>
                     <Group gap={4} mt={2}>
                       {selectedEvent.tags.map((t) => (
-                        <Badge key={t} size="xs" variant="default">
-                          {t}
-                        </Badge>
+                        <Tooltip key={t} label={`Show events tagged ${t}`} withArrow>
+                          <Badge
+                            size="xs"
+                            variant="default"
+                            tt="none"
+                            style={{ cursor: 'pointer' }}
+                            onClick={() => {
+                              setTagFilter(t);
+                              setSelectedEvent(null);
+                            }}
+                          >
+                            {t}
+                          </Badge>
+                        </Tooltip>
                       ))}
                     </Group>
                   </div>
@@ -915,8 +1031,50 @@ export function EventsPage({
             <SectionCard title="Visitor">
               <KeyValueList
                 items={[
-                  { label: 'Client IP', value: selectedEvent.client_ip || '-', mono: true },
-                  { label: 'Subnet prefix', value: selectedEvent.prefix || '-', mono: true },
+                  {
+                    label: 'Client IP',
+                    value: selectedEvent.client_ip ? (
+                      <Tooltip label={`Filter events by ${selectedEvent.client_ip}`} withArrow>
+                        <Badge
+                          size="xs"
+                          variant="default"
+                          tt="none"
+                          ff="monospace"
+                          style={{ cursor: 'pointer' }}
+                          onClick={() => {
+                            setIpFilter(selectedEvent.client_ip!);
+                            setSelectedEvent(null);
+                          }}
+                        >
+                          {selectedEvent.client_ip}
+                        </Badge>
+                      </Tooltip>
+                    ) : (
+                      '-'
+                    ),
+                  },
+                  {
+                    label: 'Subnet prefix',
+                    value: selectedEvent.prefix ? (
+                      <Tooltip label={`Filter events in subnet ${selectedEvent.prefix}`} withArrow>
+                        <Badge
+                          size="xs"
+                          variant="default"
+                          tt="none"
+                          ff="monospace"
+                          style={{ cursor: 'pointer' }}
+                          onClick={() => {
+                            setIpFilter(selectedEvent.prefix!);
+                            setSelectedEvent(null);
+                          }}
+                        >
+                          {selectedEvent.prefix}
+                        </Badge>
+                      </Tooltip>
+                    ) : (
+                      '-'
+                    ),
+                  },
                   { label: 'ASN', value: selectedEvent.asn ? `AS${selectedEvent.asn}` : '-', mono: true },
                   ...(selectedEvent.asn_org ? [{ label: 'Network org', value: selectedEvent.asn_org }] : []),
                   ...(selectedEvent.traffic
@@ -928,6 +1086,30 @@ export function EventsPage({
                   },
                   { label: 'Country', value: selectedEvent.country || '-', mono: true },
                   { label: 'JA4', value: selectedEvent.ja4 || '-', mono: true },
+                  ...(selectedEvent.header_fp
+                    ? [
+                        {
+                          label: 'Header fingerprint',
+                          value: (
+                            <Tooltip label={`Filter events with header fingerprint ${selectedEvent.header_fp}`} withArrow>
+                              <Badge
+                                size="xs"
+                                variant="default"
+                                tt="none"
+                                ff="monospace"
+                                style={{ cursor: 'pointer' }}
+                                onClick={() => {
+                                  setHeaderFPFilter(selectedEvent.header_fp!);
+                                  setSelectedEvent(null);
+                                }}
+                              >
+                                {selectedEvent.header_fp}
+                              </Badge>
+                            </Tooltip>
+                          ),
+                        },
+                      ]
+                    : []),
                   ...(selectedEvent.token_id ? [{ label: 'Token ID', value: selectedEvent.token_id, mono: true }] : []),
                 ]}
               />
@@ -989,6 +1171,7 @@ export function EventsPage({
               <RuleActionsMenu
                 asButton
                 ip={selectedEvent.client_ip}
+                prefix={selectedEvent.prefix}
                 asn={selectedEvent.asn}
                 userAgent={selectedEvent.user_agent}
                 path={selectedEvent.path}
@@ -999,9 +1182,9 @@ export function EventsPage({
                   setSelectedEvent(null);
                   onRuleAction(d, route);
                 }}
-                onQuickBan={(ip, ttl) => {
+                onQuickBan={(key, ttl, scope) => {
                   setSelectedEvent(null);
-                  onQuickBan(ip, ttl);
+                  onQuickBan(key, ttl, scope);
                 }}
                 onThrottle={
                   onThrottle
@@ -1050,11 +1233,30 @@ export function EventsPage({
                       disabled={!canWrite}
                       leftSection={<IconBan size={14} />}
                       onClick={() => {
-                        onQuickBan(selectedEvent.client_ip!);
+                        onQuickBan(selectedEvent.client_ip!, '1h', 'ip');
                         setSelectedEvent(null);
                       }}
                     >
                       Ban IP (1h)
+                    </Button>
+                  </span>
+                </Tooltip>
+              )}
+              {selectedEvent.prefix && (
+                <Tooltip label={canWrite ? `Add a 24-hour subnet ban on ${selectedEvent.prefix}` : 'Read-only mode'} withArrow>
+                  <span>
+                    <Button
+                      size="xs"
+                      color="red"
+                      variant="outline"
+                      disabled={!canWrite}
+                      leftSection={<IconBan size={14} />}
+                      onClick={() => {
+                        onQuickBan(selectedEvent.prefix!, '24h', 'prefix');
+                        setSelectedEvent(null);
+                      }}
+                    >
+                      Ban subnet ({selectedEvent.prefix}) (24h)
                     </Button>
                   </span>
                 </Tooltip>
@@ -1070,6 +1272,7 @@ export function EventsPage({
           y={ctxMenu.y}
           subject={{
             ip: ctxMenu.event.client_ip,
+            prefix: ctxMenu.event.prefix,
             asn: ctxMenu.event.asn,
             userAgent: ctxMenu.event.user_agent,
             path: ctxMenu.event.path,
@@ -1095,6 +1298,8 @@ export function EventsPage({
           onQuickBan={onQuickBan}
           onThrottle={onThrottle}
           onFilterHost={ctxMenu.event.host ? () => setHostFilter(ctxMenu.event.host!) : undefined}
+          onFilterIP={ctxMenu.event.client_ip ? () => setIpFilter(ctxMenu.event.client_ip!) : undefined}
+          onFilterPrefix={ctxMenu.event.prefix ? () => setIpFilter(ctxMenu.event.prefix!) : undefined}
           hostLabel={ctxMenu.event.host}
         />
       )}

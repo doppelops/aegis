@@ -261,4 +261,19 @@ func TestNotableAllowedAlwaysRecorded(t *testing.T) {
 	if !slices.Equal(paths, want) {
 		t.Fatalf("recorded paths = %v, want %v (plain & safelisted crawler visits stay sampled)", paths, want)
 	}
+	tagged, err := h.QueryEvents(t.Context(), engine.EventQuery{Tag: "robots:"})
+	if err != nil || len(tagged) != 1 || tagged[0].Path != "/robots" {
+		t.Fatalf("tag=robots: got %+v, %v", tagged, err)
+	}
+	watched, err := h.QueryEvents(t.Context(), engine.EventQuery{Outcome: engine.OutcomeWatched})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wpaths []string
+	for _, ev := range watched {
+		wpaths = append(wpaths, ev.Path)
+	}
+	if !slices.Equal(wpaths, []string{"/shadow", "/robots", "/paced"}) {
+		t.Fatalf("outcome=watched paths = %v, want [/shadow /robots /paced]", wpaths)
+	}
 }

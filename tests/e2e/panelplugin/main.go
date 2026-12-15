@@ -36,8 +36,12 @@ func (d *demo) Snapshot(context.Context) plugin.PanelState {
 	status := map[string]plugin.PanelStatus{"off": plugin.StatusOff, "observe": plugin.StatusObserve, "enforce": plugin.StatusOK}[d.mode]
 	return plugin.PanelState{
 		Title: "Demo panel", Summary: "A test plugin with one setting of each common kind.",
-		Category: plugin.CategoryProtection, Status: status,
-		Metrics: []plugin.PanelMetric{{Label: "Checks run", Value: fmt.Sprint(d.checks)}, {Label: "Limit", Value: fmt.Sprint(d.limit)}},
+		Category: plugin.CategoryProtection, Status: status, EventsTag: "demo:",
+		Metrics: []plugin.PanelMetric{
+			{Label: "Checks run", Value: fmt.Sprint(d.checks), EventsTag: "demo:check"},
+			{Label: "Limit", Value: fmt.Sprint(d.limit)},
+			{Label: "Detail counter", Value: "0", Secondary: true, EventsTag: "demo:detail"},
+		},
 		Fields: []plugin.PanelField{
 			{Key: "mode", Label: "Mode", Kind: plugin.KindMode, Value: d.mode},
 			{Key: "limit", Label: "Limit", Help: "1 to 1000", Kind: plugin.KindInt, Value: d.limit, Min: &lo, Max: &hi, Unit: "items"},

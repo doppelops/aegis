@@ -4,6 +4,23 @@ All notable changes to Aegis are documented in this file. Format follows [Keep a
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-15
+
+### Added
+
+- **Policy rule signal tagging (`emit_tag`):** Policy rules now accept an optional `emit_tag` (`namespace:name`, up to 64 bytes; allowed with `weight: 0` and no terminal action) to stamp requests in memory without storing raw headers. Emitted tags flow into downstream structured/CEL rules, `Event.Tags`, `AlwaysRecordAllowed`, Events `?tag=` / **Watched** filters, `/api/v1/explain`, and post-policy providers. Added a **Tag only (Watch)** outcome and **Stamp tag** field to the Console rule builder.
+- **Events server-side filtering (`?ip=`, `?tag=`, `?outcome=watched`, `?header_fp=`):** `GET /api/v1/events` now supports server-side filtering by client IP or CIDR prefix (`?ip=`, e.g. `/56`, `/64`, `/24`), signal tag prefix (`?tag=`), watched/shadow outcomes (`?outcome=watched`), and optional HTTP header-shape fingerprint prefix (`?header_fp=`) across memory, bbolt, and SQL history backends.
+- **1-click subnet ban & Events drilldowns:** Added **Ban subnet** (`1h`, `24h`, `7d` in the Events row/right-click menu, plus `24h` in the Event detail drawer using `scope: "prefix"`), debounced IP/CIDR search across full history windows, clickable Signal / IP / Subnet / Header FP badges in the Event drawer, and dismissible active-filter pills.
+- **Generic plugin seams (`pkg/engine`, `pkg/plugin`):** Added `engine.RequestEnricher` (`plugin.RegisterRequestEnricher`), `engine.DecisionObserver` (`plugin.RegisterDecisionObserver`), `req.header_fp` in CEL, `PanelState.EventsTag` / `PanelMetric.EventsTag` / `PanelMetric.Secondary`, and read-only `KindTable` + drawer Refresh support on the Console **Add-ons** page.
+
+### Changed
+
+- **Redesigned Console Add-ons layout:** Replaced full-width plugin cards with balanced glance cards (inline `Off | Watch | Enforce` toggle and **View events** links) opening a slide-out **Configure** drawer separating **Details & status** from **Settings**.
+
+### Fixed
+
+- For programs built on Aegis: a plugin detector implementing `engine.PostPolicyProvider` runs after policy rules (seeing rule scores and `emit_tag` tags) before the score picks the action, only when no detector or rule allowed or denied the request; a detector implementing both `PostAllowProvider` and `PostPolicyProvider` runs once (after an allow short-circuit, or after policy when undecided) and never after a deny.
+
 ## [0.11.0] - 2026-12-14
 
 ### Added

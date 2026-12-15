@@ -393,6 +393,7 @@ type RuleConfig struct {
 	CEL     string     `yaml:"cel" json:"cel" doc:"Optional canonical CEL boolean expression."`
 	Action  string     `yaml:"action" json:"action" doc:"Rule action: allow, deny, or skip_challenge."`
 	Weight  int        `yaml:"weight" json:"weight" doc:"Score delta accumulated when matched."`
+	EmitTag string     `yaml:"emit_tag,omitempty" json:"emit_tag,omitempty" doc:"Optional tag stamped onto matching requests (namespace:name, e.g. custom:webmcp); flows into Events, downstream rules, and post-policy providers."`
 	Mode    string     `yaml:"mode" json:"mode" doc:"Optional mode override for allow/deny rules only: enforce or shadow."`
 }
 

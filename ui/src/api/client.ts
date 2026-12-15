@@ -208,6 +208,8 @@ export interface PluginMetric {
   label: string;
   value: string;
   detail?: string;
+  events_tag?: string;
+  secondary?: boolean;
 }
 
 export interface PluginField {
@@ -243,6 +245,7 @@ export interface PluginPanel {
   order: number;
   status: PluginStatus;
   badge?: string;
+  events_tag?: string;
   metrics: PluginMetric[];
   fields: PluginField[];
   actions: PluginAction[];
@@ -315,6 +318,7 @@ export interface AegisEvent {
   datacenter?: boolean;
   country?: string;
   ja4?: string;
+  header_fp?: string;
   route?: string;
   host?: string;
   method?: string;
@@ -438,9 +442,15 @@ export interface EventQueryParams {
   until?: string;
   kinds?: string[];
   host?: string;
-  /** stopped, challenged, blocked, dropped or allowed (see utils/outcome.ts). */
+  /** stopped, challenged, blocked, dropped, watched or allowed (see utils/outcome.ts). */
   outcome?: string;
   datacenter?: boolean;
+  /** Signal tag prefix (case-insensitive), e.g. behavior: or feed:datacenter. */
+  tag?: string;
+  /** Client IP address or CIDR prefix (e.g. 203.0.113.10 or 2600:6c67:80::/56). */
+  ip?: string;
+  /** HTTP header-shape fingerprint prefix (case-insensitive). */
+  header_fp?: string;
   limit?: number;
 }
 
@@ -495,6 +505,7 @@ export interface ExplainRequest {
   asn?: number;
   country?: string;
   ja4?: string;
+  header_fp?: string;
   route?: string;
   profile?: string;
   headers?: Record<string, string>;
@@ -635,6 +646,9 @@ export const api = {
     if (params.host) qs.set('host', params.host);
     if (params.outcome) qs.set('outcome', params.outcome);
     if (params.datacenter) qs.set('datacenter', 'true');
+    if (params.tag) qs.set('tag', params.tag);
+    if (params.ip) qs.set('ip', params.ip);
+    if (params.header_fp) qs.set('header_fp', params.header_fp);
     if (params.limit !== undefined) qs.set('limit', String(params.limit));
     const suffix = qs.toString();
     return reqJSON<{ events: AegisEvent[] }>(`/api/v1/events${suffix ? `?${suffix}` : ''}`, { signal });

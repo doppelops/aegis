@@ -44,6 +44,7 @@ type Event struct {
 	ASNOrg    string       `json:"asn_org,omitempty"`
 	Country   string       `json:"country,omitempty"`
 	JA4       string       `json:"ja4,omitempty"`
+	HeaderFP  string       `json:"header_fp,omitempty"`
 	Route     string       `json:"route,omitempty"`
 	Host      string       `json:"host,omitempty"`
 	Method    string       `json:"method,omitempty"` // HTTP method, at most MaxEventMethodLen bytes
@@ -116,6 +117,7 @@ const (
 
 	MaxEventTags           = 16 // distinct signal tags per event, so a noisy request cannot bloat it
 	MaxEventTagLen         = 64
+	MaxEventHeaderFPLen    = 64
 	MaxEventCallerLen      = 64
 	MaxEventMCPLen         = 64
 	MaxEventLanguageLen    = 32

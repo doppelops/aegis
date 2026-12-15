@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"net/netip"
 	"slices"
 	"strings"
 	"time"
@@ -18,7 +19,16 @@ type EventQuery struct {
 	Datacenter bool
 	// Outcome keeps only events with that outcome, counted as the console counts them (empty: all).
 	Outcome Outcome
-	Limit   int
+	// Tag keeps only events carrying a signal tag with this prefix (case-insensitive; empty = all).
+	// Pass "foo:" to match every tag from one detector, or "foo:bar" for a specific signal tag.
+	Tag string
+	// ClientIP keeps only events whose client IP falls within this address or CIDR prefix (zero = all).
+	// Single IPs are stored as /32 or /128 prefixes (IsSingleIP == true) so exact and CIDR queries share one type.
+	ClientIP netip.Prefix
+	// HeaderFP keeps only events whose HTTP header-shape fingerprint starts with this prefix
+	// (case-insensitive; empty = all).
+	HeaderFP string
+	Limit    int
 }
 
 // Outcome groups event kinds by what happened to the visitor.
@@ -31,6 +41,7 @@ const (
 	OutcomeChallenged Outcome = "challenged" // a challenge was issued
 	OutcomeBlocked    Outcome = "blocked"    // request.denied that was enforced
 	OutcomeDropped    Outcome = "dropped"    // firewall.drop ingested from a router or firewall
+	OutcomeWatched    Outcome = "watched"    // observed in watch/shadow mode without enforcing
 	OutcomeAllowed    Outcome = "allowed"    // request.allowed
 )
 
@@ -45,10 +56,25 @@ func (o Outcome) Kinds() []EventKind {
 		return []EventKind{EventRequestDenied}
 	case OutcomeDropped:
 		return []EventKind{EventFirewallDrop}
+	case OutcomeWatched:
+		return []EventKind{EventRequestDenied, EventRequestAllowed, EventChallengeSolved, EventChallengeFailed}
 	case OutcomeAllowed:
 		return []EventKind{EventRequestAllowed}
 	}
 	return nil
+}
+
+// IsWatchedEvent reports whether ev records a watch-only observation: a shadow deny, an observed
+// browser check ("-observed:"), or an allowed visit evaluated in shadow mode or carrying a notable
+// detector signal tag.
+func IsWatchedEvent(ev Event) bool {
+	if ev.Kind == EventRequestDenied && ev.Mode == ModeShadow {
+		return true
+	}
+	if (ev.Kind == EventChallengeSolved || ev.Kind == EventChallengeFailed) && strings.Contains(ev.Reason, "-observed:") {
+		return true
+	}
+	return ev.Kind == EventRequestAllowed && (ev.Mode == ModeShadow || slices.ContainsFunc(ev.Tags, isNotableAllowedTag))
 }
 
 // ExcludesWatched reports whether a deny recorded in watch-only mode does not count: it was let
@@ -60,7 +86,18 @@ func (o Outcome) matches(ev Event) bool {
 	if !slices.Contains(o.Kinds(), ev.Kind) {
 		return false
 	}
+	if o == OutcomeWatched {
+		return IsWatchedEvent(ev)
+	}
 	return !o.ExcludesWatched() || ev.Kind != EventRequestDenied || ev.Mode != ModeShadow
+}
+
+// eventHasTagPrefix reports whether any tag on an event begins with prefix (case-insensitive).
+func eventHasTagPrefix(tags []string, prefix string) bool {
+	n := len(prefix)
+	return slices.ContainsFunc(tags, func(t string) bool {
+		return len(t) >= n && strings.EqualFold(t[:n], prefix)
+	})
 }
 
 // KindFilter returns the kinds an event may have to match q: q.Kinds narrowed to q.Outcome's kinds.
@@ -79,22 +116,37 @@ func (q EventQuery) KindFilter() (kinds []EventKind, none bool) {
 
 // Matches reports whether ev falls inside q's time range and filters.
 func (q EventQuery) Matches(ev Event) bool {
-	if !q.Since.IsZero() && ev.Timestamp.Before(q.Since) {
-		return false
-	}
-	if !q.Until.IsZero() && !ev.Timestamp.Before(q.Until) {
+	if !q.inTimeRange(ev.Timestamp) || !q.matchesClient(ev) {
 		return false
 	}
 	if len(q.Kinds) > 0 && !slices.Contains(q.Kinds, ev.Kind) {
 		return false
 	}
-	if q.Datacenter && !ev.Datacenter {
-		return false
-	}
 	if q.Outcome != "" && !q.Outcome.matches(ev) {
 		return false
 	}
+	if q.Tag != "" && !eventHasTagPrefix(ev.Tags, q.Tag) {
+		return false
+	}
 	return q.Host == "" || strings.EqualFold(q.Host, ev.Host)
+}
+
+func (q EventQuery) matchesClient(ev Event) bool {
+	if q.Datacenter && !ev.Datacenter {
+		return false
+	}
+	if q.ClientIP.IsValid() && (!ev.ClientIP.IsValid() || !q.ClientIP.Contains(ev.ClientIP.Unmap())) {
+		return false
+	}
+	return q.HeaderFP == "" || hasPrefixFold(ev.HeaderFP, q.HeaderFP)
+}
+
+func hasPrefixFold(s, prefix string) bool {
+	return len(s) >= len(prefix) && strings.EqualFold(s[:len(prefix)], prefix)
+}
+
+func (q EventQuery) inTimeRange(ts time.Time) bool {
+	return (q.Since.IsZero() || !ts.Before(q.Since)) && (q.Until.IsZero() || ts.Before(q.Until))
 }
 
 // EventCount is the number of events of one kind for one domain within one UTC minute.

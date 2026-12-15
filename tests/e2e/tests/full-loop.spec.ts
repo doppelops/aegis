@@ -850,3 +850,74 @@ test('23. Right-clicking an Events row opens full Allow/Challenge/Block actions 
   await expect.poll(async () => (await Visitor.visit(TARGET_IP, '/ctx-menu-test', HTML)).status, { timeout: 10_000 }).toBe(403);
   expect((await Visitor.visit(OTHER_IP, '/ctx-menu-test', HTML)).status, 'other IPs are unaffected').toBe(200);
 });
+
+test('24. A Tag-only policy rule stamps emit_tag on live traffic and appears in Events Watched and ?tag=', async ({ page }) => {
+  await openConsole(page);
+  await nav(page, 'Profiles & rules');
+  await page.getByRole('textbox').first().click();
+  await page.getByRole('option', { name: 'mysite' }).click();
+  await page.getByRole('button', { name: 'Add rule' }).click();
+
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('textbox', { name: 'Condition 1 value' }).fill('/emit-tag-probe');
+  await dialog.getByRole('radio', { name: /Tag only \(Watch\)/ }).check();
+  await dialog.getByPlaceholder('custom:webmcp').fill('custom:webmcp');
+  await expect(dialog.getByTestId('rule-summary')).toContainText('Tag only (watch) as "custom:webmcp"');
+  await dialog.getByRole('button', { name: 'Save rule' }).click();
+  await saveAndApply(page);
+
+  // Live traffic hits the rule: allowed (200) with custom:webmcp stamped on the event.
+  const visitorIP = '192.0.2.95';
+  expect((await Visitor.visit(visitorIP, '/emit-tag-probe', HTML)).status).toBe(200);
+
+  await expect
+    .poll(async () => {
+      const { events } = await adminJSON<{ events: CanonicalEvent[] }>('/api/v1/events?tag=custom:webmcp&outcome=watched');
+      return events.some((e) => e.path === '/emit-tag-probe' && (e.tags ?? []).includes('custom:webmcp'));
+    }, { timeout: 10_000 })
+    .toBe(true);
+
+  await nav(page, 'Events');
+  await page.getByText('1h', { exact: true }).click();
+  await page.getByPlaceholder(/Search IP/).fill('tag:custom:webmcp');
+  await expect(gridRow(page, 'events', '/emit-tag-probe')).toBeVisible({ timeout: 10_000 });
+});
+
+test('25. Events server-side IP/CIDR search finds subnet peers and 1-click Ban subnet blocks rotated IPv6 addresses', async ({ page }) => {
+  const IP1 = '2001:db8:42:1::10';
+  const IP2 = '2001:db8:42:1::20';
+  const IP3_ROTATED = '2001:db8:42:1::99';
+  const OUTSIDE = '2001:db8:99::1';
+
+  expect((await Visitor.visit(IP1, '/subnet-peer-1', HTML)).status).toBe(200);
+  expect((await Visitor.visit(IP2, '/subnet-peer-2', HTML)).status).toBe(200);
+  expect((await Visitor.visit(OUTSIDE, '/subnet-outside', HTML)).status).toBe(200);
+
+  // Server-side CIDR search returns both subnet peers and excludes the outside address.
+  await expect
+    .poll(async () => {
+      const { events } = await adminJSON<{ events: { path?: string }[] }>('/api/v1/events?ip=2001:db8:42:1::/64');
+      const paths = events.map((e) => e.path);
+      return paths.includes('/subnet-peer-1') && paths.includes('/subnet-peer-2') && !paths.includes('/subnet-outside');
+    }, { timeout: 10_000 })
+    .toBe(true);
+
+  // Search CIDR in Events 1h history, then right-click -> Ban subnet (24h).
+  await openConsole(page);
+  await nav(page, 'Events');
+  await page.getByText('1h', { exact: true }).click();
+  await page.getByPlaceholder(/Search IP/).fill('2001:db8:42:1::/64');
+  const row1 = gridRow(page, 'events', '/subnet-peer-1');
+  await expect(row1).toBeVisible({ timeout: 10_000 });
+  await expect(gridRow(page, 'events', '/subnet-peer-2')).toBeVisible();
+  await expect(gridRow(page, 'events', '/subnet-outside')).toHaveCount(0);
+
+  await row1.locator('[role="gridcell"]').first().click({ button: 'right' });
+  const menu = page.getByRole('menu', { name: 'Row actions' });
+  await expect(menu).toBeVisible();
+  await menu.getByRole('menuitem', { name: /Ban subnet .* \(24h\)/ }).click();
+
+  // A rotated IPv6 address in the same subnet is immediately blocked (403); outside stays 200.
+  await expect.poll(async () => (await Visitor.visit(IP3_ROTATED, '/subnet-rotated', HTML)).status, { timeout: 10_000 }).toBe(403);
+  expect((await Visitor.visit(OUTSIDE, '/subnet-outside-after', HTML)).status).toBe(200);
+});

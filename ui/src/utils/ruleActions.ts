@@ -16,6 +16,7 @@ export interface RuleActionGroup {
 
 export interface RuleSubject {
   ip?: string;
+  prefix?: string;
   asn?: number;
   userAgent?: string;
   path?: string;

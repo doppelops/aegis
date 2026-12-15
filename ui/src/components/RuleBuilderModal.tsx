@@ -32,6 +32,7 @@ import {
   RuleDraft,
   compileDraft,
   draftProblem,
+  emitTagProblem,
   emptyDraft,
   parseRule,
   suggestRuleId,
@@ -65,6 +66,7 @@ interface RawForm {
   action: string;
   mode: string;
   weight: number;
+  emitTag: string;
   paths: string;
   methods: string[];
   asns: string;
@@ -75,7 +77,8 @@ interface RawForm {
 const rawFromRule = (r: RuleConfig): RawForm => ({
   action: r.action || 'weight',
   mode: r.mode ?? '',
-  weight: r.weight ?? 60,
+  weight: r.weight ?? (r.emit_tag && !r.action ? 0 : 60),
+  emitTag: r.emit_tag ?? '',
   paths: (r.paths ?? []).join(', '),
   methods: r.methods ?? [],
   asns: (r.asn ?? []).map((a) => `AS${a}`).join(', '),
@@ -129,6 +132,11 @@ export function RuleBuilderModal({ opened, onClose, start, profileName, takenIds
         setError(`Not a network number: ${invalid.join(', ')}`);
         return;
       }
+      const emitErr = emitTagProblem(raw.emitTag, false);
+      if (emitErr) {
+        setError(emitErr);
+        return;
+      }
       const paths = splitList(raw.paths);
       const tags = splitList(raw.tags);
       if (paths.length) rule.paths = paths;
@@ -136,8 +144,9 @@ export function RuleBuilderModal({ opened, onClose, start, profileName, takenIds
       if (asns.length) rule.asn = asns;
       if (tags.length) rule.tags = tags;
       if (raw.cel.trim()) rule.cel = raw.cel.trim();
+      if (raw.emitTag.trim()) rule.emit_tag = raw.emitTag.trim();
       if (raw.action === 'weight') {
-        rule.weight = raw.weight;
+        if (raw.weight !== 0 || !rule.emit_tag) rule.weight = raw.weight;
       } else {
         rule.action = raw.action;
         if ((raw.action === 'allow' || raw.action === 'deny') && raw.mode) rule.mode = raw.mode;
@@ -275,6 +284,20 @@ export function RuleBuilderModal({ opened, onClose, start, profileName, takenIds
                   ))}
                 </SimpleGrid>
               </Radio.Group>
+              {draft.outcome === 'tag' && (
+                <TextInput
+                  label={
+                    <FieldLabel
+                      label="Stamp tag"
+                      tip="Tag stamped onto matching requests (namespace:name, e.g. custom:webmcp). Searchable in Events and usable in downstream rules or Crawler pacing."
+                    />
+                  }
+                  placeholder="custom:webmcp"
+                  styles={{ input: { fontFamily: 'var(--mantine-font-family-monospace)' } }}
+                  value={draft.emitTag ?? ''}
+                  onChange={(e) => setDraft((d) => ({ ...d, emitTag: e.currentTarget.value }))}
+                />
+              )}
               {showMode ? (
                 <Select
                   label={<FieldLabel label="Mode" tip="Inherit follows the profile and global setting. Watch only logs what this rule would do without doing it." />}
@@ -288,6 +311,10 @@ export function RuleBuilderModal({ opened, onClose, start, profileName, takenIds
                   value={draft.mode}
                   onChange={(v) => setDraft((d) => ({ ...d, mode: (v ?? '') as RuleDraft['mode'] }))}
                 />
+              ) : draft.outcome === 'tag' ? (
+                <Text size="xs" c="dimmed">
+                  Tag-only rules always record matching requests in Events (under Watched and ?tag=) without blocking or challenging.
+                </Text>
               ) : (
                 <Text size="xs" c="dimmed">
                   A Challenge or Skip rule follows the Enforce / Watch only setting of the profile and the route.
@@ -336,6 +363,20 @@ export function RuleBuilderModal({ opened, onClose, start, profileName, takenIds
                   setIdTouched(true);
                 }}
               />
+              {!raw && draft.outcome !== 'tag' && (
+                <TextInput
+                  label={
+                    <FieldLabel
+                      label="Stamp tag (optional)"
+                      tip="Optional tag stamped onto matching requests (namespace:name, e.g. custom:webmcp). Flows into Events, later rules, and Crawler pacing."
+                    />
+                  }
+                  placeholder="custom:webmcp"
+                  styles={{ input: { fontFamily: 'var(--mantine-font-family-monospace)' } }}
+                  value={draft.emitTag ?? ''}
+                  onChange={(e) => setDraft((d) => ({ ...d, emitTag: e.currentTarget.value }))}
+                />
+              )}
               {!raw && (
                 <Button
                   size="compact-xs"
@@ -421,6 +462,18 @@ function RawFields({ raw, onChange }: { raw: RawForm; onChange: (r: RawForm) => 
         placeholder="feed:datacenter, !feed:safelist"
         value={raw.tags}
         onChange={(e) => set({ tags: e.currentTarget.value })}
+      />
+      <TextInput
+        label={
+          <FieldLabel
+            label="Stamp tag (emit_tag)"
+            tip="Optional tag stamped onto matching requests (namespace:name, e.g. custom:webmcp). Use score delta 0 for tag-only watch rules."
+          />
+        }
+        placeholder="custom:webmcp"
+        styles={{ input: { fontFamily: 'var(--mantine-font-family-monospace)' } }}
+        value={raw.emitTag}
+        onChange={(e) => set({ emitTag: e.currentTarget.value })}
       />
       <TextInput
         label={<FieldLabel label="CEL expression" tip="Optional Common Expression Language predicate with req.*, headers, tags, and score." />}

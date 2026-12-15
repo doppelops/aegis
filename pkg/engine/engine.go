@@ -82,6 +82,7 @@ type RequestMeta struct {
 	Path              string
 	UserAgent         string
 	JA4               string
+	HeaderFP          string // optional HTTP header-shape fingerprint populated by a registered enricher
 	IsTLS             bool
 	TLSServerName     string
 	ClientIP          netip.Addr
@@ -108,6 +109,21 @@ type RequestMeta struct {
 // A non-nil error means the request is malformed (e.g. path smuggling) and must be rejected.
 type IdentityExtractor interface {
 	Extract(r *http.Request) (RequestMeta, error)
+}
+
+// RequestEnricher is an optional hook that populates derived per-request metadata (such as HeaderFP)
+// on RequestMeta immediately after identity extraction, before signal providers, policy rules, and
+// challenge verification run. Implementations must be fast, concurrency-safe, and must not mutate
+// meta.Headers.
+type RequestEnricher interface {
+	Enrich(meta *RequestMeta)
+}
+
+// DecisionObserver is an optional read-only hook invoked once at the end of Engine.Evaluate with the
+// request metadata and final Decision. Implementations must be fast, concurrency-safe, and must not
+// mutate meta.Headers or dec; dry runs can be skipped via IsDryRun(ctx).
+type DecisionObserver interface {
+	Observe(ctx context.Context, meta RequestMeta, dec Decision)
 }
 
 // Audit reasons recorded when a pipeline stage fails open.
@@ -169,15 +185,28 @@ type PostAllowProvider interface {
 	RunAfterAllow() bool
 }
 
+// PostPolicyProvider is an optional interface a SignalProvider may implement so the Engine runs it
+// after the PolicyEvaluator instead of with the other providers: it then sees the score and tags
+// the policy rules added. It runs only when neither a provider nor the policy decided the request
+// (ActionAllow or ActionDeny), so also after a policy challenge and with no policy at all, and
+// before the score is mapped to an action. Such a provider may add tags, score and ExtraBits, or
+// short-circuit ActionDeny; an ActionAllow it returns is ignored, so it cannot undo a policy
+// challenge. A provider that also implements PostAllowProvider runs after an earlier provider's
+// ActionAllow short-circuit instead (once, never also after policy), and never after ActionDeny.
+type PostPolicyProvider interface {
+	RunAfterPolicy() bool
+}
+
 // PolicyOutcome is a PolicyEvaluator's verdict; Audit entries are appended to the Decision verbatim.
 type PolicyOutcome struct {
 	Action        Action // Allow, Deny, MetaRefresh, or PoW (terminal within policy)
 	Difficulty    int    // optional PoW leading-zero bits override when Action is ActionPoW
 	SkipChallenge bool   // collapses MetaRefresh/PoW to Allow; never overrides Deny
 	ScoreDelta    int
-	Mode          Mode // overrides global enforcement when non-empty
-	ProfileMode   Mode // the profile's own mode, whatever the matched rule says
-	RuleMode      bool // Mode is the matched rule's own mode, not its profile's
+	Tags          []string // read-only tags emitted by matched policy rules
+	Mode          Mode     // overrides global enforcement when non-empty
+	ProfileMode   Mode     // the profile's own mode, whatever the matched rule says
+	RuleMode      bool     // Mode is the matched rule's own mode, not its profile's
 	Reason        string
 	Audit         []AuditEntry
 	// Trial and TrialReason are the first matched rule on trial (mode: shadow). It is reported when
@@ -305,11 +334,23 @@ type IngressAdapter interface {
 
 // Engine evaluates incoming requests and produces deterministic Decisions.
 type Engine struct {
-	clock     Clock
-	policy    PolicyEvaluator
-	providers []SignalProvider
-	postAllow []bool // postAllow[i]: providers[i] runs after an ActionAllow short-circuit
-	snap      atomic.Pointer[RuntimeSnapshot]
+	clock      Clock
+	policy     PolicyEvaluator
+	providers  []SignalProvider
+	postAllow  []bool // postAllow[i]: providers[i] runs after an ActionAllow short-circuit
+	postPolicy []bool // postPolicy[i]: providers[i] runs after the policy, not with the others
+	observers  []DecisionObserver
+	snap       atomic.Pointer[RuntimeSnapshot]
+}
+
+// AddDecisionObserver attaches read-only observers invoked at the end of Evaluate. Call during
+// startup before serving traffic.
+func (e *Engine) AddDecisionObserver(obs ...DecisionObserver) {
+	for _, o := range obs {
+		if o != nil {
+			e.observers = append(e.observers, o)
+		}
+	}
 }
 
 // New constructs an Engine using clock (defaulting to SystemClock), an optional (nil) PolicyEvaluator,
@@ -320,7 +361,10 @@ func New(clock Clock, policy PolicyEvaluator, providers ...SignalProvider) *Engi
 	}
 	e := &Engine{clock: clock, policy: policy, providers: slices.DeleteFunc(slices.Clone(providers), func(p SignalProvider) bool { return p == nil })}
 	e.postAllow = make([]bool, len(e.providers))
+	e.postPolicy = make([]bool, len(e.providers))
 	for i, p := range e.providers {
+		pp, ok := p.(PostPolicyProvider)
+		e.postPolicy[i] = ok && pp.RunAfterPolicy()
 		pa, ok := p.(PostAllowProvider)
 		e.postAllow[i] = ok && pa.RunAfterAllow()
 	}
@@ -374,7 +418,8 @@ func (e *Engine) Enforcement() Mode { return e.snap.Load().Enforcement }
 // Scoring returns the active scoring thresholds and PoW difficulty bounds.
 func (e *Engine) Scoring() ScoringPolicy { return e.snap.Load().Scoring }
 
-// Evaluate runs SignalProviders, then the PolicyEvaluator, and maps the final score to a Decision.
+// Evaluate runs SignalProviders, then the PolicyEvaluator, then the PostPolicyProviders, and maps the
+// final score to a Decision.
 func (e *Engine) Evaluate(ctx context.Context, meta RequestMeta) Decision {
 	cfg := e.snap.Load()
 	routeMode := cfg.routeModes[meta.Route]
@@ -385,6 +430,9 @@ func (e *Engine) Evaluate(ctx context.Context, meta RequestMeta) Decision {
 	var out PolicyOutcome
 	if dec.Action == "" && e.policy != nil {
 		out = e.runPolicy(ctx, &snap, &dec, routeMode)
+	}
+	if dec.Action != ActionAllow && dec.Action != ActionDeny {
+		e.runAfterPolicy(ctx, &snap, &dec, &bypassPass)
 	}
 	if routeMode == ModeShadow {
 		dec.Mode = ModeShadow
@@ -408,7 +456,14 @@ func (e *Engine) Evaluate(ctx context.Context, meta RequestMeta) Decision {
 		gateChallenge(&dec, held, out.SkipChallenge, cfg.Scoring)
 	}
 	reportTrial(&dec, out)
+	e.observe(ctx, meta, dec)
 	return dec
+}
+
+func (e *Engine) observe(ctx context.Context, meta RequestMeta, dec Decision) {
+	for _, obs := range e.observers {
+		obs.Observe(ctx, meta, dec)
+	}
 }
 
 // reportTrial shows a rule on trial in place of an allow. Any other real outcome is reported as is,
@@ -459,11 +514,15 @@ func powDifficulty(dec Decision, sp ScoringPolicy) int {
 	return min(max(d, sp.PowMin)+dec.ExtraBits, sp.PowMax)
 }
 
-// runProviders runs the providers in order until one short-circuits. After ActionDeny nothing else
-// runs; after ActionAllow only the later providers that implement PostAllowProvider do.
+// runProviders runs the providers in order, except the post-policy ones, until one short-circuits.
+// After ActionDeny nothing else runs; after ActionAllow only the later providers that implement
+// PostAllowProvider do.
 func (e *Engine) runProviders(ctx context.Context, snap *EvalSnapshot, dec *Decision) bool {
 	var bypassPass bool
 	for i, p := range e.providers {
+		if e.postPolicy[i] {
+			continue
+		}
 		res, sc := runProvider(ctx, p, snap, dec, &bypassPass)
 		if sc == ActionDeny {
 			setDeny(dec, res)
@@ -479,13 +538,28 @@ func (e *Engine) runProviders(ctx context.Context, snap *EvalSnapshot, dec *Deci
 	return bypassPass
 }
 
-// runAfterAllow runs the post-allow providers from index from on; the first ActionDeny overrides the allow.
+// runAfterAllow runs the post-allow providers that have not already run (later providers, plus any
+// post-policy provider that also opted into PostAllowProvider); the first ActionDeny overrides the allow.
 func (e *Engine) runAfterAllow(ctx context.Context, from int, snap *EvalSnapshot, dec *Decision, bypassPass *bool) {
-	for j := from; j < len(e.providers); j++ {
-		if !e.postAllow[j] {
+	for j, p := range e.providers {
+		if !e.postAllow[j] || (j < from && !e.postPolicy[j]) {
 			continue
 		}
-		if res, sc := runProvider(ctx, e.providers[j], snap, dec, bypassPass); sc == ActionDeny {
+		if res, sc := runProvider(ctx, p, snap, dec, bypassPass); sc == ActionDeny {
+			setDeny(dec, res)
+			return
+		}
+	}
+}
+
+// runAfterPolicy runs the post-policy providers in order; the first ActionDeny decides the request
+// and an ActionAllow is ignored.
+func (e *Engine) runAfterPolicy(ctx context.Context, snap *EvalSnapshot, dec *Decision, bypassPass *bool) {
+	for i, p := range e.providers {
+		if !e.postPolicy[i] {
+			continue
+		}
+		if res, sc := runProvider(ctx, p, snap, dec, bypassPass); sc == ActionDeny {
 			setDeny(dec, res)
 			return
 		}
@@ -529,6 +603,7 @@ func (e *Engine) runPolicy(ctx context.Context, snap *EvalSnapshot, dec *Decisio
 		return PolicyOutcome{}
 	}
 	dec.Audit = append(dec.Audit, out.Audit...)
+	appendReadOnlyTags(&snap.Tags, out.Tags)
 	snap.Score += out.ScoreDelta
 	dec.ScopeShadow = dec.ScopeShadow || (routeMode == "" && out.ProfileMode == ModeShadow)
 	if out.Mode != "" && (routeMode == "" || out.RuleMode) {

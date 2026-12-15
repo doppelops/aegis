@@ -23,7 +23,7 @@ test('plain Aegis: no plugins, no Add-ons menu item', async ({ page }) => {
   expect(problems).toEqual([]);
 });
 
-test('a plugin panel: shown, saved, and still saved after a reload', async ({ page }) => {
+test('a plugin panel: glance card, Configure drawer, saved across reload, and View events link', async ({ page }) => {
   const problems = watchForErrors(page);
   await openPanelConsole(page);
   await nav(page, 'Add-ons');
@@ -31,57 +31,76 @@ test('a plugin panel: shown, saved, and still saved after a reload', async ({ pa
   await expect(card.getByText('Demo panel')).toBeVisible();
   await expect(card.getByText('Checks run')).toBeVisible();
   await expect(card.getByText('Watch', { exact: true }).first()).toBeVisible(); // the status badge
+  await expect(card.getByText('Detail counter'), 'secondary breakdown stays inside the drawer').toHaveCount(0);
 
-  const save = card.getByRole('button', { name: 'Save' });
+  // Open the Configure drawer and change mode + limit together.
+  await card.getByRole('button', { name: 'Configure' }).click();
+  const drawer = page.getByTestId('plugin-drawer-e2e-demo');
+  const save = drawer.getByRole('button', { name: 'Save' });
   await expect(save).toBeDisabled();
-  await card.getByText('Enforce', { exact: true }).click();
-  await card.getByLabel('Limit').fill('25');
+  await drawer.getByText('Enforce', { exact: true }).click();
+  await drawer.getByLabel('Limit').fill('25');
   const put = page.waitForResponse((r) => r.url().endsWith('/api/v1/plugins/e2e-demo') && r.request().method() === 'PUT');
   await save.click();
   const res = await put;
   expect(res.status(), await res.text()).toBe(200);
   expect(res.request().postDataJSON()).toEqual({ values: { mode: 'enforce', limit: 25 } });
   await expect(save).toBeDisabled();
-  await expect(card.getByText('Active', { exact: true })).toBeVisible();
+
+  // Check Details & status tab inside the drawer shows the secondary breakdown counter.
+  await drawer.getByRole('tab', { name: /Details/ }).click();
+  await expect(drawer.getByText('Detail counter')).toBeVisible();
 
   await page.reload();
   await expect(page).toHaveURL(/#add-ons$/);
   const again = page.getByTestId('plugin-e2e-demo');
+  await expect(again.getByText('Active', { exact: true })).toBeVisible();
   await expect(again.getByRole('radio', { name: 'Enforce' })).toBeChecked();
-  await expect(again.getByLabel('Limit')).toHaveValue('25');
-  await expect(again.getByText('items', { exact: true }), 'the unit is shown').toBeVisible();
+  await again.getByRole('button', { name: 'Configure' }).click();
+  const drawer2 = page.getByTestId('plugin-drawer-e2e-demo');
+  await expect(drawer2.getByLabel('Limit')).toHaveValue('25');
+  await expect(drawer2.getByText('items', { exact: true }), 'the unit is shown').toBeVisible();
 
   // Lists, under their group heading.
-  await expect(again.getByText('Lists', { exact: true })).toBeVisible();
-  await again.getByLabel('Paths').fill('/admin');
-  await again.getByLabel('Paths').press('Enter');
-  await again.getByLabel('Days').click();
+  await expect(drawer2.getByText('Lists', { exact: true })).toBeVisible();
+  await drawer2.getByLabel('Paths').fill('/admin');
+  await drawer2.getByLabel('Paths').press('Enter');
+  await drawer2.getByLabel('Days').click();
   await page.getByRole('option', { name: 'Saturday' }).click();
-  await again.getByText('Demo panel').click(); // close the drop-down
+  await drawer2.getByText('Lists', { exact: true }).click(); // close the drop-down
   const put2 = page.waitForResponse((r) => r.url().endsWith('/api/v1/plugins/e2e-demo') && r.request().method() === 'PUT');
-  await again.getByRole('button', { name: 'Save' }).click();
+  await drawer2.getByRole('button', { name: 'Save' }).click();
   expect((await put2).request().postDataJSON()).toEqual({ values: { paths: ['/admin'], days: ['sat'] } });
   await page.reload();
   const third = page.getByTestId('plugin-e2e-demo');
-  await expect(third.getByText('/admin', { exact: true })).toBeVisible();
-  await expect(third.getByText('Saturday', { exact: true })).toBeVisible();
+  await third.getByRole('button', { name: 'Configure' }).click();
+  const drawer3 = page.getByTestId('plugin-drawer-e2e-demo');
+  await expect(drawer3.getByText('/admin', { exact: true })).toBeVisible();
+  await expect(drawer3.getByText('Saturday', { exact: true })).toBeVisible();
 
   // Table field: add a row via the modal, save, and verify it persists after reload.
-  await third.getByRole('button', { name: 'Add rule' }).click();
-  const modal = page.getByRole('dialog');
+  await drawer3.getByRole('button', { name: 'Add rule' }).click();
+  const modal = page.getByRole('dialog').last();
   await modal.getByLabel('Rule name').fill('bot-slow');
   await modal.getByLabel('Rate').fill('45');
   await modal.getByLabel('Tags').fill('applebot');
   await modal.getByLabel('Tags').press('Enter');
   await modal.getByRole('button', { name: 'Add to list' }).click();
   const put3 = page.waitForResponse((r) => r.url().endsWith('/api/v1/plugins/e2e-demo') && r.request().method() === 'PUT');
-  await third.getByRole('button', { name: 'Save' }).click();
+  await drawer3.getByRole('button', { name: 'Save' }).click();
   expect((await put3).status()).toBe(200);
   await page.reload();
   const fourth = page.getByTestId('plugin-e2e-demo');
-  await expect(fourth.getByText('bot-slow', { exact: true })).toBeVisible();
-  await expect(fourth.getByText('45 /min', { exact: true })).toBeVisible();
-  await expect(fourth.getByText('applebot', { exact: true })).toBeVisible();
+  await fourth.getByRole('button', { name: 'Configure' }).click();
+  const drawer4 = page.getByTestId('plugin-drawer-e2e-demo');
+  await expect(drawer4.getByText('bot-slow', { exact: true })).toBeVisible();
+  await expect(drawer4.getByText('45 /min', { exact: true })).toBeVisible();
+  await expect(drawer4.getByText('applebot', { exact: true })).toBeVisible();
+
+  // View events link jumps to Events pre-filtered to the panel's tag prefix.
+  await drawer4.getByRole('button', { name: 'View events' }).click();
+  await expect(page).toHaveURL(/#events$/);
+  await expect(page.getByTestId('active-tag-filter')).toContainText('Tag: demo:');
   expect(problems).toEqual([]);
 });
 

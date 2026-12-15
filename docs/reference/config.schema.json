@@ -730,6 +730,10 @@
                       "description": "Optional canonical CEL boolean expression.",
                       "type": "string"
                     },
+                    "emit_tag": {
+                      "description": "Optional tag stamped onto matching requests (namespace:name, e.g. custom:webmcp); flows into Events, downstream rules, and post-policy providers.",
+                      "type": "string"
+                    },
                     "id": {
                       "description": "Unique rule identifier within a profile.",
                       "type": "string"

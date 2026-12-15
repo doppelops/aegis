@@ -47,6 +47,8 @@ type Options struct {
 	TestIntegration func(ctx context.Context, name string) engine.IntegrationCheck
 	// Panels are the plugins' Console panels (GET /api/v1/plugins), checked by plugin.CollectPanels.
 	Panels []plugin.Panel
+	// Enrichers populate derived metadata (such as HeaderFP) on synthetic /api/v1/explain requests.
+	Enrichers []engine.RequestEnricher
 	// Version and Commit identify the running build on GET /api/v1/status (optional).
 	Version string
 	Commit  string
@@ -80,6 +82,7 @@ type Handler struct {
 	testIntegration   func(ctx context.Context, name string) engine.IntegrationCheck
 	integrationSem    chan struct{}
 	panels            []plugin.Panel
+	enrichers         []engine.RequestEnricher
 	version           string
 	commit            string
 	pluginMu          sync.Mutex    // one panel change or action at a time
@@ -113,7 +116,7 @@ func New(metrics *telemetry.Metrics, opts ...Options) *Handler {
 		validateConfig: o.ValidateConfig, applyConfig: o.ApplyConfig, validateSem: make(chan struct{}, maxConcurrentValidations), summarySem: make(chan struct{}, maxConcurrentSummaries),
 		manageConfig: o.ManageConfig, mtls: o.MTLS, onDecisionDeleted: o.OnDecisionDeleted,
 		monitor: o.Monitor, agents: cmp.Or(o.Agents, o.Monitor.Agents()), checkClient: o.CheckClient, checkURL: o.CheckURL, checkSem: make(chan struct{}, maxConcurrentChecks),
-		integrations: o.Integrations, testIntegration: o.TestIntegration, integrationSem: make(chan struct{}, 1), panels: o.Panels, version: o.Version, commit: o.Commit, bootCfg: o.Config, clock: o.Clock, startedAt: o.Clock.Now(),
+		integrations: o.Integrations, testIntegration: o.TestIntegration, integrationSem: make(chan struct{}, 1), panels: o.Panels, enrichers: o.Enrichers, version: o.Version, commit: o.Commit, bootCfg: o.Config, clock: o.Clock, startedAt: o.Clock.Now(),
 	}
 	h.UpdateState(o.Config, o.BearerDigests)
 	h.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { writeStatus(w, http.StatusOK, "ok") })

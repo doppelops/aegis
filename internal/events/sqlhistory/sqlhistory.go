@@ -496,6 +496,9 @@ func (h *History) eventFilter(q engine.EventQuery, kinds []engine.EventKind) (wh
 	if q.Datacenter {
 		add("datacenter = ?", true)
 	}
+	if q.ClientIP.IsValid() && q.ClientIP.IsSingleIP() {
+		add("ip = ?", q.ClientIP.Addr().String())
+	}
 	if len(kinds) > 0 {
 		marks := make([]string, len(kinds))
 		for i, k := range kinds {
@@ -525,13 +528,23 @@ func (h *History) QueryEvents(ctx context.Context, q engine.EventQuery) ([]engin
 	if len(where) > 0 {
 		query += " WHERE " + strings.Join(where, " AND ")
 	}
-	args = append(args, clampLimit(q.Limit))
-	query += " ORDER BY " + cmp.Or(h.d.newestFirst, "ts DESC, id DESC") + " LIMIT " + h.d.Bind(len(args))
+	limit := clampLimit(q.Limit)
+	// Tag, OutcomeWatched, HeaderFP, and CIDR prefix filters inspect JSON or match ranges in Go (portable across SQL dialects).
+	postFilter := q.Tag != "" || q.HeaderFP != "" || q.Outcome == engine.OutcomeWatched || (q.ClientIP.IsValid() && !q.ClientIP.IsSingleIP())
+	query += " ORDER BY " + cmp.Or(h.d.newestFirst, "ts DESC, id DESC")
+	if !postFilter {
+		args = append(args, limit)
+		query += " LIMIT " + h.d.Bind(len(args))
+	}
 	rows, err := h.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("sqlhistory: query: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
+	return scanEvents(rows, q, postFilter, limit)
+}
+
+func scanEvents(rows *sql.Rows, q engine.EventQuery, postFilter bool, limit int) ([]engine.Event, error) {
 	var out []engine.Event
 	for rows.Next() {
 		var data []byte
@@ -539,8 +552,15 @@ func (h *History) QueryEvents(ctx context.Context, q engine.EventQuery) ([]engin
 			return nil, fmt.Errorf("sqlhistory: query: %w", err)
 		}
 		var ev engine.Event
-		if json.Unmarshal(data, &ev) == nil { // skip a record from a newer or damaged version
-			out = append(out, ev)
+		if json.Unmarshal(data, &ev) != nil { // skip a record from a newer or damaged version
+			continue
+		}
+		if postFilter && !q.Matches(ev) {
+			continue
+		}
+		out = append(out, ev)
+		if len(out) >= limit {
+			break
 		}
 	}
 	if err := rows.Err(); err != nil {
