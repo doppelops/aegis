@@ -92,6 +92,9 @@ type Handler struct {
 	traps     atomic.Pointer[trapSet]  // nil when traps are off
 	firewall  atomic.Pointer[wafState] // nil when the web application firewall is off
 	banStore  engine.StateStore        // set once before serving
+
+	respObs    []engine.ResponseObserver // see Options.ResponseObservers
+	trailerObs []engine.TrailerObserver  // the ones that also observe trailers
 }
 
 // Options configures upstream transport timeouts (zero values use safe defaults), an optional EventBus,
@@ -107,6 +110,7 @@ type Options struct {
 	AccessLog             bool                              // log one line per request (server.access_log)
 	Monitor               *ingress.SiteMonitor              // nil disables per-route activity and site-check records
 	Agents                *ingress.AgentMonitor             // default: Monitor's; nil disables the agent summary (Prometheus agent counts still run)
+	ResponseObservers     []engine.ResponseObserver         // see origins' responses before the client does; none: no response hook at all
 }
 
 // New constructs a reverse-proxy Handler with bounded transport timeouts.
@@ -135,7 +139,13 @@ func New(eng *engine.Engine, extractor engine.IdentityExtractor, metrics *teleme
 		IdleConnTimeout:       90 * time.Second,
 		MaxIdleConnsPerHost:   64,
 	}
-	h := &Handler{eng: eng, extractor: extractor, metrics: metrics, logger: logger, transport: tr, bus: opt.EventBus, chal: opt.Challenger, rec: opt.Recorder, clock: opt.Clock, onLatency: opt.OnOriginLatency, accessLog: opt.AccessLog, monitor: opt.Monitor, agents: cmp.Or(opt.Agents, opt.Monitor.Agents())}
+	h := &Handler{eng: eng, extractor: extractor, metrics: metrics, logger: logger, transport: tr, bus: opt.EventBus, chal: opt.Challenger, rec: opt.Recorder, clock: opt.Clock, onLatency: opt.OnOriginLatency, accessLog: opt.AccessLog, monitor: opt.Monitor, agents: cmp.Or(opt.Agents, opt.Monitor.Agents()),
+		respObs: slices.Clone(opt.ResponseObservers)}
+	for _, o := range h.respObs {
+		if t, ok := o.(engine.TrailerObserver); ok {
+			h.trailerObs = append(h.trailerObs, t)
+		}
+	}
 	empty := make([]compiledRoute, 0)
 	h.routes.Store(&empty)
 	return h, nil
@@ -179,7 +189,12 @@ func (h *Handler) PrepareReload(snap engine.RuntimeSnapshot) (func(), error) {
 // per-route header stripping and body-read timing.
 func (h *Handler) newRouteProxy(rt engine.Route, target *url.URL) *httputil.ReverseProxy {
 	routeName, rewriteHost, strip := rt.Name, rt.RewriteHost, stripHeaderSet(rt)
+	var modify func(*http.Response) error
+	if len(h.respObs) > 0 {
+		modify = h.modifyResponse
+	}
 	return &httputil.ReverseProxy{
+		ModifyResponse: modify,
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.Out.URL.Opaque = "" // identity refuses these; never let one pick the upstream's path
 			dropLeadingEmptySegments(pr.Out.URL)
@@ -315,7 +330,7 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, e *accessEntry) 
 		r = r.WithContext(context.WithValue(r.Context(), clientKey{}, fc))
 	}
 	dropUninspectableUpgrade(r.Header)
-	rt.proxy.ServeHTTP(rec, r)
+	rt.proxy.ServeHTTP(rec, h.withObserved(r, meta, dec))
 }
 
 // dropUninspectableUpgrade removes every protocol upgrade except WebSocket. An upgrade such as h2c

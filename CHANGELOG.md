@@ -4,6 +4,16 @@ All notable changes to Aegis are documented in this file. Format follows [Keep a
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-17
+
+### Added
+
+- **Plugin response hook:** `plugin.RegisterResponseObserver` (`engine.ResponseObserver`, optionally `engine.TrailerObserver`) lets a plugin see an origin's status, headers and end-of-stream trailers in the inline proxy before the client does, and remove fields meant only for Aegis, without buffering the body. Not available in forward-auth mode. With no such plugin the proxy behaves exactly as before.
+
+### Fixed
+
+- **Plugin decision observer wiring:** Any plugin registered via `pkg/plugin` whose built value implements `engine.DecisionObserver` (for example a signal provider that also observes final outcomes) is now wired automatically alongside plugins registered exclusively with `RegisterDecisionObserver`.
+
 ## [0.14.0] - 2026-12-17
 
 ### Added

@@ -21,7 +21,7 @@ import (
 
 // testDetector is what a program built on Aegis might register: one value that scores requests and
 // learns from their outcomes. It acts only on its own User-Agent, so the other tests are unaffected.
-type testDetector struct{ statuses, closed atomic.Int64 }
+type testDetector struct{ statuses, closed, costs, decisions atomic.Int64 }
 
 const testDetectorUA = "plugin-test-deny"
 
@@ -39,6 +39,21 @@ func (*testDetector) RecordEvent(engine.Event)                                  
 func (*testDetector) RecordTokenBinding(engine.RequestMeta, string, uint64) bool { return false }
 func (*testDetector) AllowVerify(engine.RequestMeta) bool                        { return true }
 func (d *testDetector) Close() error                                             { d.closed.Add(1); return nil }
+
+// Observe counts the decisions on its own User-Agent.
+func (d *testDetector) Observe(_ context.Context, meta engine.RequestMeta, _ engine.Decision) {
+	if meta.UserAgent == testDetectorUA {
+		d.decisions.Add(1)
+	}
+}
+
+// ObserveResponse adds up and removes the origin's X-Plugin-Test-Cost header.
+func (d *testDetector) ObserveResponse(_ context.Context, _ engine.RequestMeta, _ engine.Decision, _ int, h http.Header) {
+	if h.Get("X-Plugin-Test-Cost") != "" {
+		d.costs.Add(1)
+		h.Del("X-Plugin-Test-Cost")
+	}
+}
 
 var (
 	registerTestDetector sync.Once
@@ -77,7 +92,7 @@ func TestRegisteredPluginIsWiredIn(t *testing.T) {
 		_ = resp.Body.Close()
 		return resp.StatusCode
 	}
-	before, closedBefore := theTestDetector.statuses.Load(), theTestDetector.closed.Load()
+	before, closedBefore, decBefore := theTestDetector.statuses.Load(), theTestDetector.closed.Load(), theTestDetector.decisions.Load()
 	if got := status("Mozilla/5.0"); got != http.StatusOK {
 		t.Fatalf("ordinary visit = %d, want 200", got)
 	}
@@ -86,6 +101,9 @@ func TestRegisteredPluginIsWiredIn(t *testing.T) {
 	}
 	if theTestDetector.statuses.Load() == before {
 		t.Fatal("the plugin, also an OutcomeRecorder, saw no outcome")
+	}
+	if theTestDetector.decisions.Load() != decBefore+1 {
+		t.Fatal("the plugin, also a DecisionObserver, saw no decision")
 	}
 	rt.close()
 	if theTestDetector.closed.Load() != closedBefore+1 {
@@ -233,4 +251,32 @@ func registerDetector() {
 			return theTestDetector, nil
 		})
 	})
+}
+
+// A registered detector that also observes responses sees the origin's reply through the real
+// proxy and can keep a header from the client.
+func TestRegisteredPluginObservesResponses(t *testing.T) {
+	registerDetector()
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.Header().Set("X-Plugin-Test-Cost", "9") }))
+	defer origin.Close()
+	cfg, err := config.Decode(strings.NewReader(fmt.Sprintf("version: 1\nserver:\n  proxy:\n    routes:\n      - name: default\n        upstream: %q\n", origin.URL)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt, err := buildProxy(t.Context(), cfg, telemetry.NewMetrics(), telemetry.NewLogger("json", io.Discard), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rt.idExt.Close(); _ = rt.stateStore.Close() }()
+	srv := httptest.NewServer(rt.publicHandler)
+	defer srv.Close()
+	before := theTestDetector.costs.Load()
+	resp, err := srv.Client().Get(srv.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if theTestDetector.costs.Load() != before+1 || resp.Header.Get("X-Plugin-Test-Cost") != "" {
+		t.Fatalf("observed %d, client header %q", theTestDetector.costs.Load()-before, resp.Header.Get("X-Plugin-Test-Cost"))
+	}
 }

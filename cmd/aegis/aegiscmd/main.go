@@ -1161,7 +1161,7 @@ func buildProxy(ctx context.Context, cfg config.Config, metrics *telemetry.Metri
 	if err := eng.Reload(snap); err != nil {
 		return fail(err)
 	}
-	px, fa, pub, err := buildPublicHandlers(cfg, eng, withRequestEnrichers(idExt, plugins.Enrichers), metrics, logger, bus, chal, withPluginRecorders(beh, plugins.Recorders), loadTracker.RecordClientLatency, snap, mon, st)
+	px, fa, pub, err := buildPublicHandlers(cfg, eng, withRequestEnrichers(idExt, plugins.Enrichers), metrics, logger, bus, chal, withPluginRecorders(beh, plugins.Recorders), loadTracker.RecordClientLatency, snap, mon, st, plugins.Responses)
 	if err != nil {
 		return fail(err)
 	}
@@ -1175,12 +1175,12 @@ func buildProxy(ctx context.Context, cfg config.Config, metrics *telemetry.Metri
 	}, nil
 }
 
-func buildPublicHandlers(cfg config.Config, eng *engine.Engine, idExt engine.IdentityExtractor, metrics *telemetry.Metrics, logger *slog.Logger, bus *engine.EventBus, chal engine.Challenger, rec engine.OutcomeRecorder, onLatency func(netip.Prefix, time.Duration), snap engine.RuntimeSnapshot, mon *ingress.SiteMonitor, st engine.StateStore) (*proxy.Handler, *forwardauth.Handler, http.Handler, error) {
+func buildPublicHandlers(cfg config.Config, eng *engine.Engine, idExt engine.IdentityExtractor, metrics *telemetry.Metrics, logger *slog.Logger, bus *engine.EventBus, chal engine.Challenger, rec engine.OutcomeRecorder, onLatency func(netip.Prefix, time.Duration), snap engine.RuntimeSnapshot, mon *ingress.SiteMonitor, st engine.StateStore, respObs []engine.ResponseObserver) (*proxy.Handler, *forwardauth.Handler, http.Handler, error) {
 	var px *proxy.Handler
 	var fa *forwardauth.Handler
 	var err error
 	if cfg.Server.Mode == "proxy" || cfg.Server.Mode == "both" {
-		opts := proxy.Options{DialTimeout: cfg.Server.Proxy.DialTimeout.Duration(), ResponseHeaderTimeout: cfg.Server.Proxy.ResponseHeaderTimeout.Duration(), EventBus: bus, Challenger: chal, Recorder: rec, OnOriginLatency: onLatency, AccessLog: cfg.Server.AccessLog, Monitor: mon}
+		opts := proxy.Options{DialTimeout: cfg.Server.Proxy.DialTimeout.Duration(), ResponseHeaderTimeout: cfg.Server.Proxy.ResponseHeaderTimeout.Duration(), EventBus: bus, Challenger: chal, Recorder: rec, OnOriginLatency: onLatency, AccessLog: cfg.Server.AccessLog, Monitor: mon, ResponseObservers: respObs}
 		px, err = proxy.New(eng, idExt, metrics, logger, opts)
 		if err == nil {
 			err = px.Reload(snap)

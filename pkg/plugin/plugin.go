@@ -58,6 +58,7 @@ const (
 	kindObserver
 	kindBranding
 	kindEntity
+	kindResponse
 )
 
 var registry struct {
@@ -79,7 +80,8 @@ func register(name string, k kind, f func(Env) (any, error)) {
 
 // RegisterSignalProvider adds a detector to the engine. Registered providers score after the built-in
 // Behavior and Load providers (so they see the load:backpressure tag) and before Policy. If the provider also implements engine.OutcomeRecorder
-// it is wired as one too, so a stateful detector that learns from outcomes is a single value.
+// it is wired as one too, so a stateful detector that learns from outcomes is a single value; so is
+// one that implements engine.DecisionObserver or engine.ResponseObserver.
 func RegisterSignalProvider[T engine.SignalProvider](name string, f func(Env) (T, error)) {
 	register(name, kindSignal, func(e Env) (any, error) { return f(e) })
 }
@@ -109,6 +111,13 @@ func RegisterDecisionObserver[T engine.DecisionObserver](name string, f func(Env
 	register(name, kindObserver, func(e Env) (any, error) { return f(e) })
 }
 
+// RegisterResponseObserver adds a hook that sees each origin response the inline proxy forwards,
+// before the client does (engine.ResponseObserver; it may also implement engine.TrailerObserver). A
+// plugin registered any other way that implements engine.ResponseObserver is wired as one too.
+func RegisterResponseObserver[T engine.ResponseObserver](name string, f func(Env) (T, error)) {
+	register(name, kindResponse, func(e Env) (any, error) { return f(e) })
+}
+
 // RegisterBrandingResolver adds a hook that can adjust or enforce visitor-facing challenge and block
 // page branding per route and host.
 func RegisterBrandingResolver[T engine.BrandingResolver](name string, f func(Env) (T, error)) {
@@ -128,10 +137,11 @@ type Set struct {
 	Recorders []engine.OutcomeRecorder
 	Checks    []engine.VerifyCheck
 	Enrichers []engine.RequestEnricher
-	Observers []engine.DecisionObserver
+	Observers []engine.DecisionObserver // every built plugin that implements engine.DecisionObserver
 	Branding  []engine.BrandingResolver
 	Entities  []engine.EntityResolver
-	Panels    []Panel // every built plugin that implements Panel, in build order (see CollectPanels)
+	Responses []engine.ResponseObserver // every built plugin that implements engine.ResponseObserver, in build order
+	Panels    []Panel                   // every built plugin that implements Panel, in build order (see CollectPanels)
 	closers   []io.Closer
 }
 
@@ -167,13 +177,17 @@ func (s *Set) add(k kind, v any) {
 		s.Checks = append(s.Checks, v.(engine.VerifyCheck))
 	case kindEnricher:
 		s.Enrichers = append(s.Enrichers, v.(engine.RequestEnricher))
-	case kindObserver:
-		s.Observers = append(s.Observers, v.(engine.DecisionObserver))
 	case kindBranding:
 		s.Branding = append(s.Branding, v.(engine.BrandingResolver))
 	case kindEntity:
 		s.Entities = append(s.Entities, v.(engine.EntityResolver))
-	case kindWriters, kindPanel: // writers never come here (Build skips them); a panel is added below
+	case kindWriters, kindPanel, kindResponse, kindObserver: // writers never come here (Build skips them); the rest are added below
+	}
+	if o, ok := v.(engine.DecisionObserver); ok {
+		s.Observers = append(s.Observers, o)
+	}
+	if o, ok := v.(engine.ResponseObserver); ok {
+		s.Responses = append(s.Responses, o)
 	}
 	if p, ok := v.(Panel); ok {
 		s.Panels = append(s.Panels, p)

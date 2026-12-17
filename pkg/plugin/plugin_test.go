@@ -93,3 +93,38 @@ func TestRegisterTwicePanics(t *testing.T) {
 	}()
 	RegisterVerifyCheck("c", func(Env) (check, error) { return check{}, nil })
 }
+
+type responder struct{ id string }
+
+func (responder) ObserveResponse(context.Context, engine.RequestMeta, engine.Decision, int, http.Header) {
+}
+
+// budget is a detector that also sees origin responses, as a spend budget would.
+type budget struct{ provider }
+
+func (budget) ObserveResponse(context.Context, engine.RequestMeta, engine.Decision, int, http.Header) {
+}
+func (budget) Observe(context.Context, engine.RequestMeta, engine.Decision) {}
+
+// A response observer registers on its own, and a detector that also observes responses is wired as
+// one with no second registration, once each.
+func TestResponseObservers(t *testing.T) {
+	reset(t)
+	var log []string
+	RegisterResponseObserver("r", func(Env) (responder, error) { return responder{"r"}, nil })
+	RegisterSignalProvider("b", func(Env) (budget, error) { return budget{provider{"b", &log}}, nil })
+	RegisterSignalProvider("a", func(Env) (provider, error) { return provider{"a", &log}, nil })
+	s, err := Build(Env{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Responses) != 2 || s.Responses[0] != (responder{"r"}) || len(s.Providers) != 2 {
+		t.Fatalf("responses %v providers %d", s.Responses, len(s.Providers))
+	}
+	if _, ok := s.Responses[1].(budget); !ok {
+		t.Fatalf("the detector was not wired as a response observer: %v", s.Responses)
+	}
+	if len(s.Observers) != 1 {
+		t.Fatalf("the detector was not wired as a decision observer: %v", s.Observers)
+	}
+}
