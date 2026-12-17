@@ -41,6 +41,7 @@ type eventSummary struct {
 	TopASNs      []asnSummary     `json:"top_asns"`
 	TopCountries []countrySummary `json:"top_countries"`
 	TopHosts     []hostSummary    `json:"top_hosts"`
+	TopPaths     []pathSummary    `json:"top_paths"`
 	Timeline     []timelineBucket `json:"timeline"`
 }
 
@@ -260,6 +261,7 @@ type summaryBuilder struct {
 	asnOrgs           map[uint32]string
 	datacenterASNs    map[uint32]bool
 	countries         map[string]*traffic
+	paths             *pathTracker
 	automationBlocked int64
 	ladderBlocked     int64
 }
@@ -286,6 +288,7 @@ func newSummaryBuilder(since, until time.Time) *summaryBuilder {
 		methods: map[string]*methodSummary{}, hosts: map[string]*hostSummary{},
 		asns: map[uint32]*traffic{}, asnOrgs: map[uint32]string{}, datacenterASNs: map[uint32]bool{},
 		countries: map[string]*traffic{},
+		paths:     newPathTracker(),
 	}
 	for _, s := range timelineSteps {
 		if until.Sub(since) <= s*maxTimelineBuckets {
@@ -424,6 +427,7 @@ func (b *summaryBuilder) addOrigin(ev engine.Event, weight float64) {
 		}
 		add(b.countries[ev.Country])
 	}
+	b.paths.add(ev, weight, blocked, challenged)
 }
 
 // attribute credits the defense layer that stopped (or, watching only, would have stopped) ev.
@@ -475,7 +479,7 @@ func denyMethod(ev engine.Event) string {
 		return "threat_feeds"
 	case prefixed("behavior:", "replay"):
 		return "rate_limit"
-	case ev.Datacenter || has("feed:datacenter", "datacenter-challenge"):
+	case ev.Datacenter || has("feed:datacenter", "datacenter-challenge", "datacenter-deny"):
 		return "datacenter"
 	}
 	return "policy_scoring"
@@ -526,6 +530,7 @@ func (b *summaryBuilder) finish() eventSummary {
 		return r.Blocked + r.Challenged, r.Allowed + r.Blocked + r.Challenged
 	},
 		func(x, y hostSummary) int { return strings.Compare(x.Host, y.Host) })
+	b.out.TopPaths = b.paths.top()
 	return b.out
 }
 

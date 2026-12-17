@@ -53,7 +53,8 @@ func PublishEvent(bus *engine.EventBus, kind engine.EventKind, meta engine.Reque
 // NewEvent builds a privacy-minimized lifecycle event from request metadata and its decision.
 func NewEvent(kind engine.EventKind, meta engine.RequestMeta, dec engine.Decision, tokenID string) engine.Event {
 	class, verified := Classify(meta, dec)
-	return withCanonicalFields(engine.Event{Traffic: class.String(),
+	ent := ResolveEntity(meta, dec, class, verified)
+	return withCanonicalFields(engine.Event{Traffic: class.String(), EntityID: ent.ID, EntityKind: ent.Kind, EntityLabel: ent.Label,
 		Kind: kind, Timestamp: dec.EvaluatedAt, ClientIP: meta.ClientIP, Prefix: meta.Prefix, ASN: meta.ASN, ASNOrg: meta.ASNOrg, Country: meta.Country,
 		JA4: meta.JA4, HeaderFP: eventLineN(meta.HeaderFP, engine.MaxEventHeaderFPLen), Route: meta.Route, Host: eventHost(meta.Host), Method: eventText(meta.Method, engine.MaxEventMethodLen), Path: eventPath(meta.Path), UserAgent: eventLine(meta.UserAgent), Referer: eventReferer(meta.Headers.Get("Referer")), Action: dec.Action, Mode: dec.Mode, Score: dec.Score, Reason: dec.Reason, TokenID: tokenID,
 		Datacenter: slices.ContainsFunc(dec.Audit, func(a engine.AuditEntry) bool { return slices.Contains(a.Tags, datacenterTag) }),

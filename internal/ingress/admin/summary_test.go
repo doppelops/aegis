@@ -287,3 +287,70 @@ func TestEventSummaryUsesIngestedIPCounter(t *testing.T) {
 		}
 	}
 }
+
+func TestEventSummaryTopPathsAndHumanRisk(t *testing.T) {
+	ring := NewEventRing(64)
+	events := []engine.Event{
+		// High-volume datacenter scraping on dynamic 2-segment paths -> collapses to /fare-trends/*, 0 human risk.
+		visit(engine.EventChallengeIssued, "score-pow", fromCloud, func(ev *engine.Event) {
+			ev.Path, ev.Score, ev.Tags = "/fare-trends/nyc-lax", 80, []string{"feed:datacenter"}
+		}),
+		visit(engine.EventChallengeIssued, "score-pow", fromCloud, func(ev *engine.Event) {
+			ev.Path, ev.Score, ev.Tags = "/fare-trends/sfo-nrt", 80, []string{"feed:datacenter"}
+		}),
+		visit(engine.EventChallengeIssued, "score-pow", fromCloud, func(ev *engine.Event) {
+			ev.Path, ev.Score, ev.Tags = "/fare-trends/ord-lhr", 80, []string{"feed:datacenter"}
+		}),
+		visit(engine.EventChallengeIssued, "score-pow", fromCloud, func(ev *engine.Event) {
+			ev.Path, ev.Score, ev.Tags = "/fare-trends/mia-mad", 80, []string{"feed:datacenter"}
+		}),
+		// Static two-segment path with <=3 children stays readable as /out/fare.
+		visit(engine.EventChallengeIssued, "score-pow", fromCloud, func(ev *engine.Event) {
+			ev.Path, ev.Score, ev.Tags = "/out/fare", 75, []string{"feed:datacenter"}
+		}),
+		// Hard bot proof (WAF, generic :proven tag, cluster campaign, operator block) on residential IP is NOT flagged as human risk.
+		visit(engine.EventRequestDenied, "waf:942100", fromHome, func(ev *engine.Event) {
+			ev.Path, ev.Method, ev.Traffic = "/search", "POST", "browser"
+		}),
+		visit(engine.EventChallengeIssued, "score-pow", fromHome, func(ev *engine.Event) {
+			ev.Path, ev.Method, ev.Traffic, ev.Score = "/search", "POST", "browser", 65
+			ev.Tags = []string{"detector:hard:proven"}
+		}),
+		visit(engine.EventRequestDenied, "console: block for 1h", fromHome, func(ev *engine.Event) {
+			ev.Path, ev.Method, ev.Traffic, ev.EntityKind = "/search", "POST", "browser", engine.EntityCluster
+		}),
+		// Small number of residential browser navigations hit by a soft/burst check on /sign-in -> floats to #1.
+		visit(engine.EventRequestAllowed, "default-allow", fromHome, func(ev *engine.Event) {
+			ev.Path, ev.Method, ev.Traffic = "/sign-in", "GET", "browser"
+		}),
+		visit(engine.EventChallengeIssued, "score-metarefresh", fromHome, func(ev *engine.Event) {
+			ev.Path, ev.Method, ev.Traffic, ev.Action, ev.Score = "/sign-in", "GET", "browser", engine.ActionMetaRefresh, 35
+			ev.SecFetchMode, ev.Tags = "navigate", []string{"detector:soft-check"}
+		}),
+		visit(engine.EventChallengeIssued, "score-pow", fromHome, func(ev *engine.Event) {
+			ev.Path, ev.Method, ev.Traffic, ev.Action, ev.Score = "/sign-in", "POST", "browser", engine.ActionPoW, 45
+			ev.Tags = []string{"behavior:prefix_burst"}
+		}),
+		// Allowed-only path never appears in top_paths.
+		visit(engine.EventRequestAllowed, "default-allow", fromHome, func(ev *engine.Event) {
+			ev.Path = "/about"
+		}),
+	}
+	ring.Seed(events)
+	s := summaryOf(t, pruneHandler(false, ring, ring), "")
+	// /sign-in floats first despite having fewer total stops than /fare-trends/*.
+	want := []pathSummary{
+		{Path: "/sign-in", Allowed: 1, Challenged: 2, TopReason: "behavior:prefix_burst", HumanRiskHits: 2},
+		{Path: "/fare-trends/*", Challenged: 4, TopReason: "feed:datacenter"},
+		{Path: "/search", Challenged: 1, Blocked: 2, TopReason: "console: block for 1h"},
+		{Path: "/out/fare", Challenged: 1, TopReason: "feed:datacenter"},
+	}
+	if len(s.TopPaths) != len(want) {
+		t.Fatalf("top_paths = %+v, want %+v", s.TopPaths, want)
+	}
+	for i, w := range want {
+		if s.TopPaths[i] != w {
+			t.Errorf("top_paths[%d] = %+v, want %+v", i, s.TopPaths[i], w)
+		}
+	}
+}

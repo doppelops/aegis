@@ -107,12 +107,15 @@ func (c *Challenger) serveCode(w http.ResponseWriter, r *http.Request, meta engi
 	if seeded { // the recording is fetched from Aegis only when the visitor asks for it
 		audio, csp = template.URL(c.VerifyPath()+"?"+audioParam+"="+url.QueryEscape(tok)), codePageCSPAudio //nolint:gosec // G203: Aegis's own path and token
 	}
+	host := siteName(p.Next, r.Host)
+	pb := c.resolveBranding(meta.Route, host)
+	writeBrandHeader(w, pb)
 	w.Header().Set("Content-Security-Policy", cspForNext(csp, p.Next))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
-	data := c.pageData(meta.Route, siteName(p.Next, r.Host), c.VerifyPath(), tok, p)
+	data := c.pageData(pb, host, c.VerifyPath(), tok, p)
 	pg := inst.Page
 	data["Prompt"], data["ImageAlt"], data["Numeric"] = pg.Prompt, pg.ImageAlt, pg.Numeric
 	data["MaxLen"] = min(max(pg.MaxLen, 1), engine.MaxStepAnswerLen)

@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>{{.Heading}} · {{.Name}}</title>
+<style>
+:root{--bg:#f8fafc;--card:#ffffff;--fg:#0f172a;--muted:#475569;--border:#e2e8f0;--accent:#13917f;--ring:#13917f;--err:#dc2626;--badge-bg:#f1f5f9}
+@media (prefers-color-scheme:dark){:root{--bg:#0b1120;--card:#111827;--fg:#f1f5f9;--muted:#94a3b8;--border:#1f2937;--accent:#2bb39e;--ring:#2bb39e;--err:#f87171;--badge-bg:#1e293b}}
+{{if .AccentColor}}:root{--accent:{{.AccentColor}};--ring:{{.AccentColor}}}{{end}}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:grid;place-items:center;padding:1.5rem;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--fg)}
+.card{width:100%;max-width:26rem;background:var(--card);border:1px solid var(--border);border-radius:16px;padding:2rem 1.75rem;text-align:center;box-shadow:0 12px 32px rgba(0,0,0,.08)}
+.mark{display:block;width:64px;height:64px;margin:0 auto 1rem}
+.mark circle{fill:none;stroke:var(--ring);stroke-width:7.3;opacity:.65}
+.mark .core{fill:var(--err)}
+h1{margin:0 0 .5rem;font-size:1.25rem;font-weight:650;letter-spacing:-.01em}
+p{margin:0;color:var(--muted);font-size:.9375rem;line-height:1.5}
+.logo{display:block;max-width:12rem;max-height:3rem;margin:0 auto .6rem;object-fit:contain}
+.site{margin:0 0 .25rem;font-size:.8125rem;font-weight:600;color:var(--muted);overflow-wrap:anywhere}
+.code-pill{display:inline-block;margin-top:1rem;padding:.25rem .65rem;border-radius:999px;border:1px solid var(--border);font-size:.75rem;font-weight:600;color:var(--muted);font-variant-numeric:tabular-nums}
+.notice{margin-top:1rem;font-size:.8125rem;color:var(--muted)}
+.notice a{color:var(--accent);font-weight:600;text-decoration:none}
+.notice a:hover{text-decoration:underline}
+.foot{margin-top:1.5rem;padding-top:1rem;border-top:1px solid var(--border);font-size:.75rem;color:var(--muted)}
+.foot a{color:inherit;font-weight:600;text-decoration:none}
+.foot a:hover{text-decoration:underline}
+.brand-badge{display:inline-flex;align-items:center;gap:.45rem;padding:.4rem .85rem;border-radius:999px;border:1px solid var(--border);background:var(--badge-bg);color:var(--fg);font-size:.8125rem;font-weight:600;text-decoration:none;transition:border-color .15s ease}
+.brand-badge:hover{border-color:var(--accent);text-decoration:none}
+.brand-badge svg{width:16px;height:16px;flex-shrink:0}
+.brand-badge circle{fill:none;stroke:var(--accent);stroke-width:9}
+.brand-badge polygon{fill:var(--accent)}
+.brand-tag{margin-top:.45rem;font-size:.75rem;color:var(--muted)}
+</style>
+</head>
+<body>
+<main class="card">
+<svg class="mark" viewBox="0 0 100 100" aria-hidden="true">
+<circle cx="50" cy="50" r="34.9" pathLength="300" stroke-dasharray="90 10" transform="rotate(-84 50 50)"/>
+<circle cx="50" cy="50" r="20.2" pathLength="200" stroke-dasharray="88.5 11.5" transform="rotate(10.4 50 50)"/>
+<polygon class="core" points="50,39.8 58.83,44.9 58.83,55.1 50,60.2 41.17,55.1 41.17,44.9"/>
+</svg>
+{{if .Logo}}<img class="logo" src="{{.Logo}}" alt="">{{end}}
+<p class="site">{{.Name}}</p>
+<h1>{{.Heading}}</h1>
+<p>{{.Message}}</p>
+<span class="code-pill">HTTP {{.Status}}</span>
+{{if .NoticeText}}<p class="notice">{{if .NoticeURL}}<a href="{{.NoticeURL}}" target="_blank" rel="noopener noreferrer">{{.NoticeText}}</a>{{else}}{{.NoticeText}}{{end}}</p>{{end}}
+{{if .ShowBadge}}<div class="foot"><a class="brand-badge" href="{{.ProductURL}}" target="_blank" rel="noopener noreferrer"><svg viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="35"/><polygon points="50,34 64,42 64,58 50,66 36,58 36,42"/></svg><span>Protected by {{.ProductName}}</span></a>{{if .ProductTagline}}<p class="brand-tag">{{.ProductTagline}}</p>{{end}}</div>{{else if .Footer}}<div class="foot"><a href="{{.ProductURL}}" target="_blank" rel="noopener noreferrer">Protected by {{.ProductName}}</a>{{if .ProductTagline}} &middot; {{.ProductTagline}}{{end}}</div>{{end}}
+</main>
+</body>
+</html>

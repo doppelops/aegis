@@ -104,6 +104,50 @@ type Event struct {
 	SecFetchMode   string `json:"sec_fetch_mode,omitempty"`
 	RequestBytes   int64  `json:"request_bytes,omitempty"`
 	TLSSNI         string `json:"tls_sni,omitempty"`
+
+	// Who the request came from, so events can be grouped and acted on by visitor rather than by row:
+	// EntityID is "<kind>:<name>" (crawler:applebot, visitor:203.0.113.9, visitor:2001:db8::/56,
+	// cluster:<fingerprint>), EntityKind its kind and EntityLabel a name for people. See Entity.
+	EntityID    string     `json:"entity_id,omitempty"`
+	EntityKind  EntityKind `json:"entity_kind,omitempty"`
+	EntityLabel string     `json:"entity_label,omitempty"`
+}
+
+// EntityKind says what sort of client an Entity is.
+type EntityKind string
+
+// The entity kinds.
+const (
+	EntityCrawler EntityKind = "crawler" // a search, AI or preview crawler, named by its User-Agent or verified address
+	EntityAgent   EntityKind = "agent"   // an AI assistant fetching for a person, or a signed bot
+	EntityCluster EntityKind = "cluster" // many addresses acting as one (named by a plugin EntityResolver)
+	EntityVisitor EntityKind = "visitor" // one client: an IPv4 address or an IPv6 prefix
+)
+
+// Valid reports whether k is one of the entity kinds.
+func (k EntityKind) Valid() bool {
+	return k == EntityCrawler || k == EntityAgent || k == EntityCluster || k == EntityVisitor
+}
+
+// Entity names who a request came from (Event.EntityID, EntityKind, EntityLabel).
+type Entity struct {
+	ID    string
+	Kind  EntityKind
+	Label string
+}
+
+// Entity returns who ev came from (its EntityID, EntityKind and EntityLabel).
+func (ev Event) Entity() Entity {
+	return Entity{ID: ev.EntityID, Kind: ev.EntityKind, Label: ev.EntityLabel}
+}
+
+// EntityResolver is an optional plugin hook that names the entity behind a request when it knows
+// better than the built-in rules (verified or named crawlers, else the visitor's address), for example
+// a campaign of many addresses sharing one fingerprint. It runs when an event is built, off the
+// decision path. It must never merge ordinary browsers by a shared fingerprint alone. An ID it
+// returns must start with its kind and a colon; anything else is ignored.
+type EntityResolver interface {
+	ResolveEntity(meta RequestMeta, dec Decision) (Entity, bool)
 }
 
 // Bounds on the request details an event keeps.
@@ -123,6 +167,8 @@ const (
 	MaxEventLanguageLen    = 32
 	MaxEventSNILen         = 253 // the longest DNS name
 	MaxEventProfileNameLen = 64
+	MaxEventEntityIDLen    = 96
+	MaxEventEntityLabelLen = 64
 )
 
 // EventSink consumes asynchronous lifecycle events off the request hot path.

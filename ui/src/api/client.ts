@@ -296,7 +296,7 @@ export interface AlertWebhookRequest {
 }
 
 export interface StoredDecision {
-  scope: 'ip' | 'prefix' | 'asn' | 'ja4';
+  scope: 'ip' | 'prefix' | 'asn' | 'ja4' | 'header_fp' | 'ua' | 'country';
   key: string;
   action: string;
   reason?: string;
@@ -341,6 +341,9 @@ export interface AegisEvent {
   protocol?: string;
   verified?: boolean;
   verified_caller?: string;
+  entity_id?: string;
+  entity_kind?: 'crawler' | 'agent' | 'cluster' | 'visitor';
+  entity_label?: string;
   tags?: string[];
   pass_tier?: string;
   /** More request details; only when events.record_requests is on, like method and path. */
@@ -404,6 +407,15 @@ export interface SummaryHost {
   blocked: number;
 }
 
+export interface SummaryPath {
+  path: string;
+  allowed: number;
+  challenged: number;
+  blocked: number;
+  top_reason?: string;
+  human_risk_hits?: number;
+}
+
 export interface SummaryTimelineBucket {
   bucket: string;
   allowed: number;
@@ -422,6 +434,7 @@ export interface ProtectionSummary {
   top_asns: SummaryASN[];
   top_countries: SummaryCountry[];
   top_hosts: SummaryHost[];
+  top_paths?: SummaryPath[];
   timeline: SummaryTimelineBucket[];
 }
 
@@ -451,6 +464,10 @@ export interface EventQueryParams {
   ip?: string;
   /** HTTP header-shape fingerprint prefix (case-insensitive). */
   header_fp?: string;
+  /** Exact entity ID (crawler:applebot, visitor:203.0.113.9, ...). */
+  entity?: string;
+  /** Request path or prefix starting with / (e.g. /sign-in, /fare-trends/*, or /). */
+  path?: string;
   limit?: number;
 }
 
@@ -649,6 +666,8 @@ export const api = {
     if (params.tag) qs.set('tag', params.tag);
     if (params.ip) qs.set('ip', params.ip);
     if (params.header_fp) qs.set('header_fp', params.header_fp);
+    if (params.entity) qs.set('entity', params.entity);
+    if (params.path) qs.set('path', params.path);
     if (params.limit !== undefined) qs.set('limit', String(params.limit));
     const suffix = qs.toString();
     return reqJSON<{ events: AegisEvent[] }>(`/api/v1/events${suffix ? `?${suffix}` : ''}`, { signal });
@@ -679,7 +698,7 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   getDecisions: () => reqJSON<{ decisions: StoredDecision[] }>('/api/v1/decisions'),
-  addDecision: (payload: { scope: string; key: string; action: 'deny'; ttl?: string; reason?: string }) =>
+  addDecision: (payload: { scope: string; key: string; action: 'deny' | 'pow' | 'allow'; ttl?: string; reason?: string }) =>
     reqJSON<StoredDecision>('/api/v1/decisions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

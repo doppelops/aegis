@@ -123,9 +123,12 @@ Generated from `internal/config.Config` and `config.Default()`. Unknown keys are
 | `challenge.challenge_ttl` | `duration` | `"5m0s"` | Validity window for issued challenge nonces. |
 | `challenge.templates_dir` | `string` | `""` | Optional directory for custom HTML challenge templates. |
 | `challenge.branding` | `object` | — | Name, logo and footer shown on the challenge page. |
-| `challenge.branding.name` | `string` | `""` | Name shown on the challenge page in place of the hostname (a route's display_name wins). At most 64 characters. |
+| `challenge.branding.name` | `string` | `""` | Name shown on challenge and block pages in place of the hostname (a route's display_name wins). At most 64 characters. |
 | `challenge.branding.logo_file` | `string` | `""` | PNG, JPEG, GIF, WebP or SVG file shown above the name, at most 64 KiB; inlined into the page and reloaded when it changes. |
-| `challenge.branding.hide_footer` | `bool` | `false` | Hide the 'Protected by Aegis' line at the foot of the challenge page. |
+| `challenge.branding.hide_footer` | `bool` | `false` | Hide product attribution on challenge and block pages (backwards-compatible alias for attribution: none). |
+| `challenge.branding.attribution` | `string` | `""` | How product attribution appears on challenge and block pages: badge (default, prominent), footer (subtle line), or none (hidden). |
+| `challenge.branding.block_page` | `bool` | — | Serve a styled HTML page for browser (Accept: text/html) 403/429 blocks; non-browsers keep plain text or JSON (default true). |
+| `challenge.branding.response_header` | `bool` | — | Include the version-free protection response header (X-Protected-By) on challenge and block responses (default true). |
 | `challenge.self_test` | `bool` | `false` | Serve <path_prefix>/test on every host (proxy mode): it always challenges (PoW, metarefresh with ?kind=metarefresh, or PoW then the press-and-hold or code step with ?kind=hold or ?kind=code), even on watch-only routes, and once passed shows an Aegis page instead of the site. |
 | `challenge.token` | `object` | — | Stateless HS256 pass-token cookie configuration. |
 | `challenge.token.cookie_name` | `string` | `"aegis_pass"` | Pass-token cookie name. |
@@ -168,7 +171,7 @@ Generated from `internal/config.Config` and `config.Default()`. Unknown keys are
 | `web_bot_auth.enabled` | `bool` | `false` | Enable Web Bot Auth signature verification (default false). |
 | `web_bot_auth.max_clock_skew` | `duration` | `"1m0s"` | Allowed clock skew on created/expires timestamps [0s,5m] (default 60s). |
 | `web_bot_auth.max_signature_age` | `duration` | `"10m0s"` | Maximum expires-created validity window [10s,1h] (default 10m). |
-| `web_bot_auth.skip_datacenter_challenge` | `bool` | `false` | Let verified signed agents skip the datacenter-challenge preset (adds the web_bot_auth:skip_datacenter tag to verified agents). Default false. |
+| `web_bot_auth.skip_datacenter_challenge` | `bool` | `false` | Let verified signed agents skip the datacenter-challenge and datacenter-deny presets (adds the web_bot_auth:skip_datacenter tag to verified agents). Default false. |
 | `web_bot_auth.directories` | `[]object` | `[]` | Explicitly trusted bot Ed25519 JWK directories synced off the hot path. |
 | `web_bot_auth.directories[].name` | `string` | — | Unique trusted directory identifier. |
 | `web_bot_auth.directories[].agent` | `string` | — | Optional expected Signature-Agent HTTPS URL or origin (defaults to url when url is set). |
@@ -178,6 +181,13 @@ Generated from `internal/config.Config` and `config.Default()`. Unknown keys are
 | `web_bot_auth.directories[].refresh_interval` | `duration` | — | Background poll interval for remote url directories [1m,24h] (default 1h). |
 | `web_bot_auth.directories[].allow_insecure_http` | `bool` | — | Allow plaintext http:// directory URLs for local/LAN testing (url directories only). |
 | `web_bot_auth.hosts` | `[]string` | `[]` | Your hostnames; a bot signature must be made for one of them (default: the hostnames listed on proxy routes). |
+| `poppy` | `object` | — | Personal Agent Protocol 1.0 (Poppy) Poppy-Session checks for the agents you allow (their keys read off the hot path). |
+| `poppy.enabled` | `bool` | `false` | Check Poppy-Session headers (default false). Requests without one are never touched. |
+| `poppy.allowed_clients` | `[]string` | `[]` | Agents' client_id URLs (https) whose sessions are checked; their metadata and keys are read off the hot path from public https addresses, without redirects. A session from any other agent is only tagged poppy:unchecked. |
+| `poppy.audience` | `string` | `""` | This site's identifier a session must name (aud). Default https://<request host> (with the port when not 443); set it to your issuer if the site runs a Poppy issuer. |
+| `poppy.max_age` | `duration` | `"1m0s"` | How far a session's iat may be from now [5s,10m] (default 60s). |
+| `poppy.invalid_score` | `int` | `45` | Score added to a request whose session is forged or broken [0,100] (default 45; 0 only tags it poppy:invalid). |
+| `poppy.allow_verified` | `bool` | `false` | Let a request with a valid session skip challenges; bans still apply. Default false (only tagged poppy:verified). |
 | `cloudflare` | `object` | — | Optional read-only Cloudflare integration (ADR-0012): Aegis only reads, it never changes the Cloudflare account. |
 | `cloudflare.enabled` | `bool` | `false` | Enable the read-only Cloudflare integration (default false). Aegis only reads from Cloudflare; it never changes the account. |
 | `cloudflare.api_base_url` | `string` | `""` | Cloudflare API v4 base URL (defaults to https://api.cloudflare.com/client/v4). |
@@ -193,7 +203,7 @@ Generated from `internal/config.Config` and `config.Default()`. Unknown keys are
 | `policies.anubis_imports` | `[]string` | `[]` | Optional paths to Anubis botPolicies.yaml files imported into the default policy profile. |
 | `policies.profiles` | `map[string]object` | — | Named policy profiles referenced by routes. |
 | `policies.profiles.<name>.enforcement` | `string` | — | Profile enforcement override: enforce or shadow. |
-| `policies.profiles.<name>.presets` | `[]string` | — | Optional built-in starter policy presets expanded after explicit rules (public-discovery, link-previews, common-probes, ai-scrapers, ai-training, agent-endpoints, datacenter-challenge). |
+| `policies.profiles.<name>.presets` | `[]string` | — | Optional built-in starter policy presets expanded after explicit rules (public-discovery, link-previews, common-probes, ai-scrapers, ai-training, agent-endpoints, datacenter-challenge, datacenter-deny). |
 | `policies.profiles.<name>.rules` | `[]object` | — | Ordered structured/CEL policy rules. |
 | `policies.profiles.<name>.rules[].id` | `string` | — | Unique rule identifier within a profile. |
 | `policies.profiles.<name>.rules[].paths` | `[]string` | — | Path match globs (OR-ed). |

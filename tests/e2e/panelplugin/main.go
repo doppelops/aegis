@@ -1,4 +1,4 @@
-// Command panelplugin is Aegis with one demo plugin panel and one demo code step, for the end-to-end
+// Command panelplugin is Aegis with one demo plugin panel, one demo code step and one demo tagger, for the end-to-end
 // tests of the Console's Add-ons page and code step picker (make test-e2e builds it as
 // bin/aegis-e2e-panels). It is not shipped.
 package main
@@ -96,6 +96,22 @@ func (d *demo) Invoke(ctx context.Context, action string) (plugin.PanelActionRes
 	return plugin.PanelActionResult{OK: true, Message: "Demo check passed.", State: &s}, nil
 }
 
+// hits tags requests under /demo-hit/ with demo:hit (score 0), so the Add-ons page's Watch → Enforce
+// check has real events to count.
+type hits struct{}
+
+var hitTags = []string{"demo:hit"}
+
+var _ engine.SignalProvider = hits{}
+
+func (hits) Name() string { return "e2e-hits" }
+func (hits) Evaluate(_ context.Context, snap *engine.EvalSnapshot) (engine.SignalResult, error) {
+	if strings.HasPrefix(snap.Meta.Path, "/demo-hit/") {
+		return engine.SignalResult{Tags: hitTags}, nil
+	}
+	return engine.SignalResult{}, nil
+}
+
 // word is a demo code step: the visitor types a word.
 type word struct{}
 
@@ -125,6 +141,7 @@ func cloneRows(in []map[string]any) []map[string]any {
 
 func main() {
 	engine.RegisterChallengeStep(word{})
+	plugin.RegisterSignalProvider("e2e-hits", func(plugin.Env) (hits, error) { return hits{}, nil })
 	plugin.RegisterPanel("e2e-demo", func(plugin.Env) (*demo, error) { return &demo{mode: "observe", limit: 10}, nil })
 	os.Exit(aegiscmd.Main(os.Args[1:], aegiscmd.Build{}))
 }

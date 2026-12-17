@@ -2,6 +2,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"net/netip"
@@ -19,7 +20,22 @@ const (
 	defaultMaxDecisions = 100_000
 	maxJA4Len           = 64
 	maxReasonLen        = 256
+	// MaxUADecisions caps User-Agent decisions: each one is a substring search on every request.
+	MaxUADecisions = 256
+	minUAKeyLen    = 3
+	maxUAKeyLen    = 64
+	// uaScanLen is how much of a User-Agent the ua scope reads, which bounds the work an oversized
+	// header can cause. A client that pads its User-Agent past it only evades a decision it could
+	// equally evade by changing the User-Agent.
+	uaScanLen = 1024
 )
+
+// uaKey is a ScopeUA decision key both as a string (for the map) and as bytes (for the search), so
+// matching converts neither.
+type uaKey struct {
+	key   string
+	bytes []byte
+}
 
 // DecisionKey identifies a stored decision by normalized scope and key.
 type DecisionKey struct {
@@ -36,6 +52,7 @@ type MemoryStore struct {
 	nextPrune  time.Time // earliest ExpiresAt remaining after last prune (O(1) skip when now < nextPrune)
 	pruneCount int       // test-observable count of full map prune scans
 	decisions  map[DecisionKey]engine.StoredDecision
+	uaKeys     []uaKey // keys of the ScopeUA decisions, for MatchUserAgent
 }
 
 // PutOutcome reports whether PutChecked stored, deleted, or skipped a decision.
@@ -65,8 +82,8 @@ func NewMemory(clock engine.Clock, maxEntries int) *MemoryStore {
 
 // NormalizeDecision validates d and canonicalizes its Key for exact lookup matching.
 func NormalizeDecision(d engine.StoredDecision) (engine.StoredDecision, error) {
-	if d.Action != engine.ActionDeny {
-		return engine.StoredDecision{}, fmt.Errorf("%w: unsupported action %q (only deny is active)", engine.ErrInvalidDecision, d.Action)
+	if err := checkAction(d); err != nil {
+		return engine.StoredDecision{}, err
 	}
 	if len(d.Reason) > maxReasonLen || (!d.CreatedAt.IsZero() && (d.CreatedAt.Year() < 0 || d.CreatedAt.Year() > 9999)) || (!d.ExpiresAt.IsZero() && (d.ExpiresAt.Year() < 0 || d.ExpiresAt.Year() > 9999)) {
 		return engine.StoredDecision{}, fmt.Errorf("%w: reason length or timestamp out of range", engine.ErrInvalidDecision)
@@ -77,6 +94,18 @@ func NormalizeDecision(d engine.StoredDecision) (engine.StoredDecision, error) {
 	}
 	d.Key = key
 	return d, nil
+}
+
+func checkAction(d engine.StoredDecision) error {
+	switch {
+	case d.Action != engine.ActionDeny && d.Action != engine.ActionPoW && d.Action != engine.ActionAllow:
+		return fmt.Errorf("%w: unsupported action %q (deny, pow or allow)", engine.ErrInvalidDecision, d.Action)
+	case d.Automated && d.Action != engine.ActionDeny:
+		return fmt.Errorf("%w: automated decisions can only deny", engine.ErrInvalidDecision)
+	case d.Action == engine.ActionAllow && !engine.AllowableScope(d.Scope):
+		return fmt.Errorf("%w: a %s decision cannot allow: anyone can match it (use pow or deny)", engine.ErrInvalidDecision, d.Scope)
+	}
+	return nil
 }
 
 // NormalizeScopeKey validates and canonicalizes a decision key for scope.
@@ -99,9 +128,28 @@ func NormalizeScopeKey(scope engine.Scope, raw string) (string, bool) {
 		}
 		n, err := strconv.ParseUint(s, 10, 32)
 		return strconv.FormatUint(n, 10), err == nil && n != 0
-	case engine.ScopeJA4:
+	case engine.ScopeJA4, engine.ScopeHeaderFP, engine.ScopeUA, engine.ScopeCountry:
+		return normalizeTextKey(scope, raw)
+	default:
+		return "", false
+	}
+}
+
+// normalizeTextKey validates and canonicalizes the keys that are text rather than a number or an
+// address: JA4, header fingerprint, User-Agent and country.
+func normalizeTextKey(scope engine.Scope, raw string) (string, bool) {
+	switch scope {
+	case engine.ScopeJA4, engine.ScopeHeaderFP:
 		lo := strings.ToLower(raw)
 		return lo, lo != "" && len(lo) <= maxJA4Len && strings.IndexFunc(lo, isInvalidJA4Rune) == -1
+	case engine.ScopeUA:
+		lo := strings.ToLower(raw)
+		return lo, len(lo) >= minUAKeyLen && len(lo) <= maxUAKeyLen && strings.IndexFunc(lo, isInvalidUARune) == -1
+	case engine.ScopeCountry:
+		up := strings.ToUpper(raw)
+		return up, len(up) == 2 && strings.IndexFunc(up, isInvalidCountryRune) == -1
+	case engine.ScopeIP, engine.ScopePrefix, engine.ScopeASN:
+		return "", false // not text keys (NormalizeScopeKey)
 	default:
 		return "", false
 	}
@@ -110,6 +158,10 @@ func NormalizeScopeKey(scope engine.Scope, raw string) (string, bool) {
 func isInvalidJA4Rune(r rune) bool {
 	return (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '_'
 }
+
+func isInvalidUARune(r rune) bool { return r < ' ' || r > '~' }
+
+func isInvalidCountryRune(r rune) bool { return r < 'A' || r > 'Z' }
 
 // IsExpired reports whether d has a non-zero ExpiresAt at or before now.
 func IsExpired(d engine.StoredDecision, now time.Time) bool {
@@ -164,7 +216,7 @@ func (m *MemoryStore) PutChecked(d engine.StoredDecision, now time.Time) (PutOut
 		}
 		return PutNoop, nil, nil
 	}
-	pruned, err := m.ensureCapacityLocked(norm.Automated, exists, prev.Automated, now)
+	pruned, err := m.ensureCapacityLocked(k, norm.Automated, exists, prev.Automated, now)
 	if err != nil {
 		return PutNoop, pruned, err
 	}
@@ -172,7 +224,22 @@ func (m *MemoryStore) PutChecked(d engine.StoredDecision, now time.Time) (PutOut
 	return PutStored, pruned, nil
 }
 
+// ensureUACapacityLocked makes room for a new ScopeUA decision k within MaxUADecisions.
+func (m *MemoryStore) ensureUACapacityLocked(k DecisionKey, exists bool, now time.Time) ([]DecisionKey, error) {
+	if k.Scope != engine.ScopeUA || exists || len(m.uaKeys) < MaxUADecisions {
+		return nil, nil
+	}
+	pruned := m.pruneExpiredLocked(now)
+	if len(m.uaKeys) >= MaxUADecisions {
+		return pruned, fmt.Errorf("%w: at most %d user-agent decisions", engine.ErrStoreFull, MaxUADecisions)
+	}
+	return pruned, nil
+}
+
 func (m *MemoryStore) writeLocked(k DecisionKey, norm engine.StoredDecision, exists, prevAutomated bool) {
+	if k.Scope == engine.ScopeUA && !exists {
+		m.uaKeys = append(m.uaKeys, uaKey{k.Key, []byte(k.Key)})
+	}
 	if exists && prevAutomated {
 		m.autoCount--
 	}
@@ -185,8 +252,11 @@ func (m *MemoryStore) writeLocked(k DecisionKey, norm engine.StoredDecision, exi
 	m.decisions[k] = norm
 }
 
-func (m *MemoryStore) ensureCapacityLocked(automated, exists, prevAutomated bool, now time.Time) ([]DecisionKey, error) {
-	var pruned []DecisionKey
+func (m *MemoryStore) ensureCapacityLocked(k DecisionKey, automated, exists, prevAutomated bool, now time.Time) ([]DecisionKey, error) {
+	pruned, err := m.ensureUACapacityLocked(k, exists, now)
+	if err != nil {
+		return pruned, err
+	}
 	if automated {
 		autoCap := max(m.maxEntries/10, 1)
 		if (!exists || !prevAutomated) && m.autoCount >= autoCap {
@@ -234,7 +304,57 @@ func (m *MemoryStore) deleteLocked(k DecisionKey) {
 		if prev.Automated {
 			m.autoCount--
 		}
+		if k.Scope == engine.ScopeUA {
+			m.uaKeys = slices.DeleteFunc(m.uaKeys, func(u uaKey) bool { return u.key == k.Key })
+		}
 		delete(m.decisions, k)
+	}
+}
+
+// MatchUserAgent returns the strongest active ScopeUA decision (deny over pow) whose key the
+// User-Agent ua contains, ignoring ASCII case. It reads at most the first uaScanLen bytes of ua and
+// does not allocate.
+func (m *MemoryStore) MatchUserAgent(ua string) (engine.StoredDecision, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if len(m.uaKeys) == 0 || ua == "" {
+		return engine.StoredDecision{}, false
+	}
+	var buf [uaScanLen]byte
+	n := copy(buf[:], ua)
+	lower := buf[:n]
+	for i, c := range lower {
+		if 'A' <= c && c <= 'Z' {
+			lower[i] = c + ('a' - 'A')
+		}
+	}
+	now := m.clock.Now()
+	var best engine.StoredDecision
+	for _, u := range m.uaKeys {
+		if !bytes.Contains(lower, u.bytes) {
+			continue
+		}
+		d := m.decisions[DecisionKey{Scope: engine.ScopeUA, Key: u.key}]
+		if !IsExpired(d, now) && ActionRank(d.Action) > ActionRank(best.Action) {
+			best = d
+		}
+	}
+	return best, best.Action != ""
+}
+
+// ActionRank orders decision actions by strength: deny over pow over allow over none.
+func ActionRank(a engine.Action) int {
+	switch a {
+	case engine.ActionDeny:
+		return 3
+	case engine.ActionPoW:
+		return 2
+	case engine.ActionAllow:
+		return 1
+	case engine.ActionMetaRefresh:
+		return 0 // not a decision action
+	default:
+		return 0
 	}
 }
 

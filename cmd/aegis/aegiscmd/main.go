@@ -29,6 +29,7 @@ import (
 	"github.com/doppelops/aegis/internal/challenge"
 	"github.com/doppelops/aegis/internal/config"
 	"github.com/doppelops/aegis/internal/feeds"
+	"github.com/doppelops/aegis/internal/feeds/poppy"
 	"github.com/doppelops/aegis/internal/feeds/webbotauth"
 	"github.com/doppelops/aegis/internal/identity"
 	"github.com/doppelops/aegis/internal/ingress"
@@ -184,6 +185,7 @@ type runtimeState struct {
 	eng           *engine.Engine
 	feedStore     *feeds.Store
 	webBotAuth    *webbotauth.Verifier
+	poppy         *poppy.Verifier
 	cloudflare    *cloudflare.Client
 	alerts        *alerts.Dispatcher
 	behavior      *behavior.Engine
@@ -695,6 +697,10 @@ func (rt *runtimeState) prepareSignalsReload(nextCfg config.Config) (func(), err
 	if err != nil {
 		return nil, err
 	}
+	commitPoppy, err := rt.poppy.PrepareReload(nextCfg.Poppy)
+	if err != nil {
+		return nil, err
+	}
 	commitCFExp := func() {}
 	if rt.cloudflare != nil {
 		if commitCFExp, err = rt.cloudflare.PrepareReload(nextCfg.Cloudflare); err != nil {
@@ -723,6 +729,7 @@ func (rt *runtimeState) prepareSignalsReload(nextCfg config.Config) (func(), err
 		commitPolicy()
 		commitFeeds()
 		commitWBA()
+		commitPoppy()
 		commitCFExp()
 		commitAlerts()
 		commitBehavior()
@@ -978,7 +985,9 @@ func (rt *runtimeState) startBackground(ctx context.Context) func() {
 	stopGeoIP := rt.idExt.Start(ctx)
 	stopFeeds := rt.feedStore.Start(ctx)
 	stopWBA := rt.webBotAuth.Start(ctx)
+	stopPoppy := rt.poppy.Start(ctx)
 	return func() {
+		stopPoppy()
 		stopWBA()
 		stopFeeds()
 		stopGeoIP()
@@ -986,11 +995,14 @@ func (rt *runtimeState) startBackground(ctx context.Context) func() {
 	}
 }
 
-// newChallenger builds the challenge handler with the plugins' checks after the built-in one.
-func newChallenger(codec *challenge.HS256Codec, metrics *telemetry.Metrics, cfg config.ChallengeConfig, checks []engine.VerifyCheck) *challenge.Challenger {
+// newChallenger builds the challenge handler with plugin verify checks and branding resolvers wired.
+func newChallenger(codec *challenge.HS256Codec, metrics *telemetry.Metrics, cfg config.ChallengeConfig, checks []engine.VerifyCheck, branding []engine.BrandingResolver) *challenge.Challenger {
 	chal := challenge.NewChallenger(codec, challenge.NewNonceCache(engine.SystemClock{}, 0, metrics.IncNonceCacheFull), metrics, cfg)
 	for _, chk := range checks {
 		chal.AddVerifyCheck(chk)
+	}
+	if len(branding) > 0 {
+		chal.SetBrandingResolvers(branding)
 	}
 	return chal
 }
@@ -1025,6 +1037,18 @@ func newFeedProviders(cfg config.Config, metrics *telemetry.Metrics, logger *slo
 		return nil, nil, err
 	}
 	return feedStore, wba, nil
+}
+
+// poppyHTTPClient replaces the Poppy key reader's public-https-only client in tests.
+var poppyHTTPClient *http.Client
+
+// newPoppy builds the Personal Agent Protocol session verifier.
+func newPoppy(cfg config.PoppyConfig, metrics *telemetry.Metrics, logger *slog.Logger) *poppy.Verifier {
+	return poppy.New(cfg, poppy.Options{HTTPClient: poppyHTTPClient, OnResult: metrics.ObservePoppy,
+		OnReadErr: func(clientID string, err error) {
+			metrics.IncPoppyReadError()
+			logger.Warn("poppy: agent keys not read; retaining previous keys", "client_id", clientID, "error", err)
+		}})
 }
 
 // newIdentity builds the client identity extractor and warns, at most hourly per sender network, when a
@@ -1104,10 +1128,11 @@ func buildProxy(ctx context.Context, cfg config.Config, metrics *telemetry.Metri
 	if err != nil {
 		return fail(err)
 	}
-	// Manual operator Deny in StateStore runs ahead of safelist feeds and Web Bot Auth, then Feeds -> WebBotAuth -> Automated StateStore -> Behavior -> Load -> plugins -> Policy (docs/CONFIG.md §3).
-	builtin := []engine.SignalProvider{store.NewDecisionProvider(st), feedStore, wba, store.NewAutomatedDecisionProvider(st), beh}
-	eng := newEngine(pol, builtin, loadTracker, plugins)
-	chal := newChallenger(tokenCodec, metrics, cfg.Challenge, plugins.Checks)
+	// Manual operator Deny in StateStore runs ahead of safelist feeds and Web Bot Auth, then Feeds -> WebBotAuth -> Automated StateStore -> Poppy -> Behavior -> Load -> plugins -> Policy (docs/CONFIG.md §3).
+	// Poppy follows the automated bans so a verified agent let through (allow_verified) is still banned.
+	pop := newPoppy(cfg.Poppy, metrics, logger)
+	eng := newEngine(pol, []engine.SignalProvider{store.NewDecisionProvider(st), feedStore, wba, store.NewAutomatedDecisionProvider(st), pop, beh}, loadTracker, plugins)
+	chal := newChallenger(tokenCodec, metrics, cfg.Challenge, plugins.Checks, plugins.Branding)
 	commitTemplates, err := prepareChallengePages(chal, cfg)
 	if err != nil {
 		return fail(err)
@@ -1126,7 +1151,7 @@ func buildProxy(ctx context.Context, cfg config.Config, metrics *telemetry.Metri
 	metrics.SetBuildInfo(version, commit)
 	metrics.SetConfigReloadSuccess(time.Now())
 	return &runtimeState{
-		bootCfg: cfg, liveCfg: cfg, eng: eng, feedStore: feedStore, webBotAuth: wba, behavior: beh, loadTracker: loadTracker, policy: pol, tokenCodec: tokenCodec, challenger: chal, stateStore: st, idExt: idExt, plugins: plugins,
+		bootCfg: cfg, liveCfg: cfg, eng: eng, feedStore: feedStore, webBotAuth: wba, poppy: pop, behavior: beh, loadTracker: loadTracker, policy: pol, tokenCodec: tokenCodec, challenger: chal, stateStore: st, idExt: idExt, plugins: plugins,
 		proxyHandler: px, faHandler: fa, publicHandler: pub, metrics: metrics, logger: logger, siteMonitor: mon, bus: bus,
 	}, nil
 }

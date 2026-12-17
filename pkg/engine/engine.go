@@ -141,6 +141,8 @@ type EvalSnapshot struct {
 	// Allowed reports that an earlier provider already short-circuited ActionAllow. Only providers
 	// that implement PostAllowProvider run after that, so only they ever see it set.
 	Allowed bool
+
+	powFloor string // reason of the first provider that asked for at least a proof of work
 }
 
 // CrawlerVerifiedTagPrefix starts the tag a request gets when it claims a built-in crawler's User-Agent
@@ -150,10 +152,13 @@ const CrawlerVerifiedTagPrefix = "crawler_verified:"
 
 // SignalResult is a single SignalProvider's contribution to request evaluation.
 type SignalResult struct {
-	Tags         []string // read-only; may point to static slices shared across requests
-	ScoreDelta   int
-	ShortCircuit Action // only ActionAllow and ActionDeny short-circuit the pipeline
-	BypassPass   bool   // when true, a valid pass cookie does not clear challenge tiers (e.g. severe behavioral burst)
+	Tags       []string // read-only; may point to static slices shared across requests
+	ScoreDelta int
+	// ShortCircuit ActionAllow or ActionDeny ends the pipeline. ActionPoW does not: the request then
+	// needs at least a proof-of-work pass, whatever its score or a safelist allow, unless it is denied
+	// or a policy rule allows it.
+	ShortCircuit Action
+	BypassPass   bool // when true, a valid pass cookie does not clear challenge tiers (e.g. severe behavioral burst)
 	Reason       string
 	// ExtraBits asks for a harder proof of work on this request: bits added to the difficulty the
 	// score sets, for both algorithms, within their configured maximums. Below zero counts as zero, so
@@ -449,15 +454,30 @@ func (e *Engine) Evaluate(ctx context.Context, meta RequestMeta) Decision {
 		dec.Action, dec.Reason, dec.Difficulty = ActionPoW, "score-pow", 0
 	}
 	if dec.Action == ActionMetaRefresh || dec.Action == ActionPoW {
-		held := heldPass{meta.PassTier, meta.PassDifficulty}
-		if bypassPass {
-			held = heldPass{}
-		}
-		gateChallenge(&dec, held, out.SkipChallenge, cfg.Scoring)
+		gateChallenge(&dec, held(meta, bypassPass), out.SkipChallenge, cfg.Scoring)
 	}
+	applyPoWFloor(&dec, snap.powFloor, held(meta, bypassPass), out, cfg.Scoring)
 	reportTrial(&dec, out)
 	e.observe(ctx, meta, dec)
 	return dec
+}
+
+func held(meta RequestMeta, bypassPass bool) heldPass {
+	if bypassPass {
+		return heldPass{}
+	}
+	return heldPass{meta.PassTier, meta.PassDifficulty}
+}
+
+// applyPoWFloor raises an outcome below a proof of work to one when a provider asked for it
+// (SignalResult.ShortCircuit ActionPoW). A policy allow rule still allows (webhooks, health checks
+// and beacons cannot solve a challenge), and a client holding a good enough pass still goes through.
+func applyPoWFloor(dec *Decision, reason string, h heldPass, out PolicyOutcome, sp ScoringPolicy) {
+	if reason == "" || dec.Action == ActionDeny || dec.Action == ActionPoW || out.Action == ActionAllow {
+		return
+	}
+	dec.Action, dec.Reason, dec.Difficulty = ActionPoW, reason, 0
+	gateChallenge(dec, h, out.SkipChallenge, sp)
 }
 
 func (e *Engine) observe(ctx context.Context, meta RequestMeta, dec Decision) {
@@ -578,12 +598,17 @@ func runProvider(ctx context.Context, p SignalProvider, snap *EvalSnapshot, dec 
 	snap.Score += res.ScoreDelta
 	*bypassPass = *bypassPass || res.BypassPass
 	dec.ExtraBits = min(dec.ExtraBits+min(max(res.ExtraBits, 0), MaxExtraBits), MaxExtraBits)
-	var sc Action
-	if res.ShortCircuit == ActionAllow || res.ShortCircuit == ActionDeny {
-		sc = res.ShortCircuit
+	var sc, audited Action
+	switch res.ShortCircuit {
+	case ActionAllow, ActionDeny:
+		sc, audited = res.ShortCircuit, res.ShortCircuit
+	case ActionPoW:
+		audited = ActionPoW
+		snap.powFloor = cmp.Or(snap.powFloor, res.Reason, p.Name())
+	case ActionMetaRefresh: // not a short-circuit action: ignored
 	}
-	if len(res.Tags) > 0 || res.ScoreDelta != 0 || sc != "" {
-		dec.Audit = append(dec.Audit, AuditEntry{Provider: p.Name(), Tags: res.Tags, Delta: res.ScoreDelta, Action: sc, Reason: res.Reason})
+	if len(res.Tags) > 0 || res.ScoreDelta != 0 || audited != "" {
+		dec.Audit = append(dec.Audit, AuditEntry{Provider: p.Name(), Tags: res.Tags, Delta: res.ScoreDelta, Action: audited, Reason: res.Reason})
 	}
 	return res, sc
 }

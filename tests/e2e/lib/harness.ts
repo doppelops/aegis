@@ -25,6 +25,7 @@ export interface State {
   adminPort: number;
   uiPort: number;
   /** The Aegis with a demo plugin panel, and the Console in front of it. */
+  panelProxyPort: number;
   panelAdminPort: number;
   panelUiPort: number;
   pids: number[];
@@ -106,7 +107,7 @@ function aegisConfig(s: State): string {
   return JSON.stringify(cfg, null, 2);
 }
 
-// The plugin Aegis: one site, writable admin API, the hold step on.
+// The plugin Aegis: one site, writable admin API, the hold step on, request paths recorded.
 function panelConfig(s: State, proxyPort: number): string {
   return JSON.stringify({
     version: 1,
@@ -119,6 +120,8 @@ function panelConfig(s: State, proxyPort: number): string {
     },
     // Hold for flagged visitors, so the code step picker shows on Protection > Scoring & challenges.
     challenge: { interaction: { mode: 'step_up' }, token: { signing_keys_file: path.join(s.dir, 'keys.json') } },
+    // Paths on events, so the Add-ons Watch → Enforce check can name the pages it would touch.
+    events: { record_requests: true },
   });
 }
 
@@ -156,7 +159,7 @@ export async function start(): Promise<void> {
     Array.from({ length: 7 }, () => freePort()),
   );
   const bot = crypto.generateKeyPairSync('ed25519');
-  const s: State = { dir, originPort, proxyPort, adminPort, uiPort, panelAdminPort, panelUiPort, pids: [process.pid], botKeyPem: bot.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString() };
+  const s: State = { dir, originPort, proxyPort, adminPort, uiPort, panelProxyPort, panelAdminPort, panelUiPort, pids: [process.pid], botKeyPem: bot.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString() };
   const x = (bot.publicKey.export({ format: 'jwk' }) as { x: string }).x;
   fs.writeFileSync(path.join(dir, 'bot-jwks.json'), JSON.stringify({ keys: [{ kty: 'OKP', crv: 'Ed25519', x, use: 'sig', kid: BOT_KEY_ID }] }), { mode: 0o600 });
   const origin = await startOrigin(originPort);

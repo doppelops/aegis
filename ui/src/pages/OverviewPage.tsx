@@ -272,7 +272,7 @@ export function OverviewPage({
     ];
   }, [config, status, onNavigate, onOpenProtectionTab]);
 
-  const { web, router, methods, top_asns: topASNs, top_countries: topCountries, timeline } = effectiveSummary;
+  const { web, router, methods, top_asns: topASNs, top_countries: topCountries, top_paths: topPaths = [], timeline } = effectiveSummary;
   const unpassedChallenges = Math.max(0, web.challenged - web.challenge_solved);
   // Only count visits (denied + unpassed challenges); failed challenges are inside unpassedChallenges, and token replays are not visits.
   const webNeutralized = web.denied + unpassedChallenges;
@@ -302,6 +302,7 @@ export function OverviewPage({
       const p = config?.policies?.profiles?.[name];
       return (
         (p?.presets ?? []).includes('datacenter-challenge') ||
+        (p?.presets ?? []).includes('datacenter-deny') ||
         (p?.rules ?? []).some((r) => (r.tags ?? []).includes('feed:datacenter') && (r.action === 'deny' || (r.weight ?? 0) > 0))
       );
     });
@@ -552,6 +553,86 @@ export function OverviewPage({
           </SectionCard>
         </Grid.Col>
       </Grid>
+
+      {(topPaths.length > 0 || (web.denied + web.challenged > 0 && config?.events?.record_requests === false)) && (
+        <SectionCard
+          title="Challenged & blocked paths"
+          description="Paths where Aegis challenged or blocked requests. Likely human-impact stops float to the top; click any row to inspect."
+          data-testid="top-paths-card"
+          flush
+        >
+          {topPaths.length === 0 ? (
+            <EmptyState
+              title="Request paths are not being recorded"
+              description="Turn on Record request details under Event history settings to see which paths are being challenged or blocked."
+            />
+          ) : (
+            <div className="aegis-table-wrap">
+              <Table highlightOnHover>
+                <Table.Thead>
+                  <Table.Tr>
+                    <Table.Th>Path</Table.Th>
+                    <Table.Th>Top reason</Table.Th>
+                    <Table.Th w={96} ta="right">Allowed</Table.Th>
+                    <Table.Th w={110} ta="right">Stopped</Table.Th>
+                  </Table.Tr>
+                </Table.Thead>
+                <Table.Tbody>
+                  {topPaths.map((p) => {
+                    const stopped = p.blocked + p.challenged;
+                    const humanRisk = p.human_risk_hits ?? 0;
+                    return (
+                      <Table.Tr
+                        key={p.path}
+                        className="aegis-clickable-row"
+                        data-testid="top-path-row"
+                        onClick={() => drillEvents({ path: p.path, outcome: 'stopped' })}
+                      >
+                        <Table.Td>
+                          <Group gap={6} wrap="nowrap">
+                            <Code fw={600}>{p.path}</Code>
+                            {humanRisk > 0 && (
+                              <Tooltip
+                                label={`${humanRisk.toLocaleString()} residential/browser stop(s) without hard bot proof — click to check for false positives.`}
+                                withArrow
+                              >
+                                <Badge size="xs" variant="light" color="yellow" tt="none" data-testid="path-fp-badge">
+                                  Check FP ({humanRisk.toLocaleString()})
+                                </Badge>
+                              </Tooltip>
+                            )}
+                          </Group>
+                        </Table.Td>
+                        <Table.Td>
+                          {p.top_reason ? (
+                            <Badge size="xs" variant="default" tt="none" ff="monospace">
+                              {p.top_reason}
+                            </Badge>
+                          ) : (
+                            <Text size="xs" c="dimmed">-</Text>
+                          )}
+                        </Table.Td>
+                        <Table.Td ta="right">
+                          <Text size="xs" c="dimmed" ff="monospace">
+                            {p.allowed.toLocaleString()}
+                          </Text>
+                        </Table.Td>
+                        <Table.Td ta="right">
+                          <Tooltip label={`${p.challenged.toLocaleString()} challenged · ${p.blocked.toLocaleString()} blocked`} withArrow>
+                            <Text size="xs" fw={600} ff="monospace">
+                              {stopped.toLocaleString()}
+                            </Text>
+                          </Tooltip>
+                        </Table.Td>
+                      </Table.Tr>
+                    );
+                  })}
+                </Table.Tbody>
+              </Table>
+            </div>
+          )}
+        </SectionCard>
+      )}
 
       {/* Network Intelligence Row */}
       <Grid gutter="md">

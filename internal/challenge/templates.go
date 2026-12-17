@@ -113,10 +113,14 @@ func compilePage(kind engine.Action, name string, raw []byte) (page, error) {
 		return page{}, err
 	}
 	sampleA := map[string]any{"VerifyURL": "/.well-known/aegis/verify-a", "Token": "tok-sample-a", "Nonce": "nonce-sample-a", "Difficulty": 16931, "Host": "a.example.com",
-		"Name": "Site A", "Logo": template.URL("data:image/png;base64,c2FtcGxlLWE="), "Footer": true,
+		"Name": "Site A", "Logo": template.URL("data:image/png;base64,c2FtcGxlLWE="), "Footer": true, "ShowBadge": true,
+		"ProductName": "Aegis", "ProductTagline": "open-source bot protection", "ProductURL": template.URL("https://github.com/doppelops/aegis"),
+		"AccentColor": template.CSS("#13917f"), "NoticeText": "Notice A", "NoticeURL": template.URL("https://example.com/status"),
 		"Alg": "pow-argon2id", "Argon2MemKiB": 4099, "Argon2Time": 3, "Argon2Parallelism": 2, "WasmFallback": "sha256", "FallbackDifficulty": 19, "WasmURL": "/aegis/pow.a.wasm", "HoldMS": 2000}
 	sampleB := map[string]any{"VerifyURL": "/.well-known/aegis/verify-b", "Token": "tok-sample-b", "Nonce": "nonce-sample-b", "Difficulty": 20947, "Host": "b.example.com",
-		"Name": "b.example.com", "Logo": template.URL(""), "Footer": false,
+		"Name": "b.example.com", "Logo": template.URL(""), "Footer": false, "ShowBadge": false,
+		"ProductName": "Brand B", "ProductTagline": "", "ProductURL": template.URL("https://example.org"),
+		"AccentColor": template.CSS(""), "NoticeText": "", "NoticeURL": template.URL(""),
 		"Alg": "pow-sha256", "Argon2MemKiB": 0, "Argon2Time": 0, "Argon2Parallelism": 0, "WasmFallback": "", "FallbackDifficulty": 0, "WasmURL": "/aegis/pow.b.wasm", "HoldMS": 0}
 	outA, err := renderAndCheck(tmpl, kind, sampleA)
 	if err != nil {

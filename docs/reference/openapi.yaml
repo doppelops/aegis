@@ -371,6 +371,19 @@ components:
           type: string
         datacenter:
           type: boolean
+        entity_id:
+          description: 'Who the request came from: <kind>:<name>, e.g. crawler:applebot or visitor:203.0.113.9'
+          type: string
+        entity_kind:
+          enum:
+            - crawler
+            - agent
+            - cluster
+            - visitor
+          type: string
+        entity_label:
+          description: A name for people, e.g. Applebot
+          type: string
         header_fp:
           description: Optional HTTP header-shape fingerprint populated by a registered enricher
           type: string
@@ -706,8 +719,11 @@ components:
     PutDecisionRequest:
       properties:
         action:
+          description: deny (default), pow (challenge) or allow; allow only on ip, prefix, asn or header_fp, and automated decisions deny only
           enum:
             - deny
+            - pow
+            - allow
           type: string
         automated:
           type: boolean
@@ -721,6 +737,9 @@ components:
             - prefix
             - asn
             - ja4
+            - header_fp
+            - ua
+            - country
           type: string
         ttl:
           type: string
@@ -1115,6 +1134,9 @@ paths:
               - prefix
               - asn
               - ja4
+              - header_fp
+              - ua
+              - country
             type: string
         - in: query
           name: key
@@ -1312,6 +1334,18 @@ paths:
           schema:
             maxLength: 64
             type: string
+        - description: 'Who the events came from, as Event entity_id: <kind>:<name> with kind crawler, agent, cluster or visitor (e.g. crawler:applebot, visitor:203.0.113.9, visitor:2001:db8::/56)'
+          in: query
+          name: entity
+          schema:
+            maxLength: 96
+            type: string
+        - description: Request path or prefix starting with / (e.g. /sign-in, /fare-trends/*, or / for exact root)
+          in: query
+          name: path
+          schema:
+            maxLength: 256
+            type: string
         - in: query
           name: stream
           schema:
@@ -1340,7 +1374,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
-          description: Invalid limit, time, kind, datacenter, outcome, tag, ip or header_fp
+          description: Invalid limit, time, kind, datacenter, outcome, tag, ip, header_fp, entity or path
         "401":
           content:
             application/json:
@@ -1353,7 +1387,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
           description: SSE subscriber cap reached or event history unavailable
-      summary: Recent lifecycle events, a time range from events.history (since, until, kind, host, datacenter, outcome, tag, ip, header_fp), or an SSE stream (?stream=1)
+      summary: Recent lifecycle events, a time range from events.history (since, until, kind, host, datacenter, outcome, tag, ip, header_fp, entity, path), or an SSE stream (?stream=1)
     post:
       requestBody:
         content:
@@ -1661,6 +1695,10 @@ paths:
                     items:
                       type: object
                     type: array
+                  top_paths:
+                    items:
+                      type: object
+                    type: array
                   truncated:
                     type: boolean
                   until:
@@ -1678,9 +1716,10 @@ paths:
                   - top_asns
                   - top_countries
                   - top_hosts
+                  - top_paths
                   - timeline
                 type: object
-          description: 'Totals, defense layers, top networks, countries and sites, and a timeline. truncated: more than 50,000 events matched, so breakdowns cover the newest'
+          description: 'Totals, defense layers, top networks, countries, sites and paths, and a timeline. truncated: more than 50,000 events matched, so breakdowns cover the newest'
         "400":
           content:
             application/json:

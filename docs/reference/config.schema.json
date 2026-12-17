@@ -175,8 +175,16 @@
           "additionalProperties": false,
           "description": "Name, logo and footer shown on the challenge page.",
           "properties": {
+            "attribution": {
+              "description": "How product attribution appears on challenge and block pages: badge (default, prominent), footer (subtle line), or none (hidden).",
+              "type": "string"
+            },
+            "block_page": {
+              "description": "Serve a styled HTML page for browser (Accept: text/html) 403/429 blocks; non-browsers keep plain text or JSON (default true).",
+              "type": "boolean"
+            },
             "hide_footer": {
-              "description": "Hide the 'Protected by Aegis' line at the foot of the challenge page.",
+              "description": "Hide product attribution on challenge and block pages (backwards-compatible alias for attribution: none).",
               "type": "boolean"
             },
             "logo_file": {
@@ -184,8 +192,12 @@
               "type": "string"
             },
             "name": {
-              "description": "Name shown on the challenge page in place of the hostname (a route's display_name wins). At most 64 characters.",
+              "description": "Name shown on challenge and block pages in place of the hostname (a route's display_name wins). At most 64 characters.",
               "type": "string"
+            },
+            "response_header": {
+              "description": "Include the version-free protection response header (X-Protected-By) on challenge and block responses (default true).",
+              "type": "boolean"
             }
           },
           "type": "object"
@@ -704,7 +716,7 @@
                 "type": "string"
               },
               "presets": {
-                "description": "Optional built-in starter policy presets expanded after explicit rules (public-discovery, link-previews, common-probes, ai-scrapers, ai-training, agent-endpoints, datacenter-challenge).",
+                "description": "Optional built-in starter policy presets expanded after explicit rules (public-discovery, link-previews, common-probes, ai-scrapers, ai-training, agent-endpoints, datacenter-challenge, datacenter-deny).",
                 "items": {
                   "type": "string"
                 },
@@ -777,6 +789,40 @@
           },
           "description": "Named policy profiles referenced by routes.",
           "type": "object"
+        }
+      },
+      "type": "object"
+    },
+    "poppy": {
+      "additionalProperties": false,
+      "description": "Personal Agent Protocol 1.0 (Poppy) Poppy-Session checks for the agents you allow (their keys read off the hot path).",
+      "properties": {
+        "allow_verified": {
+          "description": "Let a request with a valid session skip challenges; bans still apply. Default false (only tagged poppy:verified).",
+          "type": "boolean"
+        },
+        "allowed_clients": {
+          "description": "Agents' client_id URLs (https) whose sessions are checked; their metadata and keys are read off the hot path from public https addresses, without redirects. A session from any other agent is only tagged poppy:unchecked.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "audience": {
+          "description": "This site's identifier a session must name (aud). Default https://\u003crequest host\u003e (with the port when not 443); set it to your issuer if the site runs a Poppy issuer.",
+          "type": "string"
+        },
+        "enabled": {
+          "description": "Check Poppy-Session headers (default false). Requests without one are never touched.",
+          "type": "boolean"
+        },
+        "invalid_score": {
+          "description": "Score added to a request whose session is forged or broken [0,100] (default 45; 0 only tags it poppy:invalid).",
+          "type": "integer"
+        },
+        "max_age": {
+          "description": "How far a session's iat may be from now [5s,10m] (default 60s).",
+          "type": "string"
         }
       },
       "type": "object"
@@ -1303,7 +1349,7 @@
           "type": "string"
         },
         "skip_datacenter_challenge": {
-          "description": "Let verified signed agents skip the datacenter-challenge preset (adds the web_bot_auth:skip_datacenter tag to verified agents). Default false.",
+          "description": "Let verified signed agents skip the datacenter-challenge and datacenter-deny presets (adds the web_bot_auth:skip_datacenter tag to verified agents). Default false.",
           "type": "boolean"
         }
       },

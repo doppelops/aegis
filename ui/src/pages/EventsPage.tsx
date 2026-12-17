@@ -44,11 +44,12 @@ import {
   formatBytes,
 } from '../api/client';
 import { DataTable } from '../components/DataTable';
-import { RowContextMenu, RuleActionsMenu } from '../components/RuleActionsMenu';
-import type { ThrottleTarget } from '../utils/ruleActions';
+import { DecisionRequest, RowContextMenu, RuleActionsMenu } from '../components/RuleActionsMenu';
+import { eventSubject, type ThrottleTarget } from '../utils/ruleActions';
 import type { RuleDraft } from '../utils/ruleBuilder';
 import { OUTCOME_OPTIONS, OutcomeFilter, matchesOutcome } from '../utils/outcome';
 import { ipInFilter, parseIPOrCIDR } from '../utils/ipFilter';
+import { parsePathQuery, pathMatchesFilter } from '../utils/pathFilter';
 import { parseUserAgent } from '../utils/userAgent';
 import { EVENT_COLUMN_GROUPS, buildEventColumns, reasonBadge } from './eventsColumns';
 import {
@@ -60,6 +61,8 @@ import { EventCountsChart } from '../components/EventCountsChart';
 import { PageHeader } from '../components/PageHeader';
 import { EmptyState, GroupHeading, KeyValueList, SectionCard, StatusBadge } from '../components/ui';
 import { trafficMeta } from '../utils/traffic';
+import { EventRow, EventsView, eventRowGroup, groupByEntity, isRoutineAllow } from '../utils/eventGroups';
+import { useLocalStorage } from '@mantine/hooks';
 
 /** A filter the Overview cards open the Events page with. */
 export interface EventsPreset {
@@ -74,6 +77,10 @@ export interface EventsPreset {
   ip?: string;
   /** Filter to events whose HTTP header-shape fingerprint starts with this prefix. */
   headerFP?: string;
+  /** Filter to one entity (crawler:applebot, visitor:203.0.113.9, ...). */
+  entity?: string;
+  /** Filter to events matching this request path or prefix (e.g. "/sign-in" or "/fare-trends/*"). */
+  path?: string;
 }
 
 interface Props {
@@ -91,6 +98,7 @@ interface Props {
   onClear: () => void;
   canWrite: boolean;
   onQuickBan: (key: string, ttl?: string, scope?: 'ip' | 'prefix') => void;
+  onDecide: (d: DecisionRequest) => void;
   onRuleAction: (draft: RuleDraft, route?: string) => void;
   onThrottle?: (target: ThrottleTarget) => void;
   onTestRequest: (prefill: Partial<ExplainRequest>) => void;
@@ -206,6 +214,7 @@ export function EventsPage({
   onClear,
   canWrite,
   onQuickBan,
+  onDecide,
   onRuleAction,
   onThrottle,
   onTestRequest,
@@ -230,6 +239,17 @@ export function EventsPage({
   const [tagFilter, setTagFilter] = useState('');
   const [ipFilter, setIpFilter] = useState('');
   const [headerFPFilter, setHeaderFPFilter] = useState('');
+  const [entityFilter, setEntityFilter] = useState('');
+  const [pathFilter, setPathFilter] = useState('');
+  const [view, setView] = useLocalStorage<EventsView>({ key: 'aegis.events.view', defaultValue: 'flat' });
+  const [hideRoutine, setHideRoutine] = useLocalStorage<boolean>({ key: 'aegis.events.hide-allow-rules', defaultValue: false });
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
+  const toggleGroup = (key: string) =>
+    setExpanded((cur) => {
+      const next = new Set(cur);
+      if (!next.delete(key)) next.add(key);
+      return next;
+    });
 
   const queryIP = useMemo(() => parseIPOrCIDR(query) ?? '', [query]);
   const [debouncedQueryIP, setDebouncedQueryIP] = useState('');
@@ -239,9 +259,17 @@ export function EventsPage({
   }, [queryIP]);
   const effectiveIPFilter = ipFilter.trim() || debouncedQueryIP;
 
+  const queryPath = useMemo(() => (queryIP ? '' : parsePathQuery(query) ?? ''), [query, queryIP]);
+  const [debouncedQueryPath, setDebouncedQueryPath] = useState('');
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedQueryPath(queryPath), 250);
+    return () => window.clearTimeout(timer);
+  }, [queryPath]);
+  const effectivePathFilter = pathFilter.trim() || debouncedQueryPath;
+
   useEffect(() => {
     if (!initialPreset) return;
-    const { query: q, outcome, datacenter, range, tag, ip, headerFP } = initialPreset;
+    const { query: q, outcome, datacenter, range, tag, ip, headerFP, entity, path } = initialPreset;
     if (range) {
       setRangePreset(range);
       setCustomRangeError(null);
@@ -258,6 +286,8 @@ export function EventsPage({
     setTagFilter(tag ?? '');
     setIpFilter(ip ?? '');
     setHeaderFPFilter(headerFP ?? '');
+    setEntityFilter(entity ?? '');
+    setPathFilter(path ?? '');
     onConsumeInitialPreset?.();
   }, [initialPreset, onConsumeInitialPreset]);
 
@@ -370,6 +400,8 @@ export function EventsPage({
       tag: tagFilter || undefined,
       ip: effectiveIPFilter || undefined,
       header_fp: headerFPFilter || undefined,
+      entity: entityFilter || undefined,
+      path: effectivePathFilter || undefined,
     };
 
     Promise.allSettled([
@@ -405,7 +437,7 @@ export function EventsPage({
       active = false;
       controller.abort();
     };
-  }, [isLive, rangePreset, appliedCustom, hostFilter, kindFilters, outcomeFilter, datacenterOnly, tagFilter, effectiveIPFilter, headerFPFilter, refreshTick]);
+  }, [isLive, rangePreset, appliedCustom, hostFilter, kindFilters, outcomeFilter, datacenterOnly, tagFilter, effectiveIPFilter, headerFPFilter, entityFilter, effectivePathFilter, refreshTick]);
 
   const handleRangeChange = (next: RangePreset) => {
     setRangePreset(next);
@@ -465,6 +497,8 @@ export function EventsPage({
         tag: tagFilter || undefined,
         ip: effectiveIPFilter || undefined,
         header_fp: headerFPFilter || undefined,
+        entity: entityFilter || undefined,
+        path: effectivePathFilter || undefined,
         limit: PAGE_SIZE,
       });
       const olderBatch = (res.events ?? []).slice().reverse();
@@ -530,6 +564,7 @@ export function EventsPage({
     const targetTag = tagFilter.trim().toLowerCase();
     const targetIP = ipFilter.trim();
     const targetFP = headerFPFilter.trim().toLowerCase();
+    const targetPath = pathFilter.trim();
     const kindSet = kindFilters.length > 0 ? new Set(kindFilters) : null;
 
     return sourceEvents.filter((ev) => {
@@ -541,12 +576,21 @@ export function EventsPage({
       if (isLive && targetTag && !(ev.tags ?? []).some((t) => t.toLowerCase().startsWith(targetTag))) return false;
       if (isLive && targetIP && !ipInFilter(ev.client_ip, targetIP)) return false;
       if (isLive && targetFP && !(ev.header_fp ?? '').toLowerCase().startsWith(targetFP)) return false;
+      if (isLive && entityFilter && ev.entity_id !== entityFilter) return false;
+      if (isLive && targetPath && !pathMatchesFilter(ev.path, targetPath)) return false;
+      if (hideRoutine && isRoutineAllow(ev)) return false;
       if (!q) return true;
       if (queryIP) {
         // In History mode, once debouncedQueryIP matches queryIP (and no separate ipFilter overrides it),
         // the server already ran ?ip= across the full window; still verify CIDR in Live mode or mid-debounce.
         if (!isLive && !targetIP && debouncedQueryIP === queryIP) return true;
         return ipInFilter(ev.client_ip, queryIP);
+      }
+      if (queryPath) {
+        // In History mode, once debouncedQueryPath matches queryPath (and no separate pathFilter overrides it),
+        // the server already ran ?path= across the full window; still match in Live mode or mid-debounce.
+        if (!isLive && !targetPath && debouncedQueryPath === queryPath) return true;
+        return pathMatchesFilter(ev.path, queryPath);
       }
       if (q.startsWith('country:')) {
         const want = q.slice('country:'.length).trim();
@@ -555,6 +599,10 @@ export function EventsPage({
       if (q.startsWith('tag:')) {
         const want = q.slice('tag:'.length).trim();
         return want !== '' && (ev.tags ?? []).some((t) => t.toLowerCase().includes(want));
+      }
+      if (q.startsWith('asn:')) {
+        const want = q.slice('asn:'.length).trim().replace(/^as/, '');
+        return want !== '' && String(ev.asn ?? '') === want;
       }
       if (q.startsWith('header_fp:')) {
         const want = q.slice('header_fp:'.length).trim();
@@ -582,9 +630,9 @@ export function EventsPage({
         (q.length >= 4 && ev.kind.toLowerCase().includes(q))
       );
     });
-  }, [sourceEvents, routeFilter, isLive, hostFilter, kindFilters, datacenterOnly, outcomeFilter, tagFilter, ipFilter, headerFPFilter, query, queryIP, debouncedQueryIP]);
+  }, [sourceEvents, routeFilter, isLive, hostFilter, kindFilters, datacenterOnly, outcomeFilter, tagFilter, ipFilter, headerFPFilter, entityFilter, pathFilter, hideRoutine, query, queryIP, debouncedQueryIP, queryPath, debouncedQueryPath]);
 
-  const hasActiveFilters = Boolean(query.trim() || hostFilter || routeFilter !== 'all' || kindFilters.length > 0 || outcomeFilter !== 'all' || datacenterOnly || tagFilter || ipFilter || headerFPFilter);
+  const hasActiveFilters = Boolean(query.trim() || hostFilter || routeFilter !== 'all' || kindFilters.length > 0 || outcomeFilter !== 'all' || datacenterOnly || tagFilter || ipFilter || headerFPFilter || entityFilter || pathFilter);
   const clearAllFilters = () => {
     setQuery('');
     setHostFilter(null);
@@ -595,6 +643,8 @@ export function EventsPage({
     setTagFilter('');
     setIpFilter('');
     setHeaderFPFilter('');
+    setEntityFilter('');
+    setPathFilter('');
   };
 
   const showDateInTable = useMemo(() => {
@@ -604,9 +654,11 @@ export function EventsPage({
   }, [isLive, rangePreset, filtered]);
 
   const visibleRows = isLive ? filtered.slice(0, 200) : filtered;
+  const gridRows = useMemo<EventRow[]>(() => (view === 'entity' ? groupByEntity(visibleRows, expanded) : visibleRows), [view, visibleRows, expanded]);
+  const routineHidden = useMemo(() => (hideRoutine ? sourceEvents.filter(isRoutineAllow).length : 0), [hideRoutine, sourceEvents]);
   const columns = useMemo(
-    () => buildEventColumns({ showDate: showDateInTable, catchAllRoutes, canWrite, onQuickBan, onRule: onRuleAction, onThrottle }),
-    [showDateInTable, catchAllRoutes, canWrite, onQuickBan, onRuleAction, onThrottle],
+    () => buildEventColumns({ showDate: showDateInTable, catchAllRoutes, canWrite, onQuickBan, onDecide, onRule: onRuleAction, onThrottle }),
+    [showDateInTable, catchAllRoutes, canWrite, onQuickBan, onDecide, onRuleAction, onThrottle],
   );
 
   return (
@@ -687,7 +739,7 @@ export function EventsPage({
             <TextInput
               size="xs"
               className="aegis-filter-search"
-              placeholder="Search IP or CIDR (/56, /64, /24), ASN, org, tag, User-Agent, JA4, or reason..."
+              placeholder="Search IP, CIDR (/56, /24), path (/sign-in), ASN, tag, User-Agent, or reason..."
               leftSection={<IconSearch size={14} />}
               value={query}
               onChange={(e) => setQuery(e.currentTarget.value)}
@@ -745,10 +797,11 @@ export function EventsPage({
           ) : (
             <DataTable
               id="events"
-              data={visibleRows}
+              data={gridRows}
               columns={columns}
-              getRowId={(ev) => String(ev._seq ?? eventDedupKey(ev))}
-              onRowClick={setSelectedEvent}
+              getRowId={(ev) => (ev._group ? `group:${ev._group.key}` : `${ev._parent ? 'in:' : ''}${ev._seq ?? eventDedupKey(ev)}`)}
+              onRowClick={(ev) => (ev._group ? toggleGroup(ev._group.key) : setSelectedEvent(ev))}
+              rowGroup={view === 'entity' ? eventRowGroup : undefined}
               onRowContextMenu={(ev, me) => setCtxMenu({ x: me.clientX, y: me.clientY, event: ev })}
               groupOrder={EVENT_COLUMN_GROUPS}
               height="clamp(520px, calc(100vh - 300px), 840px)"
@@ -796,6 +849,26 @@ export function EventsPage({
                   <Chip size="xs" variant="light" checked={datacenterOnly} onChange={setDatacenterOnly}>
                     Datacenter only
                   </Chip>
+                  <SegmentedControl
+                    size="xs"
+                    aria-label="Rows"
+                    value={view}
+                    onChange={(v) => setView(v as EventsView)}
+                    data={[
+                      { value: 'flat', label: 'Flat' },
+                      { value: 'entity', label: 'By entity' },
+                    ]}
+                  />
+                  <Tooltip
+                    withArrow
+                    multiline
+                    w={280}
+                    label="Hides requests an Allow rule let through (reason policy:<rule>, such as an analytics endpoint) that nothing flagged. Blocks, challenges and flagged requests always show."
+                  >
+                    <Chip size="xs" variant="light" checked={hideRoutine} onChange={setHideRoutine}>
+                      Hide allow-rule traffic
+                    </Chip>
+                  </Tooltip>
                   {tagFilter && (
                     <Badge
                       size="sm"
@@ -845,6 +918,39 @@ export function EventsPage({
                       Header FP: {headerFPFilter}
                     </Badge>
                   )}
+                  {entityFilter && (
+                    <Badge
+                      size="sm"
+                      variant="light"
+                      color="grape"
+                      tt="none"
+                      data-testid="active-entity-filter"
+                      rightSection={
+                        <ActionIcon size={14} variant="transparent" color="grape" onClick={() => setEntityFilter('')} aria-label="Clear entity filter">
+                          <IconX size={11} />
+                        </ActionIcon>
+                      }
+                    >
+                      Entity: {entityFilter}
+                    </Badge>
+                  )}
+                  {pathFilter && (
+                    <Badge
+                      size="sm"
+                      variant="light"
+                      color="teal"
+                      tt="none"
+                      ff="monospace"
+                      data-testid="active-path-filter"
+                      rightSection={
+                        <ActionIcon size={14} variant="transparent" color="teal" onClick={() => setPathFilter('')} aria-label="Clear path filter">
+                          <IconX size={11} />
+                        </ActionIcon>
+                      }
+                    >
+                      Path: {pathFilter}
+                    </Badge>
+                  )}
                   <Button
                     variant="subtle"
                     color="gray"
@@ -856,7 +962,8 @@ export function EventsPage({
                     CSV
                   </Button>
                   <Text size="xs" c="dimmed">
-                    {visibleRows.length} shown{paused && isLive ? ' · paused' : ''}
+                    {visibleRows.length} shown{routineHidden > 0 ? ` · ${routineHidden} allow-rule hidden` : ''}
+                    {paused && isLive ? ' · paused' : ''}
                   </Text>
                 </>
               }
@@ -947,11 +1054,25 @@ export function EventsPage({
                 </div>
                 {selectedEvent.path && (
                   <div className="aegis-kv-full">
-                    <Text size="xs" c="dimmed">Request</Text>
-                    <Code className="aegis-code-wrap">
-                      {selectedEvent.method ? `${selectedEvent.method} ` : ''}
-                      {selectedEvent.path}
-                    </Code>
+                    <Text size="xs" c="dimmed">Request (click path to filter)</Text>
+                    <Group gap={6} wrap="wrap" align="center" mt={2}>
+                      {selectedEvent.method && <Code>{selectedEvent.method}</Code>}
+                      <Tooltip label={`Filter events by ${selectedEvent.path}`} withArrow>
+                        <Badge
+                          size="xs"
+                          variant="default"
+                          tt="none"
+                          ff="monospace"
+                          style={{ cursor: 'pointer' }}
+                          onClick={() => {
+                            setPathFilter(selectedEvent.path!);
+                            setSelectedEvent(null);
+                          }}
+                        >
+                          {selectedEvent.path}
+                        </Badge>
+                      </Tooltip>
+                    </Group>
                   </div>
                 )}
                 {selectedEvent.user_agent && (
@@ -1170,21 +1291,16 @@ export function EventsPage({
               )}
               <RuleActionsMenu
                 asButton
-                ip={selectedEvent.client_ip}
-                prefix={selectedEvent.prefix}
-                asn={selectedEvent.asn}
-                userAgent={selectedEvent.user_agent}
-                path={selectedEvent.path}
-                verifiedCaller={selectedEvent.verified_caller}
+                {...eventSubject(selectedEvent)}
                 disabled={!canWrite}
                 onRule={(d) => {
                   const route = selectedEvent.route;
                   setSelectedEvent(null);
                   onRuleAction(d, route);
                 }}
-                onQuickBan={(key, ttl, scope) => {
+                onDecide={(d) => {
                   setSelectedEvent(null);
-                  onQuickBan(key, ttl, scope);
+                  onDecide(d);
                 }}
                 onThrottle={
                   onThrottle
@@ -1270,14 +1386,7 @@ export function EventsPage({
         <RowContextMenu
           x={ctxMenu.x}
           y={ctxMenu.y}
-          subject={{
-            ip: ctxMenu.event.client_ip,
-            prefix: ctxMenu.event.prefix,
-            asn: ctxMenu.event.asn,
-            userAgent: ctxMenu.event.user_agent,
-            path: ctxMenu.event.path,
-            verifiedCaller: ctxMenu.event.verified_caller,
-          }}
+          subject={eventSubject(ctxMenu.event)}
           canWrite={canWrite}
           onClose={() => setCtxMenu(null)}
           onInspect={() => setSelectedEvent(ctxMenu.event)}
@@ -1295,11 +1404,14 @@ export function EventsPage({
               : undefined
           }
           onRule={(d) => onRuleAction(d, ctxMenu.event.route)}
-          onQuickBan={onQuickBan}
+          onDecide={onDecide}
           onThrottle={onThrottle}
           onFilterHost={ctxMenu.event.host ? () => setHostFilter(ctxMenu.event.host!) : undefined}
           onFilterIP={ctxMenu.event.client_ip ? () => setIpFilter(ctxMenu.event.client_ip!) : undefined}
           onFilterPrefix={ctxMenu.event.prefix ? () => setIpFilter(ctxMenu.event.prefix!) : undefined}
+          onFilterHeaderFP={ctxMenu.event.header_fp ? () => setHeaderFPFilter(ctxMenu.event.header_fp!) : undefined}
+          onFilterASN={ctxMenu.event.asn ? () => setQuery(`asn:${ctxMenu.event.asn}`) : undefined}
+          onFilterEntity={ctxMenu.event.entity_id ? () => setEntityFilter(ctxMenu.event.entity_id!) : undefined}
           hostLabel={ctxMenu.event.host}
         />
       )}

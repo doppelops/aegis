@@ -28,7 +28,13 @@ type EventQuery struct {
 	// HeaderFP keeps only events whose HTTP header-shape fingerprint starts with this prefix
 	// (case-insensitive; empty = all).
 	HeaderFP string
-	Limit    int
+	// EntityID keeps only events from this entity (exact, Event.EntityID; empty = all).
+	EntityID string
+	// Path keeps only events whose request path matches this path or prefix (empty = all).
+	// "/" matches only the root path; a trailing "*" (e.g. "/fare-trends/*") or "/" matches any
+	// path under that prefix; otherwise "/foo" matches "/foo" and "/foo/...".
+	Path  string
+	Limit int
 }
 
 // Outcome groups event kinds by what happened to the visitor.
@@ -128,10 +134,38 @@ func (q EventQuery) Matches(ev Event) bool {
 	if q.Tag != "" && !eventHasTagPrefix(ev.Tags, q.Tag) {
 		return false
 	}
+	if q.Path != "" && !eventMatchesPath(ev.Path, q.Path) {
+		return false
+	}
 	return q.Host == "" || strings.EqualFold(q.Host, ev.Host)
 }
 
+func eventMatchesPath(evPath, filter string) bool {
+	if evPath == "" {
+		return false
+	}
+	if filter == "/" {
+		return evPath == "/"
+	}
+	if prefix, ok := strings.CutSuffix(filter, "*"); ok {
+		if prefix == "/" {
+			return strings.HasPrefix(evPath, "/")
+		}
+		if base, slash := strings.CutSuffix(prefix, "/"); slash {
+			return evPath == base || strings.HasPrefix(evPath, prefix)
+		}
+		return strings.HasPrefix(evPath, prefix)
+	}
+	if strings.HasSuffix(filter, "/") {
+		return strings.HasPrefix(evPath, filter)
+	}
+	return evPath == filter || strings.HasPrefix(evPath, filter+"/")
+}
+
 func (q EventQuery) matchesClient(ev Event) bool {
+	if q.EntityID != "" && ev.EntityID != q.EntityID {
+		return false
+	}
 	if q.Datacenter && !ev.Datacenter {
 		return false
 	}

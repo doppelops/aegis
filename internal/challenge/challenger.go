@@ -148,8 +148,9 @@ type Challenger struct {
 	metrics  *telemetry.Metrics
 	cfg      atomic.Pointer[config.ChallengeConfig]
 	redirect atomic.Pointer[redirectConfig]
-	pages    atomic.Pointer[pageSet]
-	brand    atomic.Pointer[branding]
+	pages          atomic.Pointer[pageSet]
+	brand          atomic.Pointer[branding]
+	brandResolvers atomic.Pointer[[]engine.BrandingResolver]
 	// heavy holds one slot per heavy proof-of-work check allowed to run at once.
 	heavy   atomic.Pointer[chan struct{}]
 	limiter verifyLimiter
@@ -160,7 +161,7 @@ type Challenger struct {
 // NewChallenger wires a Challenger around codec's keys (and clock) and the /verify spent-nonce cache.
 func NewChallenger(codec *HS256Codec, nonces *NonceCache, metrics *telemetry.Metrics, cfg config.ChallengeConfig) *Challenger {
 	c := &Challenger{codec: codec, nonces: nonces, unproven: newForgettingNonceCache(codec.clock), metrics: metrics}
-	c.brand.Store(&branding{})
+	c.brand.Store(defaultBranding())
 	c.SetConfig(cfg)
 	c.redirect.Store(&redirectConfig{})
 	c.pages.Store(&defaultPages)
@@ -208,7 +209,12 @@ func (c *Challenger) CheckPass(w http.ResponseWriter, r *http.Request, meta engi
 func (c *Challenger) Challenge(w http.ResponseWriter, r *http.Request, meta engine.RequestMeta, dec engine.Decision) (int, bool) {
 	cfg := c.cfg.Load()
 	pg, ok := (*c.pages.Load())[dec.Action]
+	host := siteName("", r.Host)
+	pb := c.resolveBranding(meta.Route, host)
 	if !strings.Contains(r.Header.Get("Accept"), "text/html") {
+		if cfg.NonBrowserAction != "allow" {
+			writeBrandHeader(w, pb)
+		}
 		return writeNonBrowser(w, cfg.NonBrowserAction), false
 	}
 	w.Header().Set("Cache-Control", noStore)
@@ -217,11 +223,12 @@ func (c *Challenger) Challenge(w http.ResponseWriter, r *http.Request, meta engi
 		http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
 		return http.StatusServiceUnavailable, false
 	}
+	writeBrandHeader(w, pb)
 	w.Header().Set("Content-Security-Policy", pg.csp)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusForbidden)
-	_ = pg.tmpl.Execute(w, c.pageData(meta.Route, siteName("", r.Host), c.VerifyPath(), tok, p))
+	_ = pg.tmpl.Execute(w, c.pageData(pb, host, c.VerifyPath(), tok, p))
 	return http.StatusForbidden, true
 }
 

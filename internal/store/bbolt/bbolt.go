@@ -153,6 +153,11 @@ func (s *Store) DeleteDecision(ctx context.Context, scope engine.Scope, key stri
 	return nil
 }
 
+// MatchUserAgent serves ScopeUA decisions from the in-memory mirror (store.MemoryStore.MatchUserAgent).
+func (s *Store) MatchUserAgent(ua string) (engine.StoredDecision, bool) {
+	return s.mem.MatchUserAgent(ua)
+}
+
 // ListDecisions returns all active decisions from the in-memory mirror.
 func (s *Store) ListDecisions(ctx context.Context) ([]engine.StoredDecision, error) {
 	return s.mem.ListDecisions(ctx)

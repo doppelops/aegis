@@ -1,13 +1,17 @@
-import { Code, SegmentedControl, Stack, Text } from '@mantine/core';
+import { Alert, Code, SegmentedControl, Stack, Text } from '@mantine/core';
+import { IconAlertTriangle } from '@tabler/icons-react';
 import { AegisConfig } from '../../api/configTypes';
 import { SettingRow } from '../../components/ui';
 
-const PRESET = 'datacenter-challenge';
+const CHALLENGE_PRESET = 'datacenter-challenge';
+const DENY_PRESET = 'datacenter-deny';
+
+type DatacenterMode = 'score' | 'challenge' | 'deny';
 
 interface Props {
   draft: AegisConfig;
   onChange: (updater: (c: AegisConfig) => void) => void;
-  /** Names of allowed IP lists (verified crawlers and custom allow lists) that bypass datacenter challenges. */
+  /** Names of allowed IP lists (verified crawlers and custom allow lists) that bypass datacenter actions. */
   safelisted: string[];
 }
 
@@ -22,8 +26,14 @@ function profilesInUse(draft: AegisConfig): { profile: string; sites: string[] }
   return [...byProfile.entries()].map(([profile, sites]) => ({ profile, sites })).sort((a, b) => a.profile.localeCompare(b.profile));
 }
 
+function modeFor(presets: string[]): DatacenterMode {
+  if (presets.includes(DENY_PRESET)) return 'deny';
+  if (presets.includes(CHALLENGE_PRESET)) return 'challenge';
+  return 'score';
+}
+
 /**
- * Per-profile action for cloud/datacenter IP addresses: tag & score (+15) or challenge with Proof-of-Work.
+ * Per-profile action for cloud/datacenter IP addresses: tag & score (+15), challenge with Proof-of-Work, or block (403).
  */
 export function DatacenterAction({ draft, onChange, safelisted }: Props) {
   const wba = draft.web_bot_auth;
@@ -33,16 +43,21 @@ export function DatacenterAction({ draft, onChange, safelisted }: Props) {
     ...(signedBots.length > 0 ? [`verified signed bots (${signedBots.join(', ')})`] : []),
   ];
 
-  const setChallenge = (profile: string, challenge: boolean) => {
+  const setMode = (profile: string, mode: DatacenterMode) => {
     onChange((c) => {
       if (!c.policies) c.policies = { profiles: {} };
       if (!c.policies.profiles) c.policies.profiles = {};
       const prof = c.policies.profiles[profile] ?? { presets: [], rules: [] };
-      const cur = prof.presets ?? [];
-      prof.presets = challenge ? Array.from(new Set([...cur, PRESET])) : cur.filter((p) => p !== PRESET);
+      const cleaned = (prof.presets ?? []).filter((p) => p !== CHALLENGE_PRESET && p !== DENY_PRESET);
+      if (mode === 'challenge') cleaned.push(CHALLENGE_PRESET);
+      else if (mode === 'deny') cleaned.push(DENY_PRESET);
+      prof.presets = cleaned;
       c.policies.profiles[profile] = prof;
     });
   };
+
+  const profiles = profilesInUse(draft);
+  const anyDeny = profiles.some(({ profile }) => modeFor(draft.policies?.profiles?.[profile]?.presets ?? []) === 'deny');
 
   return (
     <Stack gap="xs">
@@ -51,17 +66,27 @@ export function DatacenterAction({ draft, onChange, safelisted }: Props) {
           Action for cloud &amp; datacenter IPs (per profile)
         </Text>
         <Text size="xs" c="dimmed" mt={2}>
-          Tag &amp; Score adds +15 points and labels events. Challenge (PoW) requires visitors from cloud networks to solve a browser check.
+          Tag &amp; Score adds +15 points and labels events. Challenge (PoW) asks cloud visitors for a browser check (recommended if real visitors use VPNs, privacy relays, or corporate proxies). Block (403) denies non-safelisted cloud IPs outright.
         </Text>
-        <Text size="xs" c="dimmed" mt={2}>
-          {stillAllowed.length > 0
-            ? `Always bypassed by: ${stillAllowed.join('; ')}.`
-            : 'No allowed bot lists are on yet, so search crawlers running in cloud networks will be challenged too.'}
-        </Text>
+        {stillAllowed.length > 0 ? (
+          <Text size="xs" c="dimmed" mt={2}>
+            Always bypassed by: {stillAllowed.join('; ')}.
+          </Text>
+        ) : anyDeny ? (
+          <Alert color="red" variant="light" mt="xs" p="xs" icon={<IconAlertTriangle size={16} />}>
+            <Text size="xs">
+              Block (403) will also refuse Google, Bing, and other search crawlers running in cloud networks: turn on the verified crawler lists above first.
+            </Text>
+          </Alert>
+        ) : (
+          <Text size="xs" c="dimmed" mt={2}>
+            No allowed bot lists are on yet, so search crawlers running in cloud networks will be affected too.
+          </Text>
+        )}
       </div>
       <div className="aegis-setting-list">
-        {profilesInUse(draft).map(({ profile, sites }) => {
-          const on = (draft.policies?.profiles?.[profile]?.presets ?? []).includes(PRESET);
+        {profiles.map(({ profile, sites }) => {
+          const mode = modeFor(draft.policies?.profiles?.[profile]?.presets ?? []);
           return (
             <SettingRow
               key={profile}
@@ -75,11 +100,12 @@ export function DatacenterAction({ draft, onChange, safelisted }: Props) {
                 <SegmentedControl
                   size="xs"
                   data-testid={`datacenter-action-${profile}`}
-                  value={on ? 'challenge' : 'score'}
-                  onChange={(v) => setChallenge(profile, v === 'challenge')}
+                  value={mode}
+                  onChange={(v) => setMode(profile, v as DatacenterMode)}
                   data={[
                     { value: 'score', label: 'Tag & Score (+15)' },
                     { value: 'challenge', label: 'Challenge (PoW)' },
+                    { value: 'deny', label: 'Block (403)' },
                   ]}
                 />
               }

@@ -25,7 +25,7 @@ func (c Config) Validate() error {
 	}
 	return firstErr(
 		c.validateServer(), c.validateRoutes(), c.validateIdentity(),
-		c.validateScoring(), c.validateChallenge(), c.validateStoreAndFeeds(), ValidateWebBotAuth(c.WebBotAuth), ValidateCloudflare(c.Cloudflare), ValidateEvents(c.Events), c.validateEventPaths(), ValidateAlerts(c.Alerts), c.validatePolicies(), c.Behavior.Validate(), c.validateBehaviorMode(), c.validateChallengeKeys(), c.Traps.Validate(), c.WAF.Validate(),
+		c.validateScoring(), c.validateChallenge(), c.validateStoreAndFeeds(), ValidateWebBotAuth(c.WebBotAuth), ValidatePoppy(c.Poppy), ValidateCloudflare(c.Cloudflare), ValidateEvents(c.Events), c.validateEventPaths(), ValidateAlerts(c.Alerts), c.validatePolicies(), c.Behavior.Validate(), c.validateBehaviorMode(), c.validateChallengeKeys(), c.Traps.Validate(), c.WAF.Validate(),
 	)
 }
 
@@ -369,10 +369,13 @@ func (s StepUpConfig) validate() error {
 	return oneOf("challenge.step_up.code", s.Code, append([]string{"off", "digits"}, engine.ChallengeSteps()...)...)
 }
 
-// validatePages checks the settings that shape the challenge page: template and logo paths and the name.
+// validatePages checks the settings that shape challenge and block pages: template and logo paths, name, and attribution mode.
 func (ch ChallengeConfig) validatePages() error {
 	if strings.ContainsRune(ch.TemplatesDir, 0) || strings.ContainsRune(ch.Branding.LogoFile, 0) {
 		return errors.New("config: challenge.templates_dir and challenge.branding.logo_file must not contain NUL bytes")
+	}
+	if err := oneOf("challenge.branding.attribution", ch.Branding.Attribution, "", "badge", "footer", "none"); err != nil {
+		return err
 	}
 	return validateDisplayName("challenge.branding.name", ch.Branding.Name)
 }
@@ -610,6 +613,35 @@ func ValidateWebBotAuth(w WebBotAuthConfig) error {
 		}
 	}
 	return nil
+}
+
+// maxPoppyClients bounds poppy.allowed_clients.
+const maxPoppyClients = 64
+
+// ValidatePoppy validates the Poppy settings: each allowed agent is an https client_id URL.
+func ValidatePoppy(p PoppyConfig) error {
+	switch {
+	case p.MaxAge.Duration() < 5*time.Second || p.MaxAge.Duration() > 10*time.Minute:
+		return fmt.Errorf("config: poppy.max_age must be in [5s,10m] (got %s)", p.MaxAge.Duration())
+	case p.InvalidScore < 0 || p.InvalidScore > 100:
+		return fmt.Errorf("config: poppy.invalid_score must be in [0,100] (got %d)", p.InvalidScore)
+	case len(p.AllowedClients) > maxPoppyClients:
+		return fmt.Errorf("config: poppy.allowed_clients: at most %d agents", maxPoppyClients)
+	case p.Audience != "" && (!httpsAddress(p.Audience) || strings.ContainsAny(p.Audience, "?") || strings.HasSuffix(p.Audience, "/")):
+		return fmt.Errorf("config: poppy.audience %q must be an https address with no query or trailing slash", p.Audience)
+	}
+	for i, c := range p.AllowedClients {
+		if !httpsAddress(c) {
+			return fmt.Errorf("config: poppy.allowed_clients[%d] %q must be an agent's client_id: an https address with no user name or fragment", i, c)
+		}
+	}
+	return nil
+}
+
+// httpsAddress reports an absolute https URL with a host and no user name or fragment.
+func httpsAddress(s string) bool {
+	u, err := url.Parse(s)
+	return err == nil && u.Scheme == "https" && u.Host != "" && u.User == nil && u.Fragment == "" && u.Opaque == "" && !strings.Contains(s, "#")
 }
 
 func validateWebBotAuthDir(d WebBotAuthDirectoryConfig) error {

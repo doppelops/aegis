@@ -36,6 +36,12 @@ func (check) Check(*http.Request, engine.RequestMeta, engine.VerifySubmission) e
 	return engine.VerifyCheckResult{}
 }
 
+type brander struct{}
+
+func (brander) ResolveBranding(_, _ string, base engine.PageBranding) engine.PageBranding {
+	return base
+}
+
 func reset(t *testing.T) {
 	t.Helper()
 	registry.Lock()
@@ -51,6 +57,7 @@ func TestBuildMakesPluginsInOrderAndClosesThemBackwards(t *testing.T) {
 	RegisterSignalProvider("a", func(Env) (provider, error) { return provider{"a", &log}, nil })
 	RegisterSignalProvider("b", func(Env) (both, error) { return both{provider{"b", &log}}, nil })
 	RegisterVerifyCheck("c", func(Env) (check, error) { return check{}, nil })
+	RegisterBrandingResolver("d", func(Env) (brander, error) { return brander{}, nil })
 	s, err := Build(Env{})
 	if err != nil {
 		t.Fatal(err)
@@ -58,8 +65,8 @@ func TestBuildMakesPluginsInOrderAndClosesThemBackwards(t *testing.T) {
 	if len(s.Providers) != 2 || s.Providers[0].Name() != "a" || s.Providers[1].Name() != "b" {
 		t.Fatalf("providers = %v", s.Providers)
 	}
-	if len(s.Recorders) != 1 || len(s.Checks) != 1 {
-		t.Fatalf("recorders %d checks %d, want the dual detector as a recorder and one check", len(s.Recorders), len(s.Checks))
+	if len(s.Recorders) != 1 || len(s.Checks) != 1 || len(s.Branding) != 1 {
+		t.Fatalf("recorders %d checks %d branding %d, want 1 each", len(s.Recorders), len(s.Checks), len(s.Branding))
 	}
 	if err := s.Close(); err != nil || !slices.Equal(log, []string{"close b", "close a"}) {
 		t.Fatalf("close = %v %v, want b then a", err, log)

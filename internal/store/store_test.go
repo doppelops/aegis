@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 
@@ -27,6 +28,10 @@ func TestNormalizeDecisionAndRejects(t *testing.T) {
 		{engine.ScopePrefix, "2001:DB8:ABCD::1/56", "2001:db8:abcd::/56"},
 		{engine.ScopeASN, "As064500", "64500"},
 		{engine.ScopeJA4, "T13D1516h2_8daaf6152771_b0da82dd1658", "t13d1516h2_8daaf6152771_b0da82dd1658"},
+		{engine.ScopeHeaderFP, "GE11NN14ZHCN_56092e7aaa7f", "ge11nn14zhcn_56092e7aaa7f"},
+		{engine.ScopeUA, " Applebot ", "applebot"},
+		{engine.ScopeUA, "Mozilla/5.0 (compatible; KakaoBot)", "mozilla/5.0 (compatible; kakaobot)"},
+		{engine.ScopeCountry, "cn", "CN"},
 	}
 	for _, tc := range okCases {
 		got, err := store.NormalizeDecision(engine.StoredDecision{Scope: tc.scope, Key: tc.in, Action: engine.ActionDeny})
@@ -46,7 +51,18 @@ func TestNormalizeDecisionAndRejects(t *testing.T) {
 		{Scope: engine.ScopeASN, Key: "ASas123", Action: engine.ActionDeny},
 		{Scope: engine.ScopeASN, Key: "ASnope", Action: engine.ActionDeny},
 		{Scope: engine.ScopeJA4, Key: "bad ja4!", Action: engine.ActionDeny},
-		{Scope: engine.ScopeIP, Key: "203.0.113.1", Action: engine.ActionAllow},
+		{Scope: engine.ScopeIP, Key: "203.0.113.1", Action: "challenge"},
+		{Scope: engine.ScopeIP, Key: "203.0.113.1", Action: engine.ActionPoW, Automated: true},
+		{Scope: engine.ScopeUA, Key: "Applebot", Action: engine.ActionAllow},
+		{Scope: engine.ScopeCountry, Key: "US", Action: engine.ActionAllow},
+		{Scope: engine.ScopeJA4, Key: "t13d_abc_123", Action: engine.ActionAllow},
+		{Scope: engine.ScopeUA, Key: "ab", Action: engine.ActionDeny},
+		{Scope: engine.ScopeUA, Key: strings.Repeat("a", 65), Action: engine.ActionDeny},
+		{Scope: engine.ScopeUA, Key: "bot\x00", Action: engine.ActionDeny},
+		{Scope: engine.ScopeUA, Key: "bötx", Action: engine.ActionDeny},
+		{Scope: engine.ScopeCountry, Key: "USA", Action: engine.ActionDeny},
+		{Scope: engine.ScopeCountry, Key: "U1", Action: engine.ActionDeny},
+		{Scope: engine.ScopeHeaderFP, Key: "ge11 nn", Action: engine.ActionDeny},
 		{Scope: engine.ScopeIP, Key: "203.0.113.1", Action: engine.ActionDeny, ExpiresAt: time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)},
 	}
 	for _, d := range bad {
@@ -272,6 +288,9 @@ func FuzzNormalizeDecision(f *testing.F) {
 	f.Add("prefix", "198.51.100.7/24")
 	f.Add("asn", "AS13335")
 	f.Add("ja4", "t13d_abc_123")
+	f.Add("header_fp", "ge11nn14zhcn_56092e7aaa7f")
+	f.Add("ua", "Applebot")
+	f.Add("country", "us")
 	f.Fuzz(func(t *testing.T, scope, key string) {
 		norm, err := store.NormalizeDecision(engine.StoredDecision{Scope: engine.Scope(scope), Key: key, Action: engine.ActionDeny})
 		if err != nil {

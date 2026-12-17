@@ -47,6 +47,8 @@ func main() {
 	m.SetFeedEntries("default", "blocklist", 1)
 	m.ObserveWebBotAuth("verified")
 	m.IncWebBotAuthRefreshError("default")
+	m.ObservePoppy("verified")
+	m.IncPoppyReadError()
 	m.IncEventSinkDropped("history")
 	m.IncEventSinkError("history")
 

@@ -69,6 +69,19 @@ export interface WebBotAuthConfig {
   directories?: WebBotAuthDirectoryConfig[];
 }
 
+/** Personal Agent Protocol 1.0 (Poppy) session checks. */
+export interface PoppyConfig {
+  enabled: boolean;
+  /** Agents' client_id URLs (https) whose sessions are checked. */
+  allowed_clients?: string[];
+  /** The aud a session must name; default https://<request host>. */
+  audience?: string;
+  max_age: string;
+  invalid_score: number;
+  /** A valid session skips challenges (bans still apply). */
+  allow_verified?: boolean;
+}
+
 export interface FeedConfig {
   name: string;
   preset?: string;
@@ -339,6 +352,7 @@ export interface AegisConfig {
   waf?: WAFConfig;
   feeds: FeedConfig[];
   web_bot_auth: WebBotAuthConfig;
+  poppy?: PoppyConfig;
   cloudflare: CloudflareConfig;
   policies: {
     anubis_imports?: string[];

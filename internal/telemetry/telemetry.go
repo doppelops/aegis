@@ -69,6 +69,8 @@ type Metrics struct {
 	feedEntries             *prometheus.GaugeVec
 	webBotAuth              *prometheus.CounterVec
 	webBotAuthRefreshErrors *prometheus.CounterVec
+	poppy                   *prometheus.CounterVec
+	poppyReadErrors         prometheus.Counter
 	eventSinkDropped        *prometheus.CounterVec
 	eventSinkErrors         *prometheus.CounterVec
 	untrustedIPHeaders      prometheus.Counter
@@ -113,6 +115,8 @@ func NewMetrics() *Metrics {
 		feedEntries:             prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "aegis_feed_entries", Help: "Active parsed CIDR prefix count per configured feed and kind."}, []string{"feed", "kind"}),
 		webBotAuth:              prometheus.NewCounterVec(prometheus.CounterOpts{Name: "aegis_web_bot_auth_total", Help: "Total Web Bot Auth RFC 9421 signature verification attempts by outcome."}, []string{"result"}),
 		webBotAuthRefreshErrors: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "aegis_web_bot_auth_refresh_errors_total", Help: "Total fail-open Web Bot Auth JWK directory refresh errors by configured directory name."}, []string{"directory"}),
+		poppy:                   prometheus.NewCounterVec(prometheus.CounterOpts{Name: "aegis_poppy_sessions_total", Help: "Total Poppy-Session headers checked, by result (verified, invalid or unchecked)."}, []string{"result"}),
+		poppyReadErrors:         prometheus.NewCounter(prometheus.CounterOpts{Name: "aegis_poppy_key_read_errors_total", Help: "Total failed reads of an allowed Poppy agent's metadata or keys (the previous keys are kept)."}),
 		eventSinkDropped:        prometheus.NewCounterVec(prometheus.CounterOpts{Name: "aegis_event_sink_dropped_total", Help: "Total events not stored or sent because an event history or output queue was full (ADR-0011)."}, []string{"sink"}),
 		eventSinkErrors:         prometheus.NewCounterVec(prometheus.CounterOpts{Name: "aegis_event_sink_errors_total", Help: "Total failed writes to an event history or output (ADR-0011)."}, []string{"sink"}),
 		untrustedIPHeaders:      prometheus.NewCounter(prometheus.CounterOpts{Name: "aegis_untrusted_client_ip_header_total", Help: "Total requests from a peer outside identity.trusted_proxies carrying a configured client_ip_headers header (ignored)."}),
@@ -124,7 +128,7 @@ func NewMetrics() *Metrics {
 		m.decisions, m.tokenBindingWeak, m.tokenWeakBindings, m.eventsDropped, m.nonceCacheFull, m.behaviorEvictions,
 		m.storeErrors, m.storeFallbackActive, m.loadScoreOffset, m.originP95Latency, m.ready,
 		m.buildInfo, m.configReloadTS, m.challenges, m.automation, m.interaction, m.wasmFallback, m.waf, m.tokens, m.behaviorTrips, m.behaviorAutoBans, m.evalDuration,
-		m.feedRefreshErrors, m.feedEntries, m.webBotAuth, m.webBotAuthRefreshErrors,
+		m.feedRefreshErrors, m.feedEntries, m.webBotAuth, m.webBotAuthRefreshErrors, m.poppy, m.poppyReadErrors,
 		m.eventSinkDropped, m.eventSinkErrors, m.untrustedIPHeaders,
 	)
 	return m
@@ -411,6 +415,20 @@ func (m *Metrics) ObserveWebBotAuth(result string) {
 func (m *Metrics) IncWebBotAuthRefreshError(directory string) {
 	if m != nil {
 		m.webBotAuthRefreshErrors.WithLabelValues(directory).Inc()
+	}
+}
+
+// ObservePoppy increments aegis_poppy_sessions_total for a bounded result (verified, invalid or unchecked).
+func (m *Metrics) ObservePoppy(result string) {
+	if m != nil {
+		m.poppy.WithLabelValues(result).Inc()
+	}
+}
+
+// IncPoppyReadError increments aegis_poppy_key_read_errors_total.
+func (m *Metrics) IncPoppyReadError() {
+	if m != nil {
+		m.poppyReadErrors.Inc()
 	}
 }
 

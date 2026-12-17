@@ -21,9 +21,29 @@ const (
 	ScopePrefix Scope = "prefix"
 	ScopeASN    Scope = "asn"
 	ScopeJA4    Scope = "ja4"
+	// ScopeHeaderFP matches the HTTP header-shape fingerprint (RequestMeta.HeaderFP) exactly.
+	ScopeHeaderFP Scope = "header_fp"
+	// ScopeUA matches when the User-Agent contains the key, ignoring ASCII case.
+	ScopeUA Scope = "ua"
+	// ScopeCountry matches the client's ISO 3166-1 alpha-2 country code.
+	ScopeCountry Scope = "country"
 )
 
-// StoredDecision represents an operator or runtime scoped enforcement decision.
+// Scopes lists every StoredDecision scope.
+func Scopes() []Scope {
+	return []Scope{ScopeIP, ScopePrefix, ScopeASN, ScopeJA4, ScopeHeaderFP, ScopeUA, ScopeCountry}
+}
+
+// AllowableScope reports whether a decision on scope may be ActionAllow. A User-Agent, a country
+// or a JA4 is shared by many clients or freely chosen by one, so an allow on them would let anyone
+// through: decisions on those scopes may only challenge or deny.
+func AllowableScope(s Scope) bool {
+	return s == ScopeIP || s == ScopePrefix || s == ScopeASN || s == ScopeHeaderFP
+}
+
+// StoredDecision represents an operator or runtime scoped enforcement decision. Action is ActionDeny,
+// ActionPoW (the client must hold a proof-of-work pass) or ActionAllow (skip scoring). Automated
+// decisions are always ActionDeny on ScopeIP or ScopePrefix.
 type StoredDecision struct {
 	Scope     Scope     `json:"scope"`
 	Key       string    `json:"key"`

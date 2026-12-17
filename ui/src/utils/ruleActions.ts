@@ -1,18 +1,5 @@
+import type { AegisEvent } from '../api/client';
 import type { RouteConfig } from '../api/configTypes';
-import { Outcome, RuleDraft } from './ruleBuilder';
-
-/** One 1-click rule the Console offers next to traffic. */
-export interface RuleAction {
-  key: string;
-  label: string;
-  tone?: 'allow' | 'challenge' | 'block';
-  draft: RuleDraft;
-}
-
-export interface RuleActionGroup {
-  group: string;
-  items: RuleAction[];
-}
 
 export interface RuleSubject {
   ip?: string;
@@ -21,6 +8,11 @@ export interface RuleSubject {
   userAgent?: string;
   path?: string;
   verifiedCaller?: string;
+  headerFP?: string;
+  country?: string;
+  entityId?: string;
+  entityKind?: string;
+  entityLabel?: string;
 }
 
 export interface ThrottleTarget {
@@ -33,13 +25,6 @@ export interface ThrottleTarget {
   /** Readable label shown in the menu. */
   label: string;
 }
-
-const draft = (type: 'ip' | 'asn' | 'ua' | 'path', value: string, outcome: Outcome): RuleDraft => ({
-  conditions: [{ type, value }],
-  keepCrawlers: type !== 'ip' && (outcome === 'challenge' || outcome === 'block'),
-  outcome,
-  mode: '',
-});
 
 /** Suggests a crawler-throttling target for an event row, or null when nothing identifies a crawler/UA. */
 export function throttleTargetFor({ verifiedCaller, userAgent }: Pick<RuleSubject, 'verifiedCaller' | 'userAgent'>): ThrottleTarget | null {
@@ -58,71 +43,44 @@ export function throttleTargetFor({ verifiedCaller, userAgent }: Pick<RuleSubjec
   return { name: slug, uaSubstring: sub, label: sub };
 }
 
-/** Grouped 1-click rules for everything known about a request (Allow, Challenge, Block per dimension). */
-export function ruleActionGroupsFor({ ip, asn, userAgent, path }: RuleSubject): RuleActionGroup[] {
-  const groups: RuleActionGroup[] = [];
-  const cleanIP = ip?.trim();
-  if (cleanIP) {
-    groups.push({
-      group: `IP (${cleanIP})`,
-      items: [
-        { key: 'ip-allow', label: `Allow this IP`, tone: 'allow', draft: draft('ip', cleanIP, 'allow') },
-        { key: 'ip-challenge', label: `Challenge this IP`, tone: 'challenge', draft: draft('ip', cleanIP, 'challenge') },
-        { key: 'ip-block', label: `Block this IP`, tone: 'block', draft: draft('ip', cleanIP, 'block') },
-      ],
-    });
-  }
-  if (asn && asn > 0) {
-    groups.push({
-      group: `Network (AS${asn})`,
-      items: [
-        { key: 'asn-allow', label: `Allow this network (AS${asn})`, tone: 'allow', draft: draft('asn', `AS${asn}`, 'allow') },
-        { key: 'asn-challenge', label: `Challenge this network (AS${asn})`, tone: 'challenge', draft: draft('asn', `AS${asn}`, 'challenge') },
-        { key: 'asn-block', label: `Block this network (AS${asn})`, tone: 'block', draft: draft('asn', `AS${asn}`, 'block') },
-      ],
-    });
-  }
-  const ua = userAgent?.replace(/[\r\n]+/g, ' ').trim().slice(0, 200);
-  if (ua) {
-    groups.push({
-      group: 'User-Agent',
-      items: [
-        { key: 'ua-allow', label: 'Allow this User-Agent', tone: 'allow', draft: draft('ua', ua, 'allow') },
-        { key: 'ua-challenge', label: 'Challenge this User-Agent', tone: 'challenge', draft: draft('ua', ua, 'challenge') },
-        { key: 'ua-block', label: 'Block this User-Agent', tone: 'block', draft: draft('ua', ua, 'block') },
-      ],
-    });
-  }
-  if (path && path.startsWith('/')) {
-    groups.push({
-      group: 'Path',
-      items: [
-        { key: 'path-allow', label: 'Allow this path', tone: 'allow', draft: draft('path', path, 'allow') },
-        { key: 'path-challenge', label: 'Challenge this path', tone: 'challenge', draft: draft('path', path, 'challenge') },
-        { key: 'path-block', label: 'Block this path', tone: 'block', draft: draft('path', path, 'block') },
-      ],
-    });
-  }
-  return groups;
-}
-
-/** Flat list of all 1-click rules for this traffic. */
-export function ruleActionsFor(subject: RuleSubject): RuleAction[] {
-  return ruleActionGroupsFor(subject).flatMap((g) => g.items);
-}
-
 /**
  * The policy profile a rule for this traffic belongs in: the one the route uses, never assumed to be
- * "default". With no route (a caller on Traffic & agents), an MCP/A2A/agent route's profile; else the
- * only route's profile.
+ * "default". With no route, a caller on Traffic & agents (preferAgent) gets an MCP/A2A/agent route's
+ * profile; anything else gets the profile most website routes use.
  */
 export function profileForRoute(routes: RouteConfig[] | undefined, routeName?: string, preferAgent = false): string {
   const list = routes ?? [];
   const named = routeName ? list.find((r) => r.name === routeName) : undefined;
   if (named) return named.profile || 'default';
+  const isAgent = (r: RouteConfig) => r.protocol === 'mcp' || r.protocol === 'a2a' || r.protocol === 'agent';
   if (preferAgent) {
-    const agent = list.find((r) => r.protocol === 'mcp' || r.protocol === 'a2a' || r.protocol === 'agent');
+    const agent = list.find(isAgent);
     if (agent) return agent.profile || 'default';
   }
-  return list.length === 1 ? list[0].profile || 'default' : 'default';
+  const web = list.filter((r) => !isAgent(r));
+  const counts = new Map<string, number>();
+  for (const r of web.length ? web : list) counts.set(r.profile || 'default', (counts.get(r.profile || 'default') ?? 0) + 1);
+  let best = 'default';
+  let most = 0;
+  for (const [profile, n] of counts) {
+    if (n > most) [best, most] = [profile, n];
+  }
+  return best;
+}
+
+/** What a request event can be acted on by (the menus' subject). */
+export function eventSubject(e: AegisEvent): RuleSubject {
+  return {
+    ip: e.client_ip,
+    prefix: e.prefix,
+    asn: e.asn,
+    userAgent: e.user_agent,
+    path: e.path,
+    verifiedCaller: e.verified_caller,
+    headerFP: e.header_fp,
+    country: e.country,
+    entityId: e.entity_id,
+    entityKind: e.entity_kind,
+    entityLabel: e.entity_label,
+  };
 }

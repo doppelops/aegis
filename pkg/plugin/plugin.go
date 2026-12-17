@@ -54,6 +54,8 @@ const (
 	kindPanel
 	kindEnricher
 	kindObserver
+	kindBranding
+	kindEntity
 )
 
 var registry struct {
@@ -105,6 +107,19 @@ func RegisterDecisionObserver[T engine.DecisionObserver](name string, f func(Env
 	register(name, kindObserver, func(e Env) (any, error) { return f(e) })
 }
 
+// RegisterBrandingResolver adds a hook that can adjust or enforce visitor-facing challenge and block
+// page branding per route and host.
+func RegisterBrandingResolver[T engine.BrandingResolver](name string, f func(Env) (T, error)) {
+	register(name, kindBranding, func(e Env) (any, error) { return f(e) })
+}
+
+// RegisterEntityResolver adds a hook that names the entity behind a request when an event is built
+// (for example a campaign of many addresses), ahead of the built-in visitor-by-address rule. See
+// engine.EntityResolver.
+func RegisterEntityResolver[T engine.EntityResolver](name string, f func(Env) (T, error)) {
+	register(name, kindEntity, func(e Env) (any, error) { return f(e) })
+}
+
 // Set is the plugins built for one Aegis process.
 type Set struct {
 	Providers []engine.SignalProvider
@@ -112,6 +127,8 @@ type Set struct {
 	Checks    []engine.VerifyCheck
 	Enrichers []engine.RequestEnricher
 	Observers []engine.DecisionObserver
+	Branding  []engine.BrandingResolver
+	Entities  []engine.EntityResolver
 	Panels    []Panel // every built plugin that implements Panel, in build order (see CollectPanels)
 	closers   []io.Closer
 }
@@ -150,6 +167,10 @@ func (s *Set) add(k kind, v any) {
 		s.Enrichers = append(s.Enrichers, v.(engine.RequestEnricher))
 	case kindObserver:
 		s.Observers = append(s.Observers, v.(engine.DecisionObserver))
+	case kindBranding:
+		s.Branding = append(s.Branding, v.(engine.BrandingResolver))
+	case kindEntity:
+		s.Entities = append(s.Entities, v.(engine.EntityResolver))
 	case kindWriters, kindPanel: // writers never come here (Build skips them); a panel is added below
 	}
 	if p, ok := v.(Panel); ok {

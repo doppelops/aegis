@@ -140,7 +140,7 @@ func exportEntry(d engine.StoredDecision, never []netip.Prefix) (string, string)
 			p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)
 		}
 		pfx = p.Masked()
-	case engine.ScopeASN, engine.ScopeJA4:
+	case engine.ScopeASN, engine.ScopeJA4, engine.ScopeHeaderFP, engine.ScopeUA, engine.ScopeCountry:
 		return "", "Cloudflare IP lists cannot match a " + string(d.Scope) + " ban"
 	default:
 		return "", "unknown ban scope " + string(d.Scope)

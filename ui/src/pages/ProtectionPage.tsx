@@ -1,6 +1,7 @@
 import { Badge, Group, Tabs, Text } from '@mantine/core';
 import { IconBug, IconFlame, IconKey, IconRadar2, IconShieldCog, IconShieldLock } from '@tabler/icons-react';
 import { AegisConfig } from '../api/configTypes';
+import type { ThrottleTarget } from '../utils/ruleActions';
 import { ConfigPageHeader } from '../components/PageHeader';
 import { ScoringPanel } from './protection/ScoringPanel';
 import { RateLimitsPanel } from './protection/RateLimitsPanel';
@@ -23,6 +24,9 @@ interface Props {
   onSave: () => void;
   onValidate: () => void;
   onDiscard: () => void;
+  /** Opens the rule builder with a Block rule on a bot's User-Agent. */
+  onBlockBot?: (ua: string) => void;
+  onThrottleBot?: (target: ThrottleTarget) => void;
 }
 
 export function ProtectionPage({
@@ -37,6 +41,8 @@ export function ProtectionPage({
   onSave,
   onValidate,
   onDiscard,
+  onBlockBot,
+  onThrottleBot,
 }: Props) {
   if (!draft) return <Text c="dimmed">Loading protection settings...</Text>;
 
@@ -122,7 +128,7 @@ export function ProtectionPage({
           <RateLimitsPanel draft={draft} onChange={onChange} />
         </Tabs.Panel>
         <Tabs.Panel value="feeds">
-          <FeedsPanel draft={draft} onChange={onChange} />
+          <FeedsPanel draft={draft} onChange={onChange} onBlockBot={onBlockBot} onThrottleBot={onThrottleBot} />
         </Tabs.Panel>
         <Tabs.Panel value="traps">
           <TrapsPanel draft={draft} onChange={onChange} />

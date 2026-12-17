@@ -6,7 +6,7 @@ import (
 )
 
 // PresetNames lists the supported built-in starter policy presets in documentation order.
-var PresetNames = []string{"public-discovery", "link-previews", "common-probes", "ai-scrapers", "ai-training", "agent-endpoints", "datacenter-challenge"}
+var PresetNames = []string{"public-discovery", "link-previews", "common-probes", "ai-scrapers", "ai-training", "agent-endpoints", "datacenter-challenge", "datacenter-deny"}
 
 var builtinPresets = map[string][]RuleConfig{
 	// Visitors from hosting and cloud networks solve a proof of work: this +25 plus the datacenter
@@ -17,6 +17,16 @@ var builtinPresets = map[string][]RuleConfig{
 			ID:     "preset:datacenter-challenge:feeds",
 			Tags:   StringList{"feed:datacenter", "!feed:safelist", "!web_bot_auth:skip_datacenter"},
 			Weight: 25,
+		},
+	},
+	// Visitors from hosting and cloud networks are blocked outright (403). Needs a feed of kind
+	// "datacenter". Safelisted networks and (when skip_datacenter_challenge is on) verified signed
+	// agents are excluded.
+	"datacenter-deny": {
+		{
+			ID:     "preset:datacenter-deny:feeds",
+			Tags:   StringList{"feed:datacenter", "!feed:safelist", "!web_bot_auth:skip_datacenter"},
+			Action: "deny",
 		},
 	},
 	"public-discovery": {
@@ -33,6 +43,7 @@ var builtinPresets = map[string][]RuleConfig{
 				"/feed.xml", "/rss.xml", "/atom.xml", "/favicon.ico",
 				"/.well-known/security.txt", "/.well-known/mcp.json",
 				"/.well-known/api-catalog", "/.well-known/openid-configuration",
+				"/.well-known/poppy.json", // Personal Agent Protocol (Poppy) discovery, fetched by agents
 			},
 			Methods: StringList{"GET", "HEAD"},
 			// skip_challenge lets crawlers fetch discovery files unchallenged while still enforcing

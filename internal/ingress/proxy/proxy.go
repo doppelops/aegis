@@ -443,7 +443,7 @@ func (h *Handler) intercept(w http.ResponseWriter, r *http.Request, meta engine.
 	}
 	switch dec.Action {
 	case engine.ActionDeny:
-		h.deny(w, meta, dec, start)
+		h.deny(w, r, meta, dec, start)
 		return true
 	case engine.ActionMetaRefresh, engine.ActionPoW:
 		if h.chal == nil {
@@ -465,17 +465,24 @@ func (h *Handler) intercept(w http.ResponseWriter, r *http.Request, meta engine.
 	return false
 }
 
+type denyPageRenderer interface {
+	RenderDeny(w http.ResponseWriter, r *http.Request, meta engine.RequestMeta, status, retryAfter int) bool
+}
+
 // deny answers an enforced deny on a web route: 403, or 429 with Retry-After when the deny asked the
-// client to wait (engine.Decision.RetryAfter).
-func (h *Handler) deny(w http.ResponseWriter, meta engine.RequestMeta, dec engine.Decision, start time.Time) {
+// client to wait (engine.Decision.RetryAfter). Browser requests receive the styled HTML block page when
+// challenge.branding.block_page is enabled; non-browsers keep plain text.
+func (h *Handler) deny(w http.ResponseWriter, r *http.Request, meta engine.RequestMeta, dec engine.Decision, start time.Time) {
 	out := h.localReply(w, start)
 	out.Header().Set("Cache-Control", "no-store, private")
-	status := http.StatusForbidden
-	if secs := dec.RetryAfterSeconds(); secs > 0 {
+	status, secs := http.StatusForbidden, dec.RetryAfterSeconds()
+	if secs > 0 {
 		status = http.StatusTooManyRequests
 		out.Header().Set("Retry-After", strconv.Itoa(secs))
 	}
-	http.Error(out, http.StatusText(status), status)
+	if rdr, ok := h.chal.(denyPageRenderer); !ok || !rdr.RenderDeny(out, r, meta, status, secs) {
+		http.Error(out, http.StatusText(status), status)
+	}
 	ingress.PublishEventWithResponse(h.bus, engine.EventRequestDenied, meta, dec, out.response())
 	h.metrics.ObserveRouteRequest(meta.Route, string(dec.Action), status)
 }

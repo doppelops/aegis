@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import {
   ActionIcon,
+  Anchor,
   Button,
   Code,
   Divider,
@@ -23,10 +24,15 @@ import { AegisConfig, FeedConfig } from '../../api/configTypes';
 import { FieldLabel } from '../../components/FieldLabel';
 import { EmptyState, GroupHeading, SectionCard, StatusBadge, SemanticTone } from '../../components/ui';
 import { DatacenterAction } from './DatacenterAction';
+import type { ThrottleTarget } from '../../utils/ruleActions';
 
 interface Props {
   draft: AegisConfig;
   onChange: (updater: (c: AegisConfig) => void) => void;
+  /** Opens the rule builder with a Block rule on this User-Agent text. */
+  onBlockBot?: (ua: string) => void;
+  /** Opens crawler throttling (only when the crawler_throttle add-on is writable). */
+  onThrottleBot?: (target: ThrottleTarget) => void;
 }
 
 interface PresetDef {
@@ -34,6 +40,8 @@ interface PresetDef {
   label: string;
   desc: string;
   sync: string;
+  /** The bot's User-Agent token, for Block and Throttle once it is no longer always allowed. */
+  ua?: string;
 }
 
 const THREAT_PRESETS: PresetDef[] = [
@@ -49,17 +57,17 @@ const DATACENTER_PRESETS: PresetDef[] = [
 ];
 
 const SEARCH_CRAWLER_PRESETS: PresetDef[] = [
-  { preset: 'googlebot', label: 'Googlebot', desc: 'Official Google Search IP ranges. Impostors from other IPs are flagged.', sync: '12h' },
-  { preset: 'bingbot', label: 'Bingbot', desc: 'Official Microsoft Bing IP ranges. Impostors from other IPs are flagged.', sync: '12h' },
-  { preset: 'applebot', label: 'Applebot', desc: 'Official Apple Search and Siri IP ranges. Impostors are flagged.', sync: '12h' },
-  { preset: 'openai-searchbot', label: 'OpenAI SearchBot', desc: 'Official ChatGPT Search indexing IP ranges.', sync: '12h' },
-  { preset: 'perplexitybot', label: 'PerplexityBot', desc: 'Official Perplexity Search IP ranges.', sync: '12h' },
+  { preset: 'googlebot', label: 'Googlebot', desc: 'Official Google Search IP ranges. Impostors from other IPs are flagged.', sync: '12h', ua: 'Googlebot' },
+  { preset: 'bingbot', label: 'Bingbot', desc: 'Official Microsoft Bing IP ranges. Impostors from other IPs are flagged.', sync: '12h', ua: 'bingbot' },
+  { preset: 'applebot', label: 'Applebot', desc: 'Official Apple Search and Siri IP ranges. Impostors are flagged.', sync: '12h', ua: 'Applebot' },
+  { preset: 'openai-searchbot', label: 'OpenAI SearchBot', desc: 'Official ChatGPT Search indexing IP ranges.', sync: '12h', ua: 'OAI-SearchBot' },
+  { preset: 'perplexitybot', label: 'PerplexityBot', desc: 'Official Perplexity Search IP ranges.', sync: '12h', ua: 'PerplexityBot' },
 ];
 
 const AI_BOT_PRESETS: PresetDef[] = [
-  { preset: 'openai-gptbot', label: 'GPTBot (OpenAI training)', desc: 'Collects pages to train AI models. Leave off to let normal rules challenge it.', sync: '12h' },
-  { preset: 'openai-chatgpt-user', label: 'ChatGPT-User (assistant)', desc: 'Fetches a page when a person asks ChatGPT about it.', sync: '12h' },
-  { preset: 'perplexity-user', label: 'Perplexity-User (assistant)', desc: 'Fetches a page when a person asks Perplexity about it.', sync: '12h' },
+  { preset: 'openai-gptbot', label: 'GPTBot (OpenAI training)', desc: 'Collects pages to train AI models. Leave off to let normal rules challenge it.', sync: '12h', ua: 'GPTBot' },
+  { preset: 'openai-chatgpt-user', label: 'ChatGPT-User (assistant)', desc: 'Fetches a page when a person asks ChatGPT about it.', sync: '12h', ua: 'ChatGPT-User' },
+  { preset: 'perplexity-user', label: 'Perplexity-User (assistant)', desc: 'Fetches a page when a person asks Perplexity about it.', sync: '12h', ua: 'Perplexity-User' },
 ];
 
 const BUILTIN_IDS = new Set([
@@ -80,7 +88,7 @@ function customActionMeta(kind: string): { label: string; tone: SemanticTone } {
   return { label: kind || 'Default', tone: 'neutral' };
 }
 
-export function FeedsPanel({ draft, onChange }: Props) {
+export function FeedsPanel({ draft, onChange, onBlockBot, onThrottleBot }: Props) {
   const [customOpen, { open: openCustom, close: closeCustom }] = useDisclosure(false);
 
   const [name, setName] = useState('');
@@ -265,53 +273,21 @@ export function FeedsPanel({ draft, onChange }: Props) {
 
       <SectionCard
         title="Allowed search & AI bots"
-        description="Major crawlers publish the IP ranges they use. Turn a bot on to always allow verified requests straight through; turn it off to apply normal rules."
+        description="Major crawlers publish the IP ranges they use. On: verified requests from that bot skip every check. Off only removes that pass: the bot then meets your normal rules like any visitor, which may let it through. It is not blocked. To stop or slow it, turn it off and use Block or Throttle."
         rightSection={<StatusBadge tone={activeAllowed > 0 ? 'allow' : 'off'}>{activeAllowed} allowed</StatusBadge>}
         flush
       >
         <div className="aegis-subsection-header">
           <GroupHeading>Search engines</GroupHeading>
         </div>
-        <div className="aegis-table-wrap">
-          <Table highlightOnHover>
-            <Table.Thead>
-              <Table.Tr>
-                <Table.Th>Crawler</Table.Th>
-                <Table.Th w={140}>Action</Table.Th>
-                <Table.Th w={90}>Sync</Table.Th>
-                <Table.Th w={72}>Allow</Table.Th>
-              </Table.Tr>
-            </Table.Thead>
-            <Table.Tbody>
-              {SEARCH_CRAWLER_PRESETS.map((p) => {
-                const active = feeds.some((f) => f.preset === p.preset);
-                return (
-                  <Table.Tr key={p.preset}>
-                    <Table.Td>
-                      <Text size="sm" fw={500}>{p.label}</Text>
-                      <Text size="xs" c="dimmed">{p.desc}</Text>
-                    </Table.Td>
-                    <Table.Td>
-                      <StatusBadge size="xs" tone={active ? 'allow' : 'off'}>
-                        {active ? 'Always allow' : 'Normal rules'}
-                      </StatusBadge>
-                    </Table.Td>
-                    <Table.Td>
-                      <Text size="xs" ff="monospace" c="dimmed">{p.sync}</Text>
-                    </Table.Td>
-                    <Table.Td>
-                      <Switch
-                        aria-label={p.label}
-                        checked={active}
-                        onChange={(e) => togglePreset(p.preset, null, e.currentTarget.checked)}
-                      />
-                    </Table.Td>
-                  </Table.Tr>
-                );
-              })}
-            </Table.Tbody>
-          </Table>
-        </div>
+        <CrawlerTable
+          heading="Crawler"
+          presets={SEARCH_CRAWLER_PRESETS}
+          feeds={feeds}
+          onToggle={(preset, on) => togglePreset(preset, null, on)}
+          onBlockBot={onBlockBot}
+          onThrottleBot={onThrottleBot}
+        />
 
         <Divider />
         <div className="aegis-subsection-header">
@@ -320,46 +296,14 @@ export function FeedsPanel({ draft, onChange }: Props) {
             Off by default. Turning one on bypasses challenges for verified IPs from that provider.
           </Text>
         </div>
-        <div className="aegis-table-wrap">
-          <Table highlightOnHover>
-            <Table.Thead>
-              <Table.Tr>
-                <Table.Th>Bot</Table.Th>
-                <Table.Th w={140}>Action</Table.Th>
-                <Table.Th w={90}>Sync</Table.Th>
-                <Table.Th w={72}>Allow</Table.Th>
-              </Table.Tr>
-            </Table.Thead>
-            <Table.Tbody>
-              {AI_BOT_PRESETS.map((p) => {
-                const active = feeds.some((f) => f.preset === p.preset);
-                return (
-                  <Table.Tr key={p.preset}>
-                    <Table.Td>
-                      <Text size="sm" fw={500}>{p.label}</Text>
-                      <Text size="xs" c="dimmed">{p.desc}</Text>
-                    </Table.Td>
-                    <Table.Td>
-                      <StatusBadge size="xs" tone={active ? 'allow' : 'off'}>
-                        {active ? 'Always allow' : 'Normal rules'}
-                      </StatusBadge>
-                    </Table.Td>
-                    <Table.Td>
-                      <Text size="xs" ff="monospace" c="dimmed">{p.sync}</Text>
-                    </Table.Td>
-                    <Table.Td>
-                      <Switch
-                        aria-label={p.label}
-                        checked={active}
-                        onChange={(e) => togglePreset(p.preset, 'safelist', e.currentTarget.checked)}
-                      />
-                    </Table.Td>
-                  </Table.Tr>
-                );
-              })}
-            </Table.Tbody>
-          </Table>
-        </div>
+        <CrawlerTable
+          heading="Bot"
+          presets={AI_BOT_PRESETS}
+          feeds={feeds}
+          onToggle={(preset, on) => togglePreset(preset, 'safelist', on)}
+          onBlockBot={onBlockBot}
+          onThrottleBot={onThrottleBot}
+        />
       </SectionCard>
 
       <SectionCard
@@ -541,6 +485,78 @@ export function FeedsPanel({ draft, onChange }: Props) {
           </Stack>
         </form>
       </Modal>
+    </div>
+  );
+}
+
+interface CrawlerTableProps {
+  heading: string;
+  presets: PresetDef[];
+  feeds: FeedConfig[];
+  onToggle: (preset: string, on: boolean) => void;
+  onBlockBot?: (ua: string) => void;
+  onThrottleBot?: (target: ThrottleTarget) => void;
+}
+
+/** Allowed crawlers: an Always-allow switch per bot, and Block / Throttle once it meets normal rules. */
+function CrawlerTable({ heading, presets, feeds, onToggle, onBlockBot, onThrottleBot }: CrawlerTableProps) {
+  return (
+    <div className="aegis-table-wrap">
+      <Table highlightOnHover>
+        <Table.Thead>
+          <Table.Tr>
+            <Table.Th>{heading}</Table.Th>
+            <Table.Th w={190}>Action</Table.Th>
+            <Table.Th w={90}>Sync</Table.Th>
+            <Table.Th w={72}>Allow</Table.Th>
+          </Table.Tr>
+        </Table.Thead>
+        <Table.Tbody>
+          {presets.map((p) => {
+            const active = feeds.some((f) => f.preset === p.preset);
+            return (
+              <Table.Tr key={p.preset} data-testid={`crawler-${p.preset}`}>
+                <Table.Td>
+                  <Text size="sm" fw={500}>{p.label}</Text>
+                  <Text size="xs" c="dimmed">{p.desc}</Text>
+                </Table.Td>
+                <Table.Td>
+                  <Tooltip
+                    withArrow
+                    multiline
+                    w={260}
+                    label={active ? 'Verified requests skip every check.' : 'No pass: scored, challenged or blocked by your rules like any visitor. Not blocked by this switch.'}
+                  >
+                    <StatusBadge size="xs" tone={active ? 'allow' : 'off'}>
+                      {active ? 'Always allow' : 'Normal rules'}
+                    </StatusBadge>
+                  </Tooltip>
+                  {!active && p.ua && (onBlockBot || onThrottleBot) && (
+                    <Group gap={8} mt={4}>
+                      {onBlockBot && (
+                        <Anchor component="button" type="button" size="xs" c="red" onClick={() => onBlockBot(p.ua!)}>
+                          Block...
+                        </Anchor>
+                      )}
+                      {onThrottleBot && (
+                        <Anchor component="button" type="button" size="xs" onClick={() => onThrottleBot({ name: p.preset, uaSubstring: p.ua, label: p.label })}>
+                          Throttle...
+                        </Anchor>
+                      )}
+                    </Group>
+                  )}
+                </Table.Td>
+                <Table.Td>
+                  <Text size="xs" ff="monospace" c="dimmed">{p.sync}</Text>
+                </Table.Td>
+                <Table.Td>
+                  <Switch aria-label={p.label} checked={active} onChange={(e) => onToggle(p.preset, e.currentTarget.checked)} />
+                </Table.Td>
+              </Table.Tr>
+            );
+          })}
+        </Table.Tbody>
+      </Table>
     </div>
   );
 }

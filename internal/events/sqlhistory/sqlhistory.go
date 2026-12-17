@@ -529,8 +529,8 @@ func (h *History) QueryEvents(ctx context.Context, q engine.EventQuery) ([]engin
 		query += " WHERE " + strings.Join(where, " AND ")
 	}
 	limit := clampLimit(q.Limit)
-	// Tag, OutcomeWatched, HeaderFP, and CIDR prefix filters inspect JSON or match ranges in Go (portable across SQL dialects).
-	postFilter := q.Tag != "" || q.HeaderFP != "" || q.Outcome == engine.OutcomeWatched || (q.ClientIP.IsValid() && !q.ClientIP.IsSingleIP())
+	// Tag, OutcomeWatched, HeaderFP, EntityID, Path, and CIDR prefix filters inspect JSON or match ranges in Go (portable across SQL dialects).
+	postFilter := q.Tag != "" || q.HeaderFP != "" || q.EntityID != "" || q.Path != "" || q.Outcome == engine.OutcomeWatched || (q.ClientIP.IsValid() && !q.ClientIP.IsSingleIP())
 	query += " ORDER BY " + cmp.Or(h.d.newestFirst, "ts DESC, id DESC")
 	if !postFilter {
 		args = append(args, limit)

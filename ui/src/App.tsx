@@ -79,6 +79,8 @@ import { ConsoleRoute, TabKey, formatHash, parseHash } from './utils/consoleRout
 import type { RuleDraft } from './utils/ruleBuilder';
 import { attentionCount, domainCount, protectedDomains } from './utils/domains';
 import { getPasskeyAssertion, passkeySupported } from './utils/webauthn';
+import { ACTION_LABELS, DURATIONS, scopeLabel } from './utils/decisions';
+import type { DecisionRequest } from './components/RuleActionsMenu';
 
 interface AppProps {
   themeId: ThemeId;
@@ -383,7 +385,7 @@ export function App({ themeId, onThemeChange }: AppProps) {
   const canWrite = Boolean(caps?.writable) && isAdmin;
   const canApply = Boolean(caps?.config_writable) && isAdmin;
 
-  const handleQuickBan = async (key: string, ttl = '1h', scope: 'ip' | 'prefix' = 'ip') => {
+  const handleDecide = async (d: DecisionRequest) => {
     if (!canWrite) {
       notifications.show({
         color: 'yellow',
@@ -392,24 +394,23 @@ export function App({ themeId, onThemeChange }: AppProps) {
       });
       return;
     }
+    const verb = ACTION_LABELS[d.action];
+    const span = d.ttl ? (DURATIONS.find((x) => x.value === d.ttl)?.label ?? d.ttl) : 'permanently';
     try {
-      await api.addDecision({
-        scope,
-        key,
-        action: 'deny',
-        ttl,
-        reason: scope === 'prefix' ? 'console subnet quick-ban' : 'console quick-ban',
-      });
+      await api.addDecision({ scope: d.scope, key: d.key, action: d.action, ttl: d.ttl || undefined, reason: d.reason });
       notifications.show({
-        color: 'red',
-        title: scope === 'prefix' ? 'Subnet banned' : 'IP banned',
-        message: `Blocked ${key} for ${ttl}`,
+        color: d.action === 'allow' ? 'teal' : d.action === 'pow' ? 'yellow' : 'red',
+        title: `${verb}: ${scopeLabel(d.scope)} ${d.key}`,
+        message: `${d.ttl ? `For ${span}` : 'Until you remove it'}. Shown on Bans & blocks.`,
       });
       void refreshDecisions();
     } catch (err) {
-      notifications.show({ color: 'red', title: 'Ban failed', message: err instanceof Error ? err.message : String(err) });
+      notifications.show({ color: 'red', title: `${verb} failed`, message: err instanceof Error ? err.message : String(err) });
     }
   };
+
+  const handleQuickBan = (key: string, ttl = '1h', scope: 'ip' | 'prefix' = 'ip') =>
+    handleDecide({ scope, key, action: 'deny', ttl, reason: scope === 'prefix' ? 'console subnet quick-ban' : 'console quick-ban' });
 
   const openSite = useCallback((routeName: string) => {
     setSiteIntent({ action: 'open', name: routeName });
@@ -427,9 +428,10 @@ export function App({ themeId, onThemeChange }: AppProps) {
   }, []);
 
   // A 1-click rule action: open the rule builder, filled in, on the profile the traffic's route really uses.
+  // preferAgent: with no route, an agent route's profile (a caller on Traffic & agents); a crawler wants the site's.
   const openRuleBuilder = useCallback(
-    (draft: RuleDraft, routeName?: string) => {
-      const profile = profileForRoute(draftCfg?.server?.proxy?.routes, routeName, !routeName);
+    (draft: RuleDraft, routeName?: string, preferAgent = !routeName) => {
+      const profile = profileForRoute(draftCfg?.server?.proxy?.routes, routeName, preferAgent);
       setSelectedProfile(profile);
       setRuleSeed({ profile, draft });
       setTab('profiles');
@@ -842,6 +844,7 @@ export function App({ themeId, onThemeChange }: AppProps) {
               onClear={() => setEvents([])}
               canWrite={canWrite}
               onQuickBan={handleQuickBan}
+              onDecide={handleDecide}
               onRuleAction={openRuleBuilder}
               onThrottle={openThrottleModal}
               onTestRequest={openExplainWith}
@@ -893,6 +896,7 @@ export function App({ themeId, onThemeChange }: AppProps) {
               onChange={updateDraft}
               onOpenSites={() => setTab('sites')}
               canWrite={canWrite}
+              onDecide={handleDecide}
               onRuleAction={openRuleBuilder}
               onThrottle={openThrottleModal}
               onOpenBotSignatures={() => {
@@ -940,6 +944,12 @@ export function App({ themeId, onThemeChange }: AppProps) {
               onSave={() => void handleSaveDraft()}
               onValidate={() => void handleValidateDraft()}
               onDiscard={discardDraft}
+              onBlockBot={
+                canApply
+                  ? (ua) => openRuleBuilder({ conditions: [{ type: 'ua', value: ua }], keepCrawlers: false, outcome: 'block', mode: '' }, undefined, false)
+                  : undefined
+              }
+              onThrottleBot={openThrottleModal}
             />
           )}
           {tab === 'proxy' && (

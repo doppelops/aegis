@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -147,5 +148,82 @@ func TestPluginsSeeTheLoadTag(t *testing.T) {
 	_ = engine.New(nil, nil, providers...).Evaluate(context.Background(), engine.RequestMeta{})
 	if !slices.Equal(saw, []string{"behavior:x", "load:backpressure"}) {
 		t.Fatalf("the plugin saw %v, want the built-in and load tags", saw)
+	}
+}
+
+// Black-box HTTP test verifying buildProxy wires behavior.Engine as a DecisionObserver:
+// flooding a policy:allow beacon path does not trigger burst challenges on real pages, while
+// flooding a normal path still trips the burst bucket.
+func TestPolicyAllowBeaconsDoNotTripBurstBucket(t *testing.T) {
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "origin-ok")
+	}))
+	defer origin.Close()
+	keys := filepath.Join(t.TempDir(), "keys.json")
+	if err := runKeygen([]string{"--out", keys}, io.Discard, io.Discard); err != nil {
+		t.Fatalf("keygen: %v", err)
+	}
+	yml := fmt.Sprintf(`version: 1
+server:
+  proxy:
+    routes:
+      - name: default
+        upstream: %q
+scoring:
+  thresholds: {metarefresh: 20, pow: 40, deny: 90}
+  pow_difficulty: {min: 4, max: 8}
+challenge:
+  token:
+    signing_keys_file: %q
+behavior:
+  enabled: true
+  max_entries: 1000
+  buckets:
+    - {name: request_burst, scope: ip, window: 1m, limit: 3, score_delta: 45}
+policies:
+  profiles:
+    default:
+      rules:
+        - {id: allow-beacon, paths: ["/beacon"], action: allow}
+`, origin.URL, keys)
+	cfg, err := config.Decode(strings.NewReader(yml))
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	rt, err := buildProxy(t.Context(), cfg, telemetry.NewMetrics(), telemetry.NewLogger("json", io.Discard), nil)
+	if err != nil {
+		t.Fatalf("buildProxy: %v", err)
+	}
+	t.Cleanup(rt.close)
+	srv := httptest.NewServer(rt.publicHandler)
+	defer srv.Close()
+
+	get := func(path string) (int, string) {
+		t.Helper()
+		req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+path, nil)
+		req.Header.Set("Accept", "text/html")
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatalf("GET %s: %v", path, err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		body, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(body)
+	}
+
+	// Flood the policy-allowed /beacon well past the 3-request burst limit.
+	for range 10 {
+		if code, body := get("/beacon"); code != http.StatusOK || body != "origin-ok" {
+			t.Fatalf("GET /beacon = %d %q, want 200 origin-ok", code, body)
+		}
+	}
+	// Real page requests still get the full 3-request budget before the 4th is challenged.
+	for range 3 {
+		if code, body := get("/"); code != http.StatusOK || body != "origin-ok" {
+			t.Fatalf("GET / = %d %q, want 200 origin-ok after policy-allow beacons", code, body)
+		}
+	}
+	if code, body := get("/"); code == http.StatusOK || !strings.Contains(body, "/.well-known/aegis/verify") {
+		t.Fatalf("4th GET / = %d %q, want PoW challenge from request_burst", code, body)
 	}
 }

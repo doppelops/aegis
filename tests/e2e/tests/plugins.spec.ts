@@ -1,6 +1,6 @@
-import { expect, Page, test } from '@playwright/test';
+import { expect, Page, request, test } from '@playwright/test';
 import { nav, openConsole, saveAndApply, watchForErrors } from '../lib/console';
-import { adminJSON, panelConsoleUrl } from '../lib/env';
+import { adminJSON, panelAdminPUT, panelConsoleUrl, panelProxyUrl } from '../lib/env';
 
 // The Add-ons page shows plugins' panels. Plain Aegis has none, so its Console must look as it always has.
 
@@ -103,6 +103,64 @@ test('a plugin panel: glance card, Configure drawer, saved across reload, and Vi
   await expect(page.getByTestId('active-tag-filter')).toContainText('Tag: demo:');
   expect(problems).toEqual([]);
 });
+
+test('Watch → Enforce shows what the add-on would have matched before it saves', async ({ page }) => {
+  const problems = watchForErrors(page);
+  await panelAdminPUT('/api/v1/plugins/e2e-demo', { values: { mode: 'observe' } });
+  // Requests the demo plugin tags demo:hit: three on one page, one on another.
+  const visitor = await request.newContext({ baseURL: panelProxyUrl(), extraHTTPHeaders: { host: 'panels.test' }, maxRedirects: 0 });
+  for (const p of ['/demo-hit/sign-in', '/demo-hit/sign-in', '/demo-hit/sign-in', '/demo-hit/watches']) {
+    expect((await visitor.get(p)).status(), p).toBe(200);
+  }
+  await visitor.dispose();
+
+  await openPanelConsole(page);
+  await nav(page, 'Add-ons');
+  const card = page.getByTestId('plugin-e2e-demo');
+  const puts: unknown[] = [];
+  page.on('request', (r) => {
+    if (r.method() === 'PUT' && r.url().endsWith('/api/v1/plugins/e2e-demo')) puts.push(r.postDataJSON());
+  });
+
+  // Clicking Enforce only checks; nothing is saved until Confirm.
+  await card.getByText('Enforce', { exact: true }).click();
+  const hint = card.getByTestId('enforce-hint');
+  await expect(hint).toContainText(/Enforcing would have matched \d+ requests across 2 paths in the last 24 hours\./);
+  await expect(hint.getByText('/demo-hit/sign-in', { exact: true }), 'the busiest page comes first').toBeVisible();
+  await expect(hint.getByText('/demo-hit/watches', { exact: true })).toBeVisible();
+  await expect(card.getByRole('radio', { name: 'Watch' })).toBeChecked();
+  await hint.getByRole('button', { name: 'Cancel' }).click();
+  await expect(hint).toHaveCount(0);
+  expect(puts, 'Cancel saves nothing').toEqual([]);
+
+  await card.getByText('Enforce', { exact: true }).click();
+  const put = page.waitForResponse((r) => r.url().endsWith('/api/v1/plugins/e2e-demo') && r.request().method() === 'PUT');
+  await hint.getByRole('button', { name: 'Confirm Enforce' }).click();
+  expect((await put).request().postDataJSON()).toEqual({ values: { mode: 'enforce' } });
+  await expect(card.getByRole('radio', { name: 'Enforce' })).toBeChecked();
+  await expect(hint).toHaveCount(0);
+
+  // The Configure drawer shows the same check above Save, and Review events opens them.
+  await panelAdminPUT('/api/v1/plugins/e2e-demo', { values: { mode: 'observe' } });
+  await page.reload();
+  await page.getByTestId('plugin-e2e-demo').getByRole('button', { name: 'Configure' }).click();
+  const drawer = page.getByTestId('plugin-drawer-e2e-demo');
+  await expect(drawer.getByTestId('enforce-hint')).toHaveCount(0);
+  await drawer.getByText('Enforce', { exact: true }).click();
+  const drawerHint = drawer.getByTestId('enforce-hint');
+  await expect(drawerHint).toContainText('across 2 paths');
+  await expect(drawerHint.getByRole('button', { name: 'Confirm Enforce' }), 'Save is the confirm in the drawer').toHaveCount(0);
+  await drawerHint.getByRole('button', { name: 'Review events' }).click();
+  await expect(page).toHaveURL(/#events$/);
+  await expect(page.getByTestId('active-tag-filter')).toContainText('Tag: demo:');
+  expect(await demoMode(page), 'the drawer saved nothing').toBe('observe');
+  expect(problems).toEqual([]);
+});
+
+async function demoMode(page: Page): Promise<unknown> {
+  const body = (await (await page.request.get(`${panelConsoleUrl()}/api/v1/plugins`)).json()) as { plugins: { id: string; fields: { key: string; value: unknown }[] }[] };
+  return body.plugins.find((p) => p.id === 'e2e-demo')?.fields.find((f) => f.key === 'mode')?.value;
+}
 
 test('a plugin code step is offered in Scoring & challenges and reaches the live config', async ({ page }) => {
   const problems = watchForErrors(page);

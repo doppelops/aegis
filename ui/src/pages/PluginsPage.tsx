@@ -50,6 +50,7 @@ import {
 } from '../api/client';
 import type { EventsPreset } from './EventsPage';
 import { PageHeader } from '../components/PageHeader';
+import { EnforceHint, useBlastRadius } from '../components/EnforceHint';
 import { EmptyState, GroupHeading, KeyValueList, SectionCard, SemanticTone, StatGrid, StatusBadge } from '../components/ui';
 
 type Value = PluginField['value'];
@@ -251,6 +252,9 @@ function GlanceCard({
   const [confirming, setConfirming] = useState<PluginAction | null>(null);
   const [running, setRunning] = useState<string | null>(null);
   const [result, setResult] = useState<{ ok: boolean; message: string } | null>(null);
+  // Watch → Enforce waits here until the operator has seen what the add-on tagged lately.
+  const [pendingEnforce, setPendingEnforce] = useState(false);
+  const blast = useBlastRadius(panel.events_tag, pendingEnforce);
 
   const editable = canWrite && panel.writable;
   const editableFields = panel.fields.filter((f) => !f.read_only);
@@ -262,6 +266,15 @@ function GlanceCard({
   const modeFields = editableFields.filter((f) => f.kind === 'mode');
   const singleModeField = modeFields.length === 1 && modeFields[0].key === 'mode' ? modeFields[0] : null;
   const extraDetailCount = secondary.length + longReadings.length + readOnlyFields.length;
+
+  const pickMode = (next: string) => {
+    if (next === 'enforce' && String(singleModeField?.value ?? 'off') === 'observe' && panel.events_tag) {
+      setPendingEnforce(true);
+      return;
+    }
+    setPendingEnforce(false);
+    void setQuickMode(next);
+  };
 
   const setQuickMode = async (next: string) => {
     if (!singleModeField || !editable || savingMode || next === String(singleModeField.value ?? 'off')) return;
@@ -374,11 +387,21 @@ function GlanceCard({
               size="xs"
               data={MODES}
               value={String(singleModeField.value ?? 'off')}
-              onChange={(v) => void setQuickMode(v)}
+              onChange={pickMode}
               disabled={!editable || savingMode}
               aria-label={`${panel.title} mode`}
             />
           </Group>
+        )}
+
+        {pendingEnforce && blast && String(singleModeField?.value ?? 'off') === 'observe' && (
+          <EnforceHint
+            state={blast}
+            busy={savingMode}
+            onReview={onOpenEvents ? () => onOpenEvents(panel.events_tag!) : undefined}
+            onConfirm={() => void setQuickMode('enforce').then(() => setPendingEnforce(false))}
+            onCancel={() => setPendingEnforce(false)}
+          />
         )}
 
         {!singleModeField && modeFields.length > 0 && (
@@ -387,7 +410,7 @@ function GlanceCard({
               const info = MODE_LABELS[String(mf.value ?? 'off')] ?? MODE_LABELS.off;
               return (
                 <Badge key={mf.key} size="xs" variant="light" color={info.color} tt="none">
-                  {mf.group || mf.label}: {info.label}
+                  {mf.label}: {info.label}
                 </Badge>
               );
             })}
@@ -472,6 +495,9 @@ function PanelDrawer({
 
   const { glance, secondary, longReadings } = partitionMetrics(panel.metrics);
   const sections = groupFields(editableFields);
+  // A mode going from Watch to Enforce in this draft: show what it would have touched before Save.
+  const enforcing = Boolean(panel.events_tag) && editableFields.some((f) => f.kind === 'mode' && f.value === 'observe' && draft[f.key] === 'enforce');
+  const blast = useBlastRadius(panel.events_tag, enforcing);
 
   const save = async () => {
     setSaving(true);
@@ -658,6 +684,7 @@ function PanelDrawer({
           {result.message}
         </Alert>
       )}
+      {enforcing && blast && <EnforceHint state={blast} onReview={onOpenEvents ? () => onOpenEvents(panel.events_tag!) : undefined} />}
 
       <div className="aegis-drawer-footer">
         <Group gap="xs">

@@ -81,7 +81,8 @@ func (a *app) cmdDecisionsList(ctx context.Context, args []string) error {
 func (a *app) cmdDecisionsAdd(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("aegisctl decisions add", flag.ContinueOnError)
 	fs.SetOutput(a.stderr)
-	scope, key := fs.String("scope", "ip", "scope: ip, prefix, asn, ja4"), fs.String("key", "", "target key")
+	scope, key := fs.String("scope", "ip", "scope: ip, prefix, asn, ja4, header_fp, ua, country"), fs.String("key", "", "target key (ua: text the User-Agent contains)")
+	action := fs.String("action", "deny", "deny, pow (require a proof of work) or allow (ip, prefix, asn and header_fp only)")
 	ttl, reason := fs.String("ttl", "", "TTL duration (e.g. 15m, 1h)"), fs.String("reason", "", "audit reason")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -90,7 +91,7 @@ func (a *app) cmdDecisionsAdd(ctx context.Context, args []string) error {
 		return errors.New("decisions add: --key is required with no positional arguments")
 	}
 	d, err := a.client.PutDecision(ctx, apiclient.PutDecisionRequest{
-		Scope: engine.Scope(*scope), Key: *key, Action: engine.ActionDeny, Reason: *reason, TTL: *ttl,
+		Scope: engine.Scope(*scope), Key: *key, Action: engine.Action(*action), Reason: *reason, TTL: *ttl,
 	})
 	if err != nil {
 		return err
@@ -105,7 +106,7 @@ func (a *app) cmdDecisionsAdd(ctx context.Context, args []string) error {
 func (a *app) cmdDecisionsDelete(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("aegisctl decisions delete", flag.ContinueOnError)
 	fs.SetOutput(a.stderr)
-	scope, key := fs.String("scope", "ip", "scope: ip, prefix, asn, ja4"), fs.String("key", "", "target key")
+	scope, key := fs.String("scope", "ip", "scope: ip, prefix, asn, ja4, header_fp, ua, country"), fs.String("key", "", "target key (ua: text the User-Agent contains)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}

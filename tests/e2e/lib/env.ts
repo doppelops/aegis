@@ -13,6 +13,8 @@ export function state(): State {
 export const proxyUrl = (): string => `http://127.0.0.1:${state().proxyPort}`;
 export const adminUrl = (): string => `http://127.0.0.1:${state().adminPort}`;
 export const consoleUrl = (): string => `http://127.0.0.1:${state().uiPort}`;
+/** The proxy of the Aegis that has a demo plugin panel (site panels.test). */
+export const panelProxyUrl = (): string => `http://127.0.0.1:${state().panelProxyPort}`;
 /** The Console in front of the Aegis that has a demo plugin panel. */
 export const panelConsoleUrl = (): string => `http://127.0.0.1:${state().panelUiPort}`;
 
@@ -62,6 +64,17 @@ export async function adminJSON<T>(p: string): Promise<T> {
   const r = await fetch(`${adminUrl()}${p}`, { headers: { authorization: `Bearer ${token}` } });
   if (!r.ok) throw new Error(`GET ${p}: HTTP ${r.status}`);
   return (await r.json()) as T;
+}
+
+/** Admin API write to the Aegis that has a demo plugin panel. */
+export async function panelAdminPUT(p: string, body: unknown): Promise<void> {
+  const token = fs.readFileSync(path.join(state().dir, 'admin.token'), 'utf8').trim();
+  const r = await fetch(`http://127.0.0.1:${state().panelAdminPort}${p}`, {
+    method: 'PUT',
+    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (!r.ok) throw new Error(`PUT ${p}: HTTP ${r.status} ${await r.text()}`);
 }
 
 /**

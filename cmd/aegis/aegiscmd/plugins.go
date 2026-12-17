@@ -4,13 +4,20 @@ import (
 	"net/http"
 	"slices"
 
+	"github.com/doppelops/aegis/internal/ingress"
 	"github.com/doppelops/aegis/pkg/engine"
 	"github.com/doppelops/aegis/pkg/plugin"
 )
 
 func newEngine(pol engine.PolicyEvaluator, builtin []engine.SignalProvider, load engine.SignalProvider, plugins *plugin.Set) *engine.Engine {
 	eng := engine.New(engine.SystemClock{}, pol, signalProviders(builtin, load, plugins.Providers)...)
+	for _, p := range builtin {
+		if obs, ok := p.(engine.DecisionObserver); ok {
+			eng.AddDecisionObserver(obs)
+		}
+	}
 	eng.AddDecisionObserver(plugins.Observers...)
+	ingress.SetEntityResolvers(plugins.Entities)
 	return eng
 }
 

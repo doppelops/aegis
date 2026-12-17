@@ -66,6 +66,11 @@ const STARTER_PRESETS = [
     label: 'Challenge datacenter traffic',
     desc: 'Adds +25 score to cloud/datacenter networks outside safelists (reaches PoW with a datacenter feed while keeping verified crawlers allowed).',
   },
+  {
+    id: 'datacenter-deny',
+    label: 'Block datacenter traffic',
+    desc: 'Blocks cloud/datacenter networks outside safelists with 403. Blocks VPN users, privacy relays, and corporate proxies on hosting IPs too — use Challenge if you want humans on those networks to pass.',
+  },
 ];
 
 export function PoliciesPage({

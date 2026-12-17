@@ -15,11 +15,11 @@ const selfTestReason = "self-test"
 // selfTestPassedPage is the page Aegis itself serves at the test address once the visitor holds a pass.
 var selfTestPassedPage = template.Must(template.New("passed").Parse(`<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="robots" content="noindex"><title>Passed · Aegis test</title>
+<meta name="robots" content="noindex"><title>Passed · {{.Product}} test</title>
 <style>body{font:16px/1.5 system-ui,sans-serif;margin:0;min-height:100vh;display:grid;place-items:center;background:#f6f8fb;color:#1a2232}
 main{max-width:30rem;padding:2rem;text-align:center}h1{font-size:1.4rem;margin:0 0 .5rem}p{margin:.4rem 0;color:#4a5568}code{font-size:.9em}</style>
 </head><body><main><h1>Passed</h1>
-<p><code>{{.Host}}</code> is behind Aegis: this page came from Aegis, not from the site.</p>
+<p><code>{{.Host}}</code> is behind {{.Product}}: this page came from {{.Product}}, not from the site.</p>
 <p>You solved a {{.Kind}} challenge and hold a pass for this browser.</p>
 {{if or (eq .Kind "hold") (eq .Kind "code")}}<p>Open this address again in a minute to try the same step again.</p>{{end}}
 <p>Try another: <a href="?kind=hold">press and hold</a> · <a href="?kind=code">type a code</a> · <a href="?kind=metarefresh">no-JavaScript</a></p>
@@ -68,7 +68,7 @@ func ServeSelfTest(w http.ResponseWriter, r *http.Request, meta engine.RequestMe
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusOK)
-		_ = selfTestPassedPage.Execute(w, map[string]string{"Host": meta.Host, "Kind": string(held)})
+		_ = selfTestPassedPage.Execute(w, map[string]string{"Host": meta.Host, "Kind": string(held), "Product": engine.DefaultProductIdentity().Name})
 		metrics.ObserveRequest("allow", http.StatusOK)
 		return
 	}

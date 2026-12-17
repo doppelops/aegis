@@ -543,7 +543,7 @@ test('17. A column dragged to a new place and resized keeps its place and width 
       (c) => c !== 'ban' && c !== 'rule',
     );
   await expect(gridRows(page)).toHaveCount(2);
-  expect((await order()).slice(0, 4), 'starts as Time, Outcome, Host, Path').toEqual(['time', 'outcome', 'host', 'path']);
+  expect((await order()).slice(0, 5), 'starts as Time, Who, Outcome, Host, Path').toEqual(['time', 'entity', 'outcome', 'host', 'path']);
 
   // Drag Path in front of Host.
   const from = (await header('path').boundingBox())!;
@@ -552,7 +552,7 @@ test('17. A column dragged to a new place and resized keeps its place and width 
   await page.mouse.down();
   await page.mouse.move(to.x + 12, to.y + to.height / 2, { steps: 12 });
   await page.mouse.up();
-  await expect.poll(async () => (await order()).slice(0, 4), 'Path moved in front of Host').toEqual(['time', 'outcome', 'path', 'host']);
+  await expect.poll(async () => (await order()).slice(0, 5), 'Path moved in front of Host').toEqual(['time', 'entity', 'outcome', 'path', 'host']);
 
   // The move is animated: wait until the header has stopped before reaching for its edge.
   let lastX = -1;
@@ -578,7 +578,7 @@ test('17. A column dragged to a new place and resized keeps its place and width 
   await page.reload();
   await expect(page.getByRole('heading', { name: 'Aegis Console' })).toBeVisible();
   await expect(gridRows(page).first()).toBeVisible();
-  expect((await order()).slice(0, 4), 'the new order is remembered').toEqual(['time', 'outcome', 'path', 'host']);
+  expect((await order()).slice(0, 5), 'the new order is remembered').toEqual(['time', 'entity', 'outcome', 'path', 'host']);
   expect(Math.abs((await header('path').boundingBox())!.width - wide), 'and the new width').toBeLessThan(6);
 
   // A header filter narrows the rows to the ones that match.
@@ -593,7 +593,7 @@ test('17. A column dragged to a new place and resized keeps its place and width 
   // Put the layout back so no other test sees it.
   await (await openColumns(page)).getByRole('button', { name: 'Reset layout' }).click();
   await page.keyboard.press('Escape');
-  await expect.poll(async () => (await order()).slice(0, 4), 'Reset layout restores the order').toEqual(['time', 'outcome', 'host', 'path']);
+  await expect.poll(async () => (await order()).slice(0, 5), 'Reset layout restores the order').toEqual(['time', 'entity', 'outcome', 'host', 'path']);
   await expect(gridRows(page), 'and clears the filter').toHaveCount(2);
 });
 
@@ -838,7 +838,7 @@ test('23. Right-clicking an Events row opens full Allow/Challenge/Block actions 
   await expect(menu.getByRole('menuitem', { name: 'Challenge this IP' })).toBeVisible();
   await expect(menu.getByRole('menuitem', { name: 'Block this IP' })).toBeVisible();
   await expect(menu.getByRole('menuitem', { name: 'Allow this User-Agent' })).toBeVisible();
-  await expect(menu.getByRole('menuitem', { name: 'Ban IP now (1h)' })).toBeVisible();
+  await expect(menu.getByRole('radiogroup').getByText('Permanent', { exact: true }), 'a duration choice, Permanent = a rule').toBeVisible();
 
   await menu.getByRole('menuitem', { name: 'Block this IP' }).click();
   await expect(page.getByRole('textbox', { name: /Active profile/ })).toHaveValue('mysite');
@@ -915,9 +915,243 @@ test('25. Events server-side IP/CIDR search finds subnet peers and 1-click Ban s
   await row1.locator('[role="gridcell"]').first().click({ button: 'right' });
   const menu = page.getByRole('menu', { name: 'Row actions' });
   await expect(menu).toBeVisible();
-  await menu.getByRole('menuitem', { name: /Ban subnet .* \(24h\)/ }).click();
+  await menu.getByRole('radiogroup').getByText('24h', { exact: true }).click();
+  await menu.getByRole('menuitem', { name: 'Block this subnet for 24 hours' }).click();
 
   // A rotated IPv6 address in the same subnet is immediately blocked (403); outside stays 200.
   await expect.poll(async () => (await Visitor.visit(IP3_ROTATED, '/subnet-rotated', HTML)).status, { timeout: 10_000 }).toBe(403);
   expect((await Visitor.visit(OUTSIDE, '/subnet-outside-after', HTML)).status).toBe(200);
+});
+
+test('26. Datacenter action Block (403) denies datacenter addresses outright while keeping safelisted crawlers allowed', async ({ page }) => {
+  await openConsole(page);
+  await nav(page, 'Protection');
+  await page.getByRole('tab', { name: /IP lists/ }).click();
+  await page.getByTestId('datacenter-action-mysite').getByText('Block (403)').click();
+  await saveAndApply(page);
+
+  await expect
+    .poll(async () => {
+      const r = await Visitor.visit(DATACENTER, '/dc-block-check', HTML);
+      return r.status === 403 && !r.body.includes('/.well-known/aegis/verify') && !r.body.includes('origin ok');
+    }, { timeout: 10_000 })
+    .toBe(true);
+  const good = await Visitor.visit(SAFELISTED, '/dc-block-check', HTML);
+  expect(good.status, 'safelisted crawler stays allowed under datacenter-deny').toBe(200);
+  expect(good.body).toContain('origin ok');
+
+  // Restore Challenge (PoW) so preset switching cleanly swaps back to the challenge page.
+  await page.getByTestId('datacenter-action-mysite').getByText('Challenge (PoW)').click();
+  await saveAndApply(page);
+  await expect
+    .poll(async () => (await Visitor.visit(DATACENTER, '/dc-challenge-restored', HTML)).body, { timeout: 10_000 })
+    .toContain('/.well-known/aegis/verify');
+});
+
+test('27. A one-hour User-Agent challenge set on Bans & blocks reaches the proxy, refuses Allow, and can be removed', async ({ page }) => {
+  const IP = '192.0.2.60';
+  const BOT = { ...HTML, 'user-agent': 'Mozilla/5.0 (compatible; E2EScopeBot/1.0)' };
+  expect((await Visitor.visit(IP, '/ua-scope', BOT)).body, 'before the decision').toContain('origin ok');
+
+  await openConsole(page);
+  await nav(page, 'Bans & blocks');
+  await page.getByRole('button', { name: 'Add', exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('textbox').first().click();
+  await page.getByRole('option', { name: 'User-Agent contains' }).click();
+  await expect(dialog.getByRole('radio', { name: 'Allow' }), 'anyone can send a User-Agent, so it cannot be allowed').toBeDisabled();
+  await dialog.getByPlaceholder('Applebot').fill('e2escopebot');
+  await dialog.getByRole('radiogroup').first().getByText('Challenge', { exact: true }).click();
+  await dialog.getByRole('radiogroup').nth(1).getByText('1 hour', { exact: true }).click();
+  await expect(dialog.getByRole('radio', { name: 'Challenge' })).toBeChecked();
+  await dialog.getByRole('button', { name: 'Challenge', exact: true }).click();
+
+  await expect.poll(async () => (await Visitor.visit(IP, '/ua-scope', BOT)).body, { timeout: 10_000 }).toContain('/.well-known/aegis/verify');
+  expect((await Visitor.visit(IP, '/ua-scope', HTML)).body, 'another User-Agent from the same address').toContain('origin ok');
+
+  const row = gridRow(page, 'decisions', 'e2escopebot');
+  await expect(row).toContainText('Challenge');
+  await expect(row, 'a countdown, not a date').toContainText(/in (59m|1h 0m)/);
+  await rowActions(row).getByRole('button', { name: /Remove/ }).click();
+  await expect.poll(async () => (await Visitor.visit(IP, '/ua-scope', BOT)).body, { timeout: 10_000 }).toContain('origin ok');
+});
+
+test('28. Right-click leads with the row\'s entity: a 1-hour Challenge on an unverified crawler reaches the proxy, and Filter by entity works', async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  const IP = '192.0.2.61';
+  const BOT = { ...HTML, 'user-agent': 'Mozilla/5.0 (compatible; DuckDuckBot/1.1; +http://duckduckgo.com/duckduckbot.html)' };
+  expect((await Visitor.visit(IP, '/entity-menu', BOT)).body, 'before the decision').toContain('origin ok');
+
+  await openConsole(page);
+  await nav(page, 'Events');
+  await page.getByPlaceholder(/Search IP/).fill('entity-menu');
+  const row = gridRow(page, 'events', '/entity-menu');
+  await expect(row).toBeVisible({ timeout: 10_000 });
+  await row.locator('[role="gridcell"]').first().click({ button: 'right' });
+
+  const menu = page.getByRole('menu', { name: 'Row actions' });
+  await expect(menu).toBeVisible();
+  const box = (await menu.boundingBox())!;
+  expect(box.y >= 8 && box.y + box.height <= 1080 - 8 && box.x + box.width <= 1920 - 8, `menu inside a 1080p screen (${JSON.stringify(box)})`).toBe(true);
+  const targets = menu.locator('[data-testid^="ctx-target-"]');
+  await expect(targets.first(), 'the entity comes first').toHaveAttribute('data-testid', 'ctx-target-entity');
+  await expect(targets.first()).toContainText('DuckDuckBot (not verified)');
+  // The User-Agent row is folded into the entity (same text); ASN and header FP need GeoIP and header fingerprints, off here.
+  await expect(menu.getByTestId('ctx-target-ua')).toHaveCount(0);
+  for (const id of ['ip', 'prefix', 'path']) {
+    await expect(menu.getByTestId(`ctx-target-${id}`)).toBeVisible();
+  }
+
+  await menu.getByRole('radiogroup').getByText('1h', { exact: true }).click();
+  await expect(menu.getByRole('menuitem', { name: 'Allow this crawler for 1 hour' }), 'anyone can send a User-Agent').toBeDisabled();
+  await expect(menu.getByRole('menuitem', { name: 'Block this path for 1 hour' }), 'only a rule matches a path').toBeDisabled();
+  await menu.getByRole('menuitem', { name: 'Challenge this crawler for 1 hour' }).click();
+
+  await expect.poll(async () => (await Visitor.visit(IP, '/entity-menu', BOT)).body, { timeout: 10_000 }).toContain('/.well-known/aegis/verify');
+  expect((await Visitor.visit(IP, '/entity-menu', HTML)).body, 'another User-Agent from the same address').toContain('origin ok');
+
+  // The duration choice is remembered, and Filter by entity narrows Events to this crawler.
+  await row.locator('[role="gridcell"]').first().click({ button: 'right' });
+  await expect(menu.getByRole('radiogroup').getByRole('radio', { name: '1h' })).toBeChecked();
+  await menu.getByRole('menuitem', { name: 'Filter by DuckDuckBot (not verified)' }).click();
+  await expect(page.getByTestId('active-entity-filter')).toContainText('crawler:duckduckbot:unverified');
+
+  await nav(page, 'Bans & blocks');
+  const ban = gridRow(page, 'decisions', 'duckduckbot');
+  await expect(ban).toContainText('Challenge');
+  await rowActions(ban).getByRole('button', { name: /Remove/ }).click();
+  await expect.poll(async () => (await Visitor.visit(IP, '/entity-menu', BOT)).body, { timeout: 10_000 }).toContain('origin ok');
+});
+
+test('29. A crawler that is not always allowed says it meets normal rules, and its Block link blocks it on the site\'s profile', async ({ page }) => {
+  const IP = '192.0.2.62';
+  const BOT = { ...HTML, 'user-agent': 'Mozilla/5.0 (compatible; PerplexityBot/1.0; +https://perplexity.ai/perplexitybot)' };
+  expect((await Visitor.visit(IP, '/crawler-block', BOT)).status, 'before the rule').toBe(200);
+
+  await openConsole(page);
+  await nav(page, 'Protection');
+  await page.getByRole('tab', { name: /IP lists/ }).click();
+  const row = page.getByTestId('crawler-perplexitybot');
+  await expect(row.getByRole('switch', { name: 'PerplexityBot' })).not.toBeChecked();
+  await expect(row).toContainText('Normal rules');
+  await expect(page.getByText(/It is not blocked/), 'off is not the same as blocked').toBeVisible();
+  await row.getByRole('button', { name: 'Block...' }).click();
+
+  await expect(page.getByRole('textbox', { name: /Active profile/ }), 'the site\'s profile, not "default"').toHaveValue('mysite');
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByTestId('rule-summary')).toContainText('the User-Agent contains "PerplexityBot"');
+  await expect(dialog.getByTestId('rule-summary')).toContainText('Block (HTTP 403)');
+  await dialog.getByRole('button', { name: 'Save rule' }).click();
+  await saveAndApply(page);
+
+  await expect.poll(async () => (await Visitor.visit(IP, '/crawler-block', BOT)).status, { timeout: 10_000 }).toBe(403);
+  expect((await Visitor.visit(IP, '/crawler-block', HTML)).status, 'other User-Agents are unaffected').toBe(200);
+});
+
+test('30. By entity rolls a crawler\'s requests into one row (count, IPs, worst outcome) that expands and collapses, and allow-rule traffic can be hidden', async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  const BOT = { ...HTML, 'user-agent': 'Mozilla/5.0 (compatible; YandexBot/3.0; +http://yandex.com/bots)' };
+  expect((await Visitor.visit('192.0.2.64', '/nest-a', BOT)).status).toBe(200);
+  expect((await Visitor.visit('192.0.2.65', '/nest-b', BOT)).status).toBe(200);
+  expect((await Visitor.visit('192.0.2.65', '/nest-c', BOT)).status).toBe(200);
+
+  await openConsole(page);
+  await nav(page, 'Events');
+  const search = page.getByPlaceholder(/Search IP/);
+  await search.fill('/nest-');
+  await expect(gridRow(page, 'events', '/nest-c')).toBeVisible({ timeout: 10_000 });
+
+  // Block one of its addresses for an hour from the menu, so the group holds a block.
+  await gridRow(page, 'events', '/nest-b').locator('[role="gridcell"]').first().click({ button: 'right' });
+  const menu = page.getByRole('menu', { name: 'Row actions' });
+  await menu.getByRole('radiogroup').getByText('1h', { exact: true }).click();
+  await menu.getByRole('menuitem', { name: 'Block this IP for 1 hour' }).click();
+  await expect.poll(async () => (await Visitor.visit('192.0.2.65', '/nest-d', BOT)).status, { timeout: 10_000 }).toBe(403);
+  await expect(gridRow(page, 'events', '/nest-d')).toBeVisible({ timeout: 10_000 });
+
+  await page.getByRole('radiogroup', { name: 'Rows' }).getByText('By entity', { exact: true }).click();
+  const parent = gridRows(page, 'events').filter({ has: page.getByTestId('entity-group') }).first();
+  await expect(parent).toContainText('YandexBot (not verified)');
+  await expect(parent).toContainText('4×');
+  await expect(parent).toContainText('2 IPs');
+  await expect(parent, 'the worst outcome in the group').toContainText('Block');
+  await expect(gridRow(page, 'events', '/nest-a'), 'collapsed').toHaveCount(0);
+
+  await parent.getByTestId('entity-group').click();
+  await expect(gridRow(page, 'events', '/nest-a'), 'expanded').toBeVisible();
+  await expect(gridRow(page, 'events', '/nest-b')).toBeVisible();
+  await parent.getByTestId('entity-group').click();
+  await expect(gridRow(page, 'events', '/nest-a'), 'collapsed again').toHaveCount(0);
+
+  // Right-click on the rolled-up row acts on the whole entity.
+  await parent.locator('[role="gridcell"]').first().click({ button: 'right' });
+  await expect(menu.locator('[data-testid^="ctx-target-"]').first()).toContainText('YandexBot (not verified)');
+  await page.keyboard.press('Escape');
+
+  // A request an Allow rule let through (the ACME preset) hides with "Hide allow-rule traffic".
+  expect((await Visitor.visit('192.0.2.67', '/.well-known/acme-challenge/nest-quiet', HTML)).status).toBe(200);
+  await search.fill('nest-quiet');
+  await expect(gridRow(page, 'events', 'nest-quiet')).toBeVisible({ timeout: 10_000 });
+  await page.getByText('Hide allow-rule traffic', { exact: true }).click();
+  await expect(gridRow(page, 'events', 'nest-quiet')).toHaveCount(0);
+  await expect(page.getByText(/allow-rule hidden/)).toBeVisible();
+
+  await nav(page, 'Bans & blocks');
+  await rowActions(gridRow(page, 'decisions', '192.0.2.65')).getByRole('button', { name: /Remove/ }).click();
+});
+
+test('31. Personal agents (Poppy) on Bot signatures: the agent list refuses a bad address, and a forged session is scored once it is on', async ({ page }) => {
+  const forged = () => Visitor.visit('192.0.2.97', '/poppy-forged', { ...HTML, 'poppy-session': 'forged.session.jwt' }).then((r) => r.body);
+  expect(await forged(), 'off by default: the header is not looked at').toContain('origin ok');
+
+  await openConsole(page);
+  await nav(page, 'Protection');
+  await page.getByRole('tab', { name: /Bot signatures/ }).click();
+  const card = page.getByTestId('poppy-card');
+  await card.getByTestId('poppy-enabled').locator('xpath=ancestor::*[contains(@class,"mantine-Switch-root")][1]').locator('.mantine-Switch-track').click();
+  await expect(card.getByTestId('poppy-no-agents'), 'on with no agents says why nothing will verify').toBeVisible();
+  const agent = card.getByRole('textbox', { name: 'Agent client_id' });
+  await agent.fill('http://agent.example/client.json');
+  await card.getByRole('button', { name: 'Add agent' }).click();
+  await expect(card.getByText('The address must start with https://')).toBeVisible();
+  await agent.fill('https://agent.example/client.json');
+  await card.getByRole('button', { name: 'Add agent' }).click();
+  await expect(card.getByText('https://agent.example/client.json')).toBeVisible();
+  await expect(card.getByTestId('poppy-no-agents')).toHaveCount(0);
+  await saveAndApply(page);
+
+  await expect.poll(forged, { timeout: 10_000 }).not.toContain('origin ok');
+  const cfg = await adminJSON<{ poppy?: { enabled: boolean; allowed_clients?: string[]; invalid_score: number } }>('/api/v1/config');
+  expect(cfg.poppy).toMatchObject({ enabled: true, allowed_clients: ['https://agent.example/client.json'], invalid_score: 45 });
+  await expect.poll(async () => (await eventFor('/poppy-forged'))?.tags ?? []).toContain('poppy:invalid');
+  expect((await Visitor.visit('192.0.2.98', '/poppy-none', HTML)).body, 'no header: untouched').toContain('origin ok');
+});
+
+test('32. Overview shows challenged & blocked paths and drills into server-side Events ?path= history', async ({ page }) => {
+  // Trigger several fresh stops on a distinctive path so it is guaranteed present in summary.top_paths.
+  for (let i = 0; i < 5; i++) {
+    const stopped = await Visitor.visit(DATACENTER, '/e2e-path-drill/item', HTML);
+    expect(stopped.status).not.toBe(200);
+  }
+
+  await expect
+    .poll(async () => {
+      const s = await adminJSON<{ top_paths?: { path: string }[] }>('/api/v1/events/summary');
+      return (s.top_paths ?? []).some((p) => p.path === '/e2e-path-drill/item');
+    }, { timeout: 10_000 })
+    .toBe(true);
+
+  await openConsole(page);
+  await nav(page, 'Overview');
+  const row = page.getByTestId('top-path-row').filter({ hasText: '/e2e-path-drill/item' }).first();
+  await expect(row).toBeVisible({ timeout: 10_000 });
+  await row.click();
+
+  await expect(page.getByTestId('active-path-filter')).toContainText('/e2e-path-drill/item');
+  await expect(gridRow(page, 'events', '/e2e-path-drill/item')).toBeVisible({ timeout: 10_000 });
+
+  // Typing a path directly into the search box also queries ?path= server-side in history mode.
+  await page.getByRole('button', { name: 'Clear path filter' }).click();
+  await page.getByPlaceholder(/Search IP/).fill('/secret-test');
+  await expect(gridRow(page, 'events', '/secret-test')).toBeVisible({ timeout: 10_000 });
 });

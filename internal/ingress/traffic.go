@@ -47,10 +47,10 @@ var uaClasses = []struct {
 	class TrafficClass
 	subs  [][]byte
 }{
-	{ClassAIAssistant, subs("chatgpt-user", "claude-user", "claude-web", "perplexity-user", "meta-externalfetcher", "mistralai-user", "duckassistbot")},
+	{ClassAIAssistant, subs("chatgpt-user", "claude-user", "claude-web", "perplexity-user", "meta-externalfetcher", "mistralai-user", "duckassistbot", "muse-personalagent")},
 	{ClassAITraining, subs("gptbot", "claudebot", "anthropic-ai", "ccbot", "bytespider", "amazonbot", "meta-externalagent", "diffbot", "imagesiftbot", "omgilibot", "petalbot", "cohere-ai", "youbot", "facebookbot")},
 	{ClassSearchCrawl, subs("googlebot", "bingbot", "applebot", "oai-searchbot", "claude-searchbot", "perplexitybot", "duckduckbot", "yandexbot", "baiduspider", "seznambot", "meta-webindexer")},
-	{ClassLinkPreview, subs("slackbot", "discordbot", "twitterbot", "linkedinbot", "facebookexternalhit", "facebot", "whatsapp", "telegrambot", "bluesky", "mastodon")},
+	{ClassLinkPreview, subs("slackbot", "discordbot", "twitterbot", "linkedinbot", "facebookexternalhit", "facebot", "whatsapp", "telegrambot", "bluesky", "mastodon", "hatchfeed")},
 	{ClassAutomation, subs("headlesschrome", "scrapy", "puppeteer", "playwright", "phantomjs", "selenium")},
 	{ClassScript, subs("curl/", "python-requests", "python-urllib", "python-httpx", "aiohttp", "go-http-client", "libwww-perl", "wget/", "axios/", "node-fetch", "okhttp", "java/", "apache-httpclient")},
 	// "bot" alone would catch phone models such as Cubot, so it must end the word.
@@ -76,8 +76,12 @@ var feedClasses = map[string]TrafficClass{
 const maxClassifiedUA = 256
 
 // Classify labels a request. verified is true when something other than the User-Agent backs the label:
-// a valid Web Bot Auth signature, or an address on a crawler's published list.
+// a valid Web Bot Auth signature, a valid Poppy session (an AI assistant acting for a person), or an
+// address on a crawler's published list.
 func Classify(meta engine.RequestMeta, dec engine.Decision) (class TrafficClass, verified bool) {
+	if _, ok := poppyAgent(dec); ok {
+		return ClassAIAssistant, true
+	}
 	for _, a := range dec.Audit {
 		for _, t := range a.Tags {
 			switch {
@@ -129,8 +133,12 @@ func classifyUA(ua string) TrafficClass {
 }
 
 // VerifiedCaller names the verified bot behind a request: a Web Bot Auth directory that verified its
-// signature, else a built-in crawler whose User-Agent and published address the request matched.
+// signature, else the agent (its client_id host) whose Poppy session checked out, else a built-in
+// crawler whose User-Agent and published address the request matched.
 func VerifiedCaller(dec engine.Decision) (string, bool) {
+	if host, ok := poppyAgent(dec); ok && !slices.ContainsFunc(dec.Audit, func(a engine.AuditEntry) bool { return slices.Contains(a.Tags, webBotAuthVerified) }) {
+		return CleanAgentText(host, AgentCallerLen), true
+	}
 	var crawler, directory string
 	var signed bool
 	for _, a := range dec.Audit {
@@ -154,6 +162,22 @@ func VerifiedCaller(dec engine.Decision) (string, bool) {
 }
 
 const webBotAuthVerified = "web_bot_auth:verified"
+
+// poppyAgent is the client_id host of the agent whose Poppy session the built-in poppy provider
+// verified: its tags count only in that provider's audit entry, so no other provider can claim one.
+func poppyAgent(dec engine.Decision) (string, bool) {
+	for _, a := range dec.Audit {
+		if a.Provider != "poppy" || !slices.Contains(a.Tags, "poppy:verified") {
+			continue
+		}
+		for _, t := range a.Tags {
+			if host, ok := strings.CutPrefix(t, "poppy:client:"); ok && host != "" {
+				return host, true
+			}
+		}
+	}
+	return "", false
+}
 
 // isWebBotAuthDirectory reports whether a tag is "web_bot_auth:<directory name>" rather than one of the
 // result labels the verifier sets (verified, invalid, expired, unknown) or the datacenter opt-in.

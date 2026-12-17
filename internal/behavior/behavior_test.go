@@ -593,3 +593,64 @@ func TestMCPSessionScopeCountsPerSessionAndFallsBackToTheAddress(t *testing.T) {
 	assertScore(t, hit("192.0.2.5", ""), 30, "behavior:per_session") // no session id: counted by address
 	assertScore(t, hit("192.0.2.6", ""), 0)
 }
+
+func TestObserveRefundsExplicitPolicyAllowRequests(t *testing.T) {
+	clk := newClock()
+	scoreOnly := bk("prefix_burst", "prefix", 2*time.Minute, 3, 45)
+	e := newEngine(t, clk, 1000, scoreOnly)
+	m := meta("2001:db8:1::1")
+
+	// 10 policy-allowed requests (e.g. analytics beacons) must not fill a score-only burst bucket.
+	for range 10 {
+		eval(t, e, m)
+		e.Observe(t.Context(), m, engine.Decision{Action: engine.ActionAllow, Reason: "policy:allow-analytics"})
+	}
+	// Dry-run Observe must not refund.
+	eval(t, e, m)
+	e.Observe(engine.WithDryRun(t.Context()), m, engine.Decision{Action: engine.ActionAllow, Reason: "policy:allow-analytics"})
+	// 2 more real requests reach the 3-request budget; the 4th trips.
+	assertScore(t, eval(t, e, m), 0)
+	e.Observe(t.Context(), m, engine.Decision{Action: engine.ActionAllow, Reason: "default-allow"})
+	assertScore(t, eval(t, e, m), 0)
+	e.Observe(t.Context(), m, engine.Decision{Action: engine.ActionAllow, Reason: "default-allow"})
+	assertScore(t, eval(t, e, m), 45, "behavior:prefix_burst")
+
+	// Saturating the bucket to 2*capacity cannot be drained by hitting a policy-allow route,
+	// even when real clock time advances between Evaluate and Observe.
+	for range 10 {
+		eval(t, e, m)
+	}
+	st := e.st.Load()
+	b := &st.buckets[0]
+	k, _ := b.key(m.ClientIP, m.Prefix, m.ASN, m.JA4, m.MCPSessionHash)
+	before := st.tbl.add(k, clk.Now().Sub(e.epoch).Nanoseconds(), 0, b.capacity)
+	for range 10 {
+		eval(t, e, m)
+		clk.Advance(time.Nanosecond)
+		e.Observe(t.Context(), m, engine.Decision{Action: engine.ActionAllow, Reason: "policy:allow-analytics"})
+	}
+	after := st.tbl.add(k, clk.Now().Sub(e.epoch).Nanoseconds(), 0, b.capacity)
+	if time.Duration(before-after) > 100*time.Nanosecond {
+		t.Fatalf("saturated bucket drained from %v to %v despite advancing clock", time.Duration(before), time.Duration(after))
+	}
+	assertScore(t, eval(t, e, m), 45, "behavior:prefix_burst")
+
+	// Defense-in-depth: if a request-rate bucket ever carries ban_ttl, Observe refuses to refund it.
+	eBan := newEngine(t, clk, 1000, bk("flood_ban", "prefix", 2*time.Minute, 2, 45))
+	eBan.st.Load().buckets[0].banTTL = 10 * time.Minute
+	mBan := meta("2001:db8:2::1")
+	for range 2 {
+		assertScore(t, eval(t, eBan, mBan), 0)
+		eBan.Observe(t.Context(), mBan, engine.Decision{Action: engine.ActionAllow, Reason: "policy:allow-api"})
+	}
+	if res := eval(t, eBan, mBan); res.ShortCircuit != engine.ActionDeny {
+		t.Fatalf("expected ban_ttl bucket not to refund, got %+v", res)
+	}
+
+	allocs := testing.AllocsPerRun(100, func() {
+		e.Observe(t.Context(), m, engine.Decision{Action: engine.ActionAllow, Reason: "policy:allow-analytics"})
+	})
+	if allocs > 0 {
+		t.Fatalf("Observe allocated %v times/op, want 0", allocs)
+	}
+}

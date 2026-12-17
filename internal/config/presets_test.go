@@ -2,6 +2,7 @@ package config_test
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -26,7 +27,7 @@ server:
 		t.Fatalf("duplicate preset err = %v, want duplicate policy preset", err)
 	}
 	// Non-challenging presets load without signing_keys_file.
-	if _, err := config.Decode(strings.NewReader(base + "policies:\n  profiles:\n    web:\n      presets: [public-discovery, link-previews, common-probes]\n")); err != nil {
+	if _, err := config.Decode(strings.NewReader(base + "policies:\n  profiles:\n    web:\n      presets: [public-discovery, link-previews, common-probes, datacenter-deny]\n")); err != nil {
 		t.Fatalf("non-challenging presets failed validation: %v", err)
 	}
 	// ai-scrapers can trigger challenges so missing signing_keys_file fails closed.
@@ -51,5 +52,21 @@ server:
 	// Example config using presets must pass strict config.Load.
 	if _, err := config.Load(filepath.Join("..", "..", "examples", "presets.yaml")); err != nil {
 		t.Fatalf("examples/presets.yaml failed config.Load: %v", err)
+	}
+}
+
+func TestDatacenterDenyPreset(t *testing.T) {
+	rules, err := config.ExpandProfileRules(config.ProfileConfig{Presets: config.StringList{"datacenter-deny"}})
+	if err != nil || len(rules) != 1 {
+		t.Fatalf("ExpandProfileRules(datacenter-deny) = %+v, err=%v", rules, err)
+	}
+	r := rules[0]
+	if r.ID != "preset:datacenter-deny:feeds" || r.Action != "deny" || r.Weight != 0 {
+		t.Fatalf("rule = %+v, want deny rule with weight 0", r)
+	}
+	for _, tag := range []string{"feed:datacenter", "!feed:safelist", "!web_bot_auth:skip_datacenter"} {
+		if !slices.Contains(r.Tags, tag) {
+			t.Fatalf("tags = %v, missing %q", r.Tags, tag)
+		}
 	}
 }

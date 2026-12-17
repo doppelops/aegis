@@ -93,6 +93,7 @@ type Config struct {
 	Store      StoreConfig      `yaml:"store" json:"store" doc:"Decision StateStore backend (memory, bbolt, or redis)."`
 	Feeds      []FeedConfig     `yaml:"feeds" json:"feeds" doc:"Inline, file, or remote HTTP CIDR/JSON reputation lists."`
 	WebBotAuth WebBotAuthConfig `yaml:"web_bot_auth" json:"web_bot_auth" doc:"Web Bot Auth (RFC 9421 + Ed25519 JWK directory verification synced off the hot path)."`
+	Poppy      PoppyConfig      `yaml:"poppy" json:"poppy" doc:"Personal Agent Protocol 1.0 (Poppy) Poppy-Session checks for the agents you allow (their keys read off the hot path)."`
 	Cloudflare CloudflareConfig `yaml:"cloudflare" json:"cloudflare" doc:"Optional read-only Cloudflare integration (ADR-0012): Aegis only reads, it never changes the Cloudflare account."`
 	Policies   PoliciesConfig   `yaml:"policies" json:"policies" doc:"Named route policy profiles and structured/CEL rules."`
 	Behavior   BehaviorConfig   `yaml:"behavior" json:"behavior" doc:"Sharded, memory-bounded behavioral leaky buckets (v0.2)."`
@@ -148,11 +149,33 @@ type ServerConfig struct {
 	} `yaml:"forward_auth" json:"forward_auth" doc:"Forward-auth endpoint path and redirect challenge settings."`
 }
 
-// BrandingConfig sets what the challenge page shows above its message and at its foot.
+// BrandingConfig sets what challenge and block pages show above their message and in their attribution area.
 type BrandingConfig struct {
-	Name       string `yaml:"name,omitempty" json:"name,omitempty" doc:"Name shown on the challenge page in place of the hostname (a route's display_name wins). At most 64 characters."`
-	LogoFile   string `yaml:"logo_file,omitempty" json:"logo_file,omitempty" doc:"PNG, JPEG, GIF, WebP or SVG file shown above the name, at most 64 KiB; inlined into the page and reloaded when it changes."`
-	HideFooter bool   `yaml:"hide_footer,omitempty" json:"hide_footer,omitempty" doc:"Hide the 'Protected by Aegis' line at the foot of the challenge page."`
+	Name           string `yaml:"name,omitempty" json:"name,omitempty" doc:"Name shown on challenge and block pages in place of the hostname (a route's display_name wins). At most 64 characters."`
+	LogoFile       string `yaml:"logo_file,omitempty" json:"logo_file,omitempty" doc:"PNG, JPEG, GIF, WebP or SVG file shown above the name, at most 64 KiB; inlined into the page and reloaded when it changes."`
+	HideFooter     bool   `yaml:"hide_footer,omitempty" json:"hide_footer,omitempty" doc:"Hide product attribution on challenge and block pages (backwards-compatible alias for attribution: none)."`
+	Attribution    string `yaml:"attribution,omitempty" json:"attribution,omitempty" doc:"How product attribution appears on challenge and block pages: badge (default, prominent), footer (subtle line), or none (hidden)."`
+	BlockPage      *bool  `yaml:"block_page,omitempty" json:"block_page,omitempty" doc:"Serve a styled HTML page for browser (Accept: text/html) 403/429 blocks; non-browsers keep plain text or JSON (default true)."`
+	ResponseHeader *bool  `yaml:"response_header,omitempty" json:"response_header,omitempty" doc:"Include the version-free protection response header (X-Protected-By) on challenge and block responses (default true)."`
+}
+
+// EffectiveAttribution resolves the active attribution mode, honoring hide_footer when attribution is unset.
+func (b BrandingConfig) EffectiveAttribution() engine.AttributionMode {
+	if b.Attribution != "" {
+		return engine.AttributionMode(b.Attribution)
+	}
+	if b.HideFooter {
+		return engine.AttributionNone
+	}
+	return engine.AttributionBadge
+}
+
+// EffectiveBlockPage reports whether browser 403/429 responses render the styled HTML block page (default true).
+func (b BrandingConfig) EffectiveBlockPage() bool { return b.BlockPage == nil || *b.BlockPage }
+
+// EffectiveResponseHeader reports whether challenge and block responses include the protection header (default true).
+func (b BrandingConfig) EffectiveResponseHeader() bool {
+	return b.ResponseHeader == nil || *b.ResponseHeader
 }
 
 // RouteConfig maps host/path patterns to an upstream origin and policy profile.
@@ -325,9 +348,20 @@ type WebBotAuthConfig struct {
 	Enabled                 bool                        `yaml:"enabled" json:"enabled" doc:"Enable Web Bot Auth signature verification (default false)."`
 	MaxClockSkew            Duration                    `yaml:"max_clock_skew" json:"max_clock_skew" doc:"Allowed clock skew on created/expires timestamps [0s,5m] (default 60s)."`
 	MaxSignatureAge         Duration                    `yaml:"max_signature_age" json:"max_signature_age" doc:"Maximum expires-created validity window [10s,1h] (default 10m)."`
-	SkipDatacenterChallenge bool                        `yaml:"skip_datacenter_challenge,omitempty" json:"skip_datacenter_challenge,omitempty" doc:"Let verified signed agents skip the datacenter-challenge preset (adds the web_bot_auth:skip_datacenter tag to verified agents). Default false."`
+	SkipDatacenterChallenge bool                        `yaml:"skip_datacenter_challenge,omitempty" json:"skip_datacenter_challenge,omitempty" doc:"Let verified signed agents skip the datacenter-challenge and datacenter-deny presets (adds the web_bot_auth:skip_datacenter tag to verified agents). Default false."`
 	Directories             []WebBotAuthDirectoryConfig `yaml:"directories" json:"directories" doc:"Explicitly trusted bot Ed25519 JWK directories synced off the hot path."`
 	Hosts                   StringList                  `yaml:"hosts,omitempty" json:"hosts,omitempty" doc:"Your hostnames; a bot signature must be made for one of them (default: the hostnames listed on proxy routes)."`
+}
+
+// PoppyConfig configures Personal Agent Protocol 1.0 (Poppy) session checks: the signed
+// Poppy-Session header an agent sends for a person (spec §5.2-5.3).
+type PoppyConfig struct {
+	Enabled        bool       `yaml:"enabled" json:"enabled" doc:"Check Poppy-Session headers (default false). Requests without one are never touched."`
+	AllowedClients StringList `yaml:"allowed_clients,omitempty" json:"allowed_clients,omitempty" doc:"Agents' client_id URLs (https) whose sessions are checked; their metadata and keys are read off the hot path from public https addresses, without redirects. A session from any other agent is only tagged poppy:unchecked."`
+	Audience       string     `yaml:"audience,omitempty" json:"audience,omitempty" doc:"This site's identifier a session must name (aud). Default https://<request host> (with the port when not 443); set it to your issuer if the site runs a Poppy issuer."`
+	MaxAge         Duration   `yaml:"max_age" json:"max_age" doc:"How far a session's iat may be from now [5s,10m] (default 60s)."`
+	InvalidScore   int        `yaml:"invalid_score" json:"invalid_score" doc:"Score added to a request whose session is forged or broken [0,100] (default 45; 0 only tags it poppy:invalid)."`
+	AllowVerified  bool       `yaml:"allow_verified,omitempty" json:"allow_verified,omitempty" doc:"Let a request with a valid session skip challenges; bans still apply. Default false (only tagged poppy:verified)."`
 }
 
 // WebBotAuthDirectoryConfig defines a single trusted Web Bot Auth Ed25519 JWK directory (local file or remote HTTPS).
@@ -379,7 +413,7 @@ type PoliciesConfig struct {
 // ProfileConfig groups enforcement mode, optional built-in presets, and ordered rules for a route profile.
 type ProfileConfig struct {
 	Enforcement string       `yaml:"enforcement" json:"enforcement" doc:"Profile enforcement override: enforce or shadow."`
-	Presets     StringList   `yaml:"presets" json:"presets" doc:"Optional built-in starter policy presets expanded after explicit rules (public-discovery, link-previews, common-probes, ai-scrapers, ai-training, agent-endpoints, datacenter-challenge)."`
+	Presets     StringList   `yaml:"presets" json:"presets" doc:"Optional built-in starter policy presets expanded after explicit rules (public-discovery, link-previews, common-probes, ai-scrapers, ai-training, agent-endpoints, datacenter-challenge, datacenter-deny)."`
 	Rules       []RuleConfig `yaml:"rules" json:"rules" doc:"Ordered structured/CEL policy rules."`
 }
 
@@ -474,6 +508,7 @@ func Default() Config {
 	c.Behavior.ReplayWindow = Duration(5 * time.Minute)
 	c.WebBotAuth.MaxClockSkew = Duration(time.Minute)
 	c.WebBotAuth.MaxSignatureAge = Duration(10 * time.Minute)
+	c.Poppy.MaxAge, c.Poppy.InvalidScore = Duration(time.Minute), 45
 	return c
 }
 

@@ -25,11 +25,13 @@ func TestClassifyByUserAgent(t *testing.T) {
 		{"Mozilla/5.0 AppleWebKit/537.36 (compatible; ChatGPT-User/1.0)", "ai-assistant"},
 		{"Claude-User/1.0", "ai-assistant"},
 		{"Perplexity-User/1.0", "ai-assistant"},
+		{"Muse-PersonalAgent/0.3", "ai-assistant"}, // a Personal Agent Protocol (Poppy) agent, seen live
 		{"Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)", "search-crawler"},
 		{"Mozilla/5.0 (compatible; OAI-SearchBot/1.0)", "search-crawler"},
 		{"PerplexityBot/1.0", "search-crawler"},
 		{"Slackbot-LinkExpanding 1.0", "link-preview"},
 		{"facebookexternalhit/1.1", "link-preview"},
+		{"HatchFeed/1.0 (+https://agent.meta.ai; link preview)", "link-preview"}, // seen live
 		// Meta's AI search index crawler wears a Windows Chrome User-Agent; "crawler" in its URL must not win.
 		{"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36 (compatible; meta-webindexer/1.1 (+https://developers.facebook.com/docs/sharing/webmasters/crawler))", "search-crawler"},
 		{"Mozilla/5.0 (compatible; FacebookBot/1.0; +https://developers.facebook.com/docs/sharing/webmasters/facebookbot/)", "ai-training"},
@@ -75,6 +77,20 @@ func TestClassifyPrefersWhatBacksTheLabel(t *testing.T) {
 	// says nothing about which crawler it is, so the User-Agent label stays unverified.
 	if got, verified = ingress.Classify(engine.RequestMeta{UserAgent: "Mozilla/5.0 (compatible; Applebot/0.1)"}, decisionWithTags("feed:safelist")); got.String() != "search-crawler" || verified {
 		t.Errorf("feed:safelist alone = %s, %v; want search-crawler, false", got, verified)
+	}
+}
+
+// A Poppy session the poppy provider verified is a verified AI assistant named by its agent's host;
+// the same tags from any other provider prove nothing.
+func TestClassifyPoppy(t *testing.T) {
+	if got, verified := ingress.Classify(engine.RequestMeta{UserAgent: "x"}, poppyDecision("poppy")); got.String() != "ai-assistant" || !verified {
+		t.Errorf("a verified Poppy session = %s, %v; want ai-assistant, true", got, verified)
+	}
+	if name, ok := ingress.VerifiedCaller(poppyDecision("poppy")); name != "agent.example" || !ok {
+		t.Errorf("Poppy caller = %q, %v", name, ok)
+	}
+	if got, verified := ingress.Classify(engine.RequestMeta{UserAgent: "x"}, poppyDecision("some-plugin")); verified {
+		t.Errorf("Poppy tags from another provider verified: %s", got)
 	}
 }
 

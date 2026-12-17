@@ -109,7 +109,7 @@ func (h *Handler) handleCapabilities(w http.ResponseWriter, _ *http.Request, st 
 		"writable":        st.cfg.Server.Admin.Writable,
 		"config_writable": st.cfg.Server.Admin.Writable && h.applyConfig != nil,
 		"managed_secrets": st.cfg.Server.Admin.Writable && h.manageConfig != nil,
-		"scopes":          []engine.Scope{engine.ScopeIP, engine.ScopePrefix, engine.ScopeASN, engine.ScopeJA4},
+		"scopes":          engine.Scopes(),
 		"code_steps":      engine.CodeSteps(), // for challenge.step_up.code
 		"endpoints":       []string{"/api/v1/capabilities", "/api/v1/status", "/api/v1/decisions", "/api/v1/config", "/api/v1/config/validate", "/api/v1/events", "/api/v1/events/counts", "/api/v1/events/summary", "/api/v1/events/stats", "/api/v1/events/prune", "/api/v1/explain", "/api/v1/check", "/api/v1/integrations/test", "/api/v1/integrations/cloudflare/connection", "/api/v1/integrations/alerts/webhook", "/api/v1/export/cloudflare", "/api/v1/domains", "/api/v1/agents/summary", "/api/v1/plugins"},
 	})

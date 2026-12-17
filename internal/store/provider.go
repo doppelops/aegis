@@ -12,10 +12,12 @@ var (
 	_ engine.SignalProvider = (*DecisionProvider)(nil)
 
 	denyTags     = []string{"store:deny"}
+	powTags      = []string{"store:pow"}
+	allowTags    = []string{"store:allow"}
 	autoDenyTags = []string{"store:auto-deny"}
 )
 
-// DecisionProvider enforces StateStore Deny decisions; manual decisions run ahead of safelists
+// DecisionProvider enforces StateStore decisions; manual decisions run ahead of safelists
 // while automated behavioral decisions run after safelists (docs/CONFIG.md §3).
 type DecisionProvider struct {
 	st        engine.StateStore
@@ -38,41 +40,93 @@ func (p *DecisionProvider) Name() string {
 	return "store"
 }
 
-// Evaluate checks IP, prefix, ASN, and JA4 scopes (IP/prefix only for automated) and short-circuits on matching ActionDeny.
+// uaMatcher is implemented by the stores that hold ScopeUA decisions (MemoryStore and the stores
+// that mirror into one).
+type uaMatcher interface {
+	MatchUserAgent(ua string) (engine.StoredDecision, bool)
+}
+
+// Evaluate applies the strongest matching decision: deny short-circuits, pow asks for at least a
+// proof of work, allow short-circuits allow. Manual decisions match the IP, prefix, ASN, JA4, header
+// fingerprint, country and User-Agent; automated ones only deny an IP or prefix.
 func (p *DecisionProvider) Evaluate(ctx context.Context, snap *engine.EvalSnapshot) (engine.SignalResult, error) {
 	if p == nil || p.st == nil || snap == nil {
 		return engine.SignalResult{}, nil
 	}
-	m := snap.Meta
-	checks := [4]struct {
-		scope engine.Scope
-		key   string
-	}{{engine.ScopeIP, ""}, {engine.ScopePrefix, ""}, {engine.ScopeASN, ""}, {engine.ScopeJA4, ""}}
-	if m.ClientIP.IsValid() {
-		checks[0].key = m.ClientIP.Unmap().String()
+	d, err := p.strongest(ctx, &snap.Meta)
+	if err != nil || d.Action == "" {
+		return engine.SignalResult{}, err
 	}
-	if m.Prefix.IsValid() {
-		checks[1].key = m.Prefix.Masked().String()
+	switch {
+	case p.automated:
+		return engine.SignalResult{Tags: autoDenyTags, ShortCircuit: engine.ActionDeny, Reason: cmp.Or(d.Reason, "auto-deny")}, nil
+	case d.Action == engine.ActionDeny:
+		return engine.SignalResult{Tags: denyTags, ShortCircuit: engine.ActionDeny, Reason: cmp.Or(d.Reason, "manual-deny")}, nil
+	case d.Action == engine.ActionPoW:
+		return engine.SignalResult{Tags: powTags, ShortCircuit: engine.ActionPoW, Reason: cmp.Or(d.Reason, "manual-pow")}, nil
+	default:
+		return engine.SignalResult{Tags: allowTags, ShortCircuit: engine.ActionAllow, Reason: cmp.Or(d.Reason, "manual-allow")}, nil
 	}
-	if !p.automated {
-		if m.ASN != 0 {
-			checks[2].key = strconv.FormatUint(uint64(m.ASN), 10)
-		}
-		checks[3].key = m.JA4
-	}
-	tags, fallback := denyTags, "manual-deny"
-	if p.automated {
-		tags, fallback = autoDenyTags, "auto-deny"
-	}
-	for _, c := range checks {
+}
+
+// strongest returns the strongest decision of this provider's kind that matches m (deny over pow
+// over allow), or a zero decision.
+func (p *DecisionProvider) strongest(ctx context.Context, m *engine.RequestMeta) (engine.StoredDecision, error) {
+	var best engine.StoredDecision
+	for _, c := range p.exactKeys(m) {
 		if c.key == "" {
 			continue
 		}
-		if d, ok, err := p.st.GetDecision(ctx, c.scope, c.key); err != nil {
-			return engine.SignalResult{}, err
-		} else if ok && d.Action == engine.ActionDeny && d.Automated == p.automated {
-			return engine.SignalResult{Tags: tags, ShortCircuit: engine.ActionDeny, Reason: cmp.Or(d.Reason, fallback)}, nil
+		d, ok, err := p.st.GetDecision(ctx, c.scope, c.key)
+		if err != nil {
+			return engine.StoredDecision{}, err
+		}
+		if ok && p.beats(d, best) {
+			if best = d; d.Action == engine.ActionDeny {
+				return best, nil
+			}
 		}
 	}
-	return engine.SignalResult{}, nil
+	return p.matchUA(m.UserAgent, best), nil
+}
+
+// matchUA returns the store's ScopeUA decision for ua when it beats best, else best.
+func (p *DecisionProvider) matchUA(ua string, best engine.StoredDecision) engine.StoredDecision {
+	um, ok := p.st.(uaMatcher)
+	if !ok || p.automated {
+		return best
+	}
+	if d, ok := um.MatchUserAgent(ua); ok && p.beats(d, best) {
+		return d
+	}
+	return best
+}
+
+type scopeKey struct {
+	scope engine.Scope
+	key   string
+}
+
+// exactKeys lists the exact-match keys of m this provider looks up; "" means none for that scope.
+func (p *DecisionProvider) exactKeys(m *engine.RequestMeta) [6]scopeKey {
+	keys := [6]scopeKey{{engine.ScopeIP, ""}, {engine.ScopePrefix, ""}, {engine.ScopeASN, ""}, {engine.ScopeJA4, ""}, {engine.ScopeHeaderFP, ""}, {engine.ScopeCountry, ""}}
+	if m.ClientIP.IsValid() {
+		keys[0].key = m.ClientIP.Unmap().String()
+	}
+	if m.Prefix.IsValid() {
+		keys[1].key = m.Prefix.Masked().String()
+	}
+	if !p.automated {
+		if m.ASN != 0 {
+			keys[2].key = strconv.FormatUint(uint64(m.ASN), 10)
+		}
+		keys[3].key, keys[4].key, keys[5].key = m.JA4, m.HeaderFP, m.Country
+	}
+	return keys
+}
+
+// beats reports whether d is a decision this provider applies (manual ones of any action, or
+// automated denies) and is stronger than best.
+func (p *DecisionProvider) beats(d, best engine.StoredDecision) bool {
+	return d.Automated == p.automated && (!p.automated || d.Action == engine.ActionDeny) && ActionRank(d.Action) > ActionRank(best.Action)
 }

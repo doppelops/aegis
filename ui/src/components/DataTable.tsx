@@ -7,6 +7,7 @@ import {
   GridApi,
   GridReadyEvent,
   ICellRendererParams,
+  IRowNode,
   ModuleRegistry,
   colorSchemeDark,
   colorSchemeLight,
@@ -125,6 +126,27 @@ interface Props<T> {
   groupOrder?: string[];
   /** A fixed height (CSS) with the rows scrolling inside it; without it the table is as tall as its rows. */
   height?: string;
+  /** Nested rows: a parent row's key, or a child row's parent key. Sorting moves a parent with its children under it. */
+  rowGroup?: (row: T) => { key: string; child: boolean } | undefined;
+}
+
+/** Reorders sorted rows so each child follows its parent (children keep their sorted order). */
+function keepChildrenUnderParents<T>(nodes: IRowNode<T>[], rowGroup: NonNullable<Props<T>['rowGroup']>): void {
+  const kids = new Map<string, IRowNode<T>[]>();
+  const tops: IRowNode<T>[] = [];
+  for (const n of nodes) {
+    const g = n.data ? rowGroup(n.data) : undefined;
+    if (g?.child) kids.set(g.key, [...(kids.get(g.key) ?? []), n]);
+    else tops.push(n);
+  }
+  const out = tops.flatMap((n) => {
+    const g = n.data ? rowGroup(n.data) : undefined;
+    const mine = g ? (kids.get(g.key) ?? []) : [];
+    if (g) kids.delete(g.key);
+    return [n, ...mine];
+  });
+  for (const orphans of kids.values()) out.push(...orphans);
+  nodes.splice(0, nodes.length, ...out);
 }
 
 function valueType<T>(c: DataColumn<T>, sample: T | undefined): 'number' | 'boolean' | 'text' {
@@ -132,7 +154,7 @@ function valueType<T>(c: DataColumn<T>, sample: T | undefined): 'number' | 'bool
   return typeof v === 'number' ? 'number' : typeof v === 'boolean' ? 'boolean' : 'text';
 }
 
-export function DataTable<T>({ id, data, columns, getRowId, onRowClick, onRowContextMenu, initialSort, empty, toolbar, groupOrder, height }: Props<T>) {
+export function DataTable<T>({ id, data, columns, getRowId, onRowClick, onRowContextMenu, initialSort, empty, toolbar, groupOrder, height, rowGroup }: Props<T>) {
   const scheme = useComputedColorScheme('dark', { getInitialValueInEffect: true });
   const theme = useMemo(
     () =>
@@ -295,9 +317,15 @@ export function DataTable<T>({ id, data, columns, getRowId, onRowClick, onRowCon
         const known = new Set(colsRef.current.map((c) => c.id));
         const kept = stored.state.filter((s) => known.has(s.colId));
         const have = new Set(kept.map((s) => s.colId));
-        const added = colsRef.current.filter((c) => !have.has(c.id)).map((c) => startState(c, stored.fit));
+        // A column added since goes where it is defined (after the column before it), not at the end.
+        const merged = [...kept];
+        colsRef.current.forEach((c, i) => {
+          if (have.has(c.id)) return;
+          const prev = colsRef.current.slice(0, i).reverse().find((p) => merged.some((s) => s.colId === p.id));
+          merged.splice(prev ? merged.findIndex((s) => s.colId === prev.id) + 1 : 0, 0, startState(c, stored.fit));
+        });
         fitRef.current = stored.fit;
-        e.api.applyColumnState({ state: [...kept, ...added], applyOrder: true });
+        e.api.applyColumnState({ state: merged, applyOrder: true });
       }
       setVisible(new Set(e.api.getColumnState().filter((s) => !s.hide).map((s) => s.colId)));
     },
@@ -453,6 +481,7 @@ export function DataTable<T>({ id, data, columns, getRowId, onRowClick, onRowCon
           onColumnVisible={sync}
           onColumnPinned={sync}
           onSortChanged={sync}
+          postSortRows={rowGroup ? (p) => keepChildrenUnderParents(p.nodes, rowGroup) : undefined}
           onColumnResized={(e) => {
             if (!e.finished || !e.column) return;
             // A hand-made resize (or double-click auto-fit) turns the shared-width layout into exact widths.

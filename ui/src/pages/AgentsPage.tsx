@@ -4,7 +4,7 @@ import { notifications } from '@mantine/notifications';
 import { IconRefresh, IconRoute, IconShieldCheck } from '@tabler/icons-react';
 import { AgentCallerRow, AgentMethodRow, AgentProtocol, AgentSummary, SignatureAgentRow, api, formatAge } from '../api/client';
 import { DataTable, dataCol } from '../components/DataTable';
-import { RowContextMenu, RuleActionsMenu } from '../components/RuleActionsMenu';
+import { DecisionRequest, RowContextMenu, RuleActionsMenu } from '../components/RuleActionsMenu';
 import type { ThrottleTarget } from '../utils/ruleActions';
 import type { RuleDraft } from '../utils/ruleBuilder';
 import { AegisConfig, WebBotAuthDirectoryConfig } from '../api/configTypes';
@@ -20,6 +20,7 @@ interface Props {
   onOpenSites: () => void;
   canWrite?: boolean;
   onRuleAction?: (draft: RuleDraft) => void;
+  onDecide?: (d: DecisionRequest) => void;
   onThrottle?: (target: ThrottleTarget) => void;
   onOpenBotSignatures: () => void;
 }
@@ -68,7 +69,7 @@ const methodColumns = [
 ];
 
 const cc = dataCol<AgentCallerRow>;
-const callerColumns = (canWrite: boolean, onRule?: (draft: RuleDraft) => void, onThrottle?: (target: ThrottleTarget) => void) => [
+const callerColumns = (canWrite: boolean, onRule?: (draft: RuleDraft) => void, onThrottle?: (target: ThrottleTarget) => void, onDecide?: (d: DecisionRequest) => void) => [
   cc('name', 'Caller', (c) => c.name, (c) => (
     <Group gap={6} wrap="nowrap">
       <Code>{c.name}</Code>
@@ -84,13 +85,13 @@ const callerColumns = (canWrite: boolean, onRule?: (draft: RuleDraft) => void, o
   cc('requests', 'Requests', (c) => c.requests, (c) => <Text size="xs">{c.requests.toLocaleString()}</Text>, { defaultVisible: true, width: 80, align: 'right' }),
   cc('denied', 'Blocked', (c) => c.denied, (c) => <Text size="xs" c={c.denied > 0 ? 'red' : 'dimmed'}>{c.denied.toLocaleString()}</Text>, { defaultVisible: true, width: 80, align: 'right' }),
   cc('last_seen', 'Last seen', (c) => c.last_seen, (c) => <Text size="xs" c="dimmed">{formatAge(c.last_seen)}</Text>, { defaultVisible: true, width: 100 }),
-  cc('rule', 'Rule', () => '', (c) => (onRule ? <RuleActionsMenu asn={c.asn} verifiedCaller={c.verified ? c.name : undefined} userAgent={c.verified ? undefined : c.name} disabled={!canWrite} onRule={onRule} onThrottle={onThrottle} /> : null), { defaultVisible: true, width: 58, fixed: true, pinRight: true }),
+  cc('rule', 'Rule', () => '', (c) => (onRule ? <RuleActionsMenu asn={c.asn} verifiedCaller={c.verified ? c.name : undefined} userAgent={c.verified ? undefined : c.name} disabled={!canWrite} onRule={onRule} onDecide={onDecide} onThrottle={onThrottle} /> : null), { defaultVisible: true, width: 58, fixed: true, pinRight: true }),
   cc('verified', 'Verified', (c) => c.verified, (c) => (c.verified ? <StatusBadge size="xs" tone="allow">Yes</StatusBadge> : dash), { width: 80 }),
   cc('asn', 'ASN', (c) => c.asn, (c) => <Text size="xs" ff="monospace">{c.asn ? `AS${c.asn}` : '-'}</Text>, { width: 90 }),
   cc('asn_org', 'ASN org', (c) => c.asn_org ?? '', (c) => <Text size="xs">{c.asn_org || '-'}</Text>, { width: 160, title: (c) => c.asn_org }),
 ];
 
-export function AgentsPage({ isAdmin = true, draft, onChange, onOpenSites, onOpenBotSignatures, canWrite = true, onRuleAction, onThrottle }: Props) {
+export function AgentsPage({ isAdmin = true, draft, onChange, onOpenSites, onOpenBotSignatures, canWrite = true, onRuleAction, onDecide, onThrottle }: Props) {
   const [summary, setSummary] = useState<AgentSummary | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -267,7 +268,7 @@ export function AgentsPage({ isAdmin = true, draft, onChange, onOpenSites, onOpe
           <DataTable
             id="agent-callers"
             data={callers}
-            columns={callerColumns(canWrite, onRuleAction, onThrottle)}
+            columns={callerColumns(canWrite, onRuleAction, onThrottle, onDecide)}
             getRowId={(c) => `${c.name}|${c.asn}`}
             onRowContextMenu={onRuleAction ? (caller, me) => setCtxMenu({ x: me.clientX, y: me.clientY, caller }) : undefined}
             toolbar={
@@ -290,6 +291,7 @@ export function AgentsPage({ isAdmin = true, draft, onChange, onOpenSites, onOpe
           canWrite={canWrite}
           onClose={() => setCtxMenu(null)}
           onRule={onRuleAction}
+          onDecide={onDecide}
           onThrottle={onThrottle}
         />
       )}

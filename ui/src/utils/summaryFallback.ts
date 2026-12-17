@@ -1,4 +1,4 @@
-import { AegisEvent, ProtectionSummary, SummaryASN, SummaryCountry, SummaryHost, SummaryMethod, SummaryTimelineBucket } from '../api/client';
+import { AegisEvent, ProtectionSummary, SummaryASN, SummaryCountry, SummaryHost, SummaryMethod, SummaryPath, SummaryTimelineBucket } from '../api/client';
 
 const METHOD_DEFS: { id: string; label: string; kind: string }[] = [
   { id: 'pow_wall', label: 'PoW Challenge Wall', kind: 'challenge' },
@@ -61,6 +61,81 @@ export function buildFallbackSummary(events: AegisEvent[], sinceIso: string, unt
   const asnMap = new Map<number, SummaryASN>();
   const ccMap = new Map<string, SummaryCountry>();
   const hostMap = new Map<string, SummaryHost>();
+  const pathBuckets = new Map<string, { allowed: number; challenged: number; blocked: number; humanRisk: number; reasons: Map<string, number> }>();
+  const pathChildren = new Map<string, string[]>();
+  const pathCollapsed = new Set<string>();
+
+  const looksDynamic = (seg: string) => !seg || seg.length > 24 || /[0-9%=@]/.test(seg);
+  const resolvePathKey = (raw?: string): string => {
+    const clean = (raw ?? '').split('?')[0].trim();
+    if (!clean) return '';
+    const trimmed = clean.replace(/^\/+|\/+$/g, '');
+    if (!trimmed) return '/';
+    const parts = trimmed.split('/');
+    if (parts.length === 1) return `/${parts[0]}`;
+    const parent = `/${parts[0]}`;
+    const wild = `${parent}/*`;
+    const isWild = parts.length >= 3 || looksDynamic(parts[1]);
+    if (pathCollapsed.has(parent)) return wild;
+    const collapseParent = () => {
+      const dst = pathBuckets.get(wild) ?? { allowed: 0, challenged: 0, blocked: 0, humanRisk: 0, reasons: new Map<string, number>() };
+      for (const child of pathChildren.get(parent) ?? []) {
+        const cur = pathBuckets.get(child);
+        if (!cur) continue;
+        dst.allowed += cur.allowed;
+        dst.challenged += cur.challenged;
+        dst.blocked += cur.blocked;
+        dst.humanRisk += cur.humanRisk;
+        for (const [r, n] of cur.reasons) dst.reasons.set(r, (dst.reasons.get(r) ?? 0) + n);
+        pathBuckets.delete(child);
+      }
+      pathBuckets.set(wild, dst);
+      pathChildren.delete(parent);
+      pathCollapsed.add(parent);
+      return wild;
+    };
+    if (isWild) return collapseParent();
+    const key = `${parent}/${parts[1]}`;
+    if (pathBuckets.has(key)) return key;
+    const kids = pathChildren.get(parent) ?? [];
+    if (kids.length >= 3) return collapseParent();
+    kids.push(key);
+    pathChildren.set(parent, kids);
+    return key;
+  };
+  const stopReasonOf = (ev: AegisEvent): string => {
+    if (!ev.reason || ev.reason === 'score-pow' || ev.reason === 'score-metarefresh' || ev.reason === 'score-deny') {
+      const tag = (ev.tags ?? []).find((t) => !t.startsWith('feed:safelist') && !t.startsWith('crawler_verified:'));
+      if (tag) return tag;
+    }
+    return ev.reason ?? '';
+  };
+  // Keep in sync with internal/ingress/admin/summary_paths.go (matchesHardBotToken / isHumanRiskHit).
+  const isHardBotToken = (s?: string): boolean => {
+    if (!s) return false;
+    return (
+      ['waf:', 'trap:', 'honeypot:', 'robots:', 'crawler_impersonation:', 'feed:blocklist', 'feed:challengelist', 'decision:', 'console:', 'replay'].some((p) =>
+        s.startsWith(p),
+      ) ||
+      s.includes('impersonation') ||
+      s.endsWith(':proven')
+    );
+  };
+  const isHumanRisk = (ev: AegisEvent): boolean => {
+    if (ev.datacenter || ev.entity_kind === 'cluster') return false;
+    if (ev.traffic && ev.traffic !== 'browser') return false;
+    if (isHardBotToken(ev.reason) || (ev.tags ?? []).some((t) => isHardBotToken(t))) return false;
+    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(ev.method ?? '') || Boolean(ev.pass_tier)) return true;
+    if ((ev.header_fp ?? '').length >= 5 && ev.header_fp![4].toLowerCase() === 'c') return true;
+    const nav = ev.sec_fetch_mode === 'navigate' || ev.sec_fetch_site === 'same-origin' || ev.sec_fetch_site === 'cross-site';
+    if (!nav) return false;
+    const soft =
+      ev.action === 'metarefresh' ||
+      (ev.reason ?? '').startsWith('behavior:') ||
+      (ev.tags ?? []).some((t) => t.startsWith('behavior:')) ||
+      (ev.kind === 'challenge.issued' && ev.score > 0 && ev.score < 60);
+    return soft;
+  };
 
   for (const ev of events) {
     const ts = Date.parse(ev.timestamp);
@@ -129,7 +204,7 @@ export function buildFallbackSummary(events: AegisEvent[], sinceIso: string, unt
       else if (reason.includes('impersonation')) incMethod('impersonation', isShadow ? 'observed' : 'blocked');
       else if (reason.includes('feed:blocklist') || reason.includes('feed:challengelist')) incMethod('threat_feeds', isShadow ? 'observed' : 'blocked');
       else if (reason.startsWith('behavior:') || reason.includes('replay')) incMethod('rate_limit', isShadow ? 'observed' : 'blocked');
-      else if (ev.datacenter || reason.includes('feed:datacenter') || reason.includes('datacenter-challenge')) incMethod('datacenter', isShadow ? 'observed' : 'blocked');
+      else if (ev.datacenter || reason.includes('feed:datacenter') || reason.includes('datacenter-challenge') || reason.includes('datacenter-deny')) incMethod('datacenter', isShadow ? 'observed' : 'blocked');
       else if (!isShadow) incMethod('policy_scoring', 'blocked');
     }
 
@@ -157,6 +232,22 @@ export function buildFallbackSummary(events: AegisEvent[], sinceIso: string, unt
       else if (isBlocked) rec.blocked++;
       hostMap.set(h, rec);
     }
+    if (ev.path && (ev.kind === 'request.allowed' || isChallenged || (ev.kind === 'request.denied' && !isShadow))) {
+      const key = resolvePathKey(ev.path);
+      if (key) {
+        const rec = pathBuckets.get(key) ?? { allowed: 0, challenged: 0, blocked: 0, humanRisk: 0, reasons: new Map<string, number>() };
+        if (ev.kind === 'request.allowed') {
+          rec.allowed++;
+        } else {
+          if (isChallenged) rec.challenged++;
+          else rec.blocked++;
+          const r = stopReasonOf(ev);
+          if (r) rec.reasons.set(r, (rec.reasons.get(r) ?? 0) + 1);
+          if (isHumanRisk(ev)) rec.humanRisk++;
+        }
+        pathBuckets.set(key, rec);
+      }
+    }
   }
 
   web.total = web.allowed + web.challenged + web.denied;
@@ -178,6 +269,38 @@ export function buildFallbackSummary(events: AegisEvent[], sinceIso: string, unt
     top_countries: sortThreat(Array.from(ccMap.values())),
     top_hosts: Array.from(hostMap.values())
       .sort((a, b) => b.blocked + b.challenged - (a.blocked + a.challenged) || b.allowed - a.allowed)
+      .slice(0, 10),
+    top_paths: Array.from(pathBuckets.entries())
+      .filter(([, p]) => p.blocked + p.challenged > 0)
+      .map(([path, p]): SummaryPath => {
+        let topReason = '';
+        let bestN = 0;
+        for (const [r, n] of p.reasons) {
+          if (n > bestN || (n === bestN && (!topReason || r < topReason))) {
+            topReason = r;
+            bestN = n;
+          }
+        }
+        return {
+          path,
+          allowed: p.allowed,
+          challenged: p.challenged,
+          blocked: p.blocked,
+          ...(topReason ? { top_reason: topReason } : {}),
+          ...(p.humanRisk > 0 ? { human_risk_hits: p.humanRisk } : {}),
+        };
+      })
+      .sort((a, b) => {
+        const aRisk = (a.human_risk_hits ?? 0) > 0 ? 1 : 0;
+        const bRisk = (b.human_risk_hits ?? 0) > 0 ? 1 : 0;
+        if (aRisk !== bRisk) return bRisk - aRisk;
+        return (
+          (b.human_risk_hits ?? 0) - (a.human_risk_hits ?? 0) ||
+          b.blocked + b.challenged - (a.blocked + a.challenged) ||
+          b.allowed - a.allowed ||
+          a.path.localeCompare(b.path)
+        );
+      })
       .slice(0, 10),
     timeline,
   };

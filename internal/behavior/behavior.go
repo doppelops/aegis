@@ -146,6 +146,24 @@ func (t *table) add(k key, now, step, capacity int64) int64 {
 	return s.slots[i].tat - now
 }
 
+// refund undoes one request-rate step (e.g. when an explicit policy allow rule matched). Buckets
+// whose add was capped at the 2*capacity ceiling (within one step of the ceiling, accounting for
+// wall-clock time passing between Evaluate and Observe) are left alone so an attacker cannot drain
+// a saturated bucket by hitting an allowlisted path.
+func (t *table) refund(k key, now, step, capacity int64) {
+	if step <= 0 {
+		return
+	}
+	s := t.shard(k)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i, ok := s.idx[k]
+	if !ok || s.slots[i].tat-now > 2*capacity-step {
+		return
+	}
+	s.slots[i].tat = max(s.slots[i].tat-step, now)
+}
+
 func (t *table) claimBanWrite(k key, now, cooldown int64) bool {
 	s := t.shard(k)
 	s.mu.Lock()
@@ -315,7 +333,7 @@ func (e *Engine) ClearKey(scope engine.Scope, rawKey string) {
 			return
 		}
 		pfx = norm
-	case engine.ScopeASN, engine.ScopeJA4:
+	case engine.ScopeASN, engine.ScopeJA4, engine.ScopeHeaderFP, engine.ScopeUA, engine.ScopeCountry:
 		return
 	default:
 		return
@@ -394,6 +412,31 @@ func (e *Engine) Evaluate(ctx context.Context, snap *engine.EvalSnapshot) (engin
 		e.applyTripped(st.tbl, &res, b, k, now, snap, dry)
 	}
 	return res, nil
+}
+
+// Observe implements engine.DecisionObserver. When an explicit policy allow rule lets a request
+// through (for example an analytics ingest path or webhook), score-only request-rate buckets refund
+// the step Evaluate added so allowed beacons never trip general burst challenges on the visitor's
+// real pages. Buckets configured with ban_ttl are intentionally never refunded so an address
+// flooding an allowlisted path still triggers its configured auto-ban.
+func (e *Engine) Observe(ctx context.Context, meta engine.RequestMeta, dec engine.Decision) {
+	if engine.IsDryRun(ctx) || dec.Action != engine.ActionAllow || !strings.HasPrefix(dec.Reason, "policy:") {
+		return
+	}
+	st := e.st.Load()
+	if len(st.buckets) == 0 {
+		return
+	}
+	now := e.clock.Now().Sub(e.epoch).Nanoseconds()
+	for i := range st.buckets {
+		b := &st.buckets[i]
+		if !b.countsRequests() || b.banTTL > 0 || !b.matchesCall(&meta) {
+			continue
+		}
+		if k, ok := b.key(meta.ClientIP, meta.Prefix, meta.ASN, meta.JA4, meta.MCPSessionHash); ok {
+			st.tbl.refund(k, now, b.interval, b.capacity)
+		}
+	}
 }
 
 func (e *Engine) applyTripped(tbl *table, res *engine.SignalResult, b *bucket, k key, now int64, snap *engine.EvalSnapshot, dry bool) {

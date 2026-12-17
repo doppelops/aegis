@@ -192,12 +192,15 @@ func (r *EventRing) Close() {
 	}
 }
 
+// historyQueryParams are the GET /api/v1/events parameters that make it a history query.
+var historyQueryParams = []string{"since", "until", "kind", "host", "datacenter", "outcome", "tag", "ip", "header_fp", "entity", "path"}
+
 func (h *Handler) handleEvents(w http.ResponseWriter, r *http.Request, _ apiState) {
 	if r.URL.Query().Get("stream") == "1" || strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
 		h.streamEvents(w, r)
 		return
 	}
-	if q := r.URL.Query(); q.Has("since") || q.Has("until") || q.Has("kind") || q.Has("host") || q.Has("datacenter") || q.Has("outcome") || q.Has("tag") || q.Has("ip") || q.Has("header_fp") {
+	if q := r.URL.Query(); slices.ContainsFunc(historyQueryParams, q.Has) {
 		h.queryEvents(w, r)
 		return
 	}

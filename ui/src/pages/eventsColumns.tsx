@@ -1,12 +1,13 @@
 import { ActionIcon, Badge, Code, Group, Text, Tooltip } from '@mantine/core';
-import { IconBan } from '@tabler/icons-react';
+import { IconBan, IconChevronDown, IconChevronRight } from '@tabler/icons-react';
 import { DataColumn, dataCol } from '../components/DataTable';
-import { RuleActionsMenu } from '../components/RuleActionsMenu';
-import type { ThrottleTarget } from '../utils/ruleActions';
+import { DecisionRequest, RuleActionsMenu } from '../components/RuleActionsMenu';
+import { eventSubject, type ThrottleTarget } from '../utils/ruleActions';
 import type { RuleDraft } from '../utils/ruleBuilder';
-import { AegisEvent, actionColor, eventKindColor, formatBytes } from '../api/client';
+import { actionColor, eventKindColor, formatBytes } from '../api/client';
 import { isNotableSignalTag, outcomeLabel } from '../utils/outcome';
 import { trafficMeta } from '../utils/traffic';
+import { EventRow, entityName } from '../utils/eventGroups';
 import { parseUserAgent } from '../utils/userAgent';
 
 // Every flat field of an event is a column here; the Columns picker on the table decides which show.
@@ -76,15 +77,16 @@ interface Opts {
   catchAllRoutes: string[];
   canWrite: boolean;
   onQuickBan: (key: string, ttl?: string, scope?: 'ip' | 'prefix') => void;
+  onDecide: (d: DecisionRequest) => void;
   /** 1-click rule: opens the rule builder filled in, on the profile of the event's route. */
   onRule: (draft: RuleDraft, route?: string) => void;
   /** Optional crawler pacing handler (shown when the crawler_throttle add-on is present & writable). */
   onThrottle?: (target: ThrottleTarget) => void;
 }
 
-type Col = DataColumn<AegisEvent>;
+type Col = DataColumn<EventRow>;
 
-const col = dataCol<AegisEvent>;
+const col = dataCol<EventRow>;
 
 /** Headings of the Columns picker, in the order they are listed. */
 export const EVENT_COLUMN_GROUPS = ['Network & Client', 'Request', 'Response', 'Decision & Signals'];
@@ -95,13 +97,16 @@ const DEC = 'Decision & Signals';
 
 const yes = (v?: boolean) => (v ? <Badge size="xs" variant="light" color="teal">Yes</Badge> : dash);
 
-export function buildEventColumns({ showDate, catchAllRoutes, canWrite, onQuickBan, onRule, onThrottle }: Opts): Col[] {
+export function buildEventColumns({ showDate, catchAllRoutes, canWrite, onQuickBan, onDecide, onRule, onThrottle }: Opts): Col[] {
   return [
     col('time', 'Time', (e) => e.timestamp, (e) => <Text size="xs" ff="monospace" c="dimmed">{formatEventTime(e.timestamp, showDate)}</Text>, {
       group: DEC, defaultVisible: true, width: 112, title: (e) => new Date(e.timestamp).toLocaleString(),
     }),
-    col('outcome', 'Outcome', (e) => outcomeLabel(e).label, (e) => {
-      const o = outcomeLabel(e);
+    col('entity', 'Who', (e) => (e._group ? `${e._group.label} ${e._group.count}` : entityName(e)), whoCell, {
+      group: DEC, defaultVisible: true, width: 130, title: (e) => e.entity_id,
+    }),
+    col('outcome', 'Outcome', (e) => outcomeLabel(e._group?.worst ?? e).label, (e) => {
+      const o = outcomeLabel(e._group?.worst ?? e);
       return (
         <Group gap={4} wrap="nowrap">
           <Badge size="xs" color={o.color} variant="light">{o.label}</Badge>
@@ -125,11 +130,7 @@ export function buildEventColumns({ showDate, catchAllRoutes, canWrite, onQuickB
         {e.datacenter && <Badge size="xs" variant="light" color="gray" className="aegis-no-shrink">DC</Badge>}
       </Group>
     ), { group: NET, defaultVisible: true, width: 150, title: (e) => [e.client_ip, e.asn ? `AS${e.asn}` : '', e.asn_org].filter(Boolean).join(' · ') }),
-    col('client', 'Client', (e) => trafficMeta(e.traffic ?? '').label, (e) => (e.traffic && e.traffic !== 'unknown' ? (
-      <Tooltip label={trafficMeta(e.traffic).tip} withArrow multiline w={240}>
-        <Badge size="xs" variant="light" color={trafficMeta(e.traffic).color}>{trafficMeta(e.traffic).label}</Badge>
-      </Tooltip>
-    ) : dash), { group: NET, defaultVisible: true, width: 90 }),
+    col('client', 'Client', (e) => trafficMeta(e.traffic ?? '').label, trafficBadge, { group: NET, width: 90 }),
     col('reason', 'Reason', (e) => [e.reason ?? '', ...(e.tags ?? [])].filter(Boolean).join(' '), (e) => {
       const tag = reasonBadge(e.reason, e.mode);
       if (tag) {
@@ -171,15 +172,10 @@ export function buildEventColumns({ showDate, catchAllRoutes, canWrite, onQuickB
     ), { defaultVisible: true, width: 54, fixed: true, pinRight: true }),
     col('rule', 'Rule', () => '', (e) => (
       <RuleActionsMenu
-        ip={e.client_ip}
-        prefix={e.prefix}
-        asn={e.asn}
-        userAgent={e.user_agent}
-        path={e.path}
-        verifiedCaller={e.verified_caller}
+        {...eventSubject(e)}
         disabled={!canWrite}
         onRule={(d) => onRule(d, e.route)}
-        onQuickBan={onQuickBan}
+        onDecide={onDecide}
         onThrottle={onThrottle}
       />
     ), { defaultVisible: true, width: 58, fixed: true, pinRight: true }),
@@ -239,4 +235,35 @@ export function buildEventColumns({ showDate, catchAllRoutes, canWrite, onQuickB
     col('token_id', 'Token ID', (e) => e.token_id ?? '', (e) => mono(e.token_id), { group: DEC, width: 130, title: (e) => e.token_id }),
     col('kind', 'Event kind', (e) => e.kind, (e) => <Badge size="xs" color={eventKindColor(e.kind)} variant="light">{e.kind}</Badge>, { group: DEC, width: 150 }),
   ];
+}
+
+/** The entity: a By-entity parent row shows how many requests and IPs it holds; its events are indented under it. */
+function whoCell(e: EventRow) {
+  const g = e._group;
+  if (g) {
+    return (
+      <Group gap={5} wrap="nowrap" data-testid="entity-group">
+        {g.expanded ? <IconChevronDown size={13} /> : <IconChevronRight size={13} />}
+        <Text size="xs" fw={600} truncate="end">{g.label}</Text>
+        <Badge size="xs" variant="light" color="gray" className="aegis-no-shrink">{g.count}×</Badge>
+        {g.ips > 1 && <Text size="xs" c="dimmed" className="aegis-no-shrink">{g.ips} IPs</Text>}
+      </Group>
+    );
+  }
+  if (e._parent) {
+    return <Text size="xs" c="dimmed" pl={18}>└</Text>;
+  }
+  // A visitor's name is its IP, already a column: show what kind of client it is instead.
+  if (!e.entity_kind || e.entity_kind === 'visitor') return trafficBadge(e);
+  return <Text size="xs" truncate="end">{entityName(e)}</Text>;
+}
+
+function trafficBadge(e: EventRow) {
+  if (!e.traffic || e.traffic === 'unknown') return dash;
+  const t = trafficMeta(e.traffic);
+  return (
+    <Tooltip label={t.tip} withArrow multiline w={240}>
+      <Badge size="xs" variant="light" color={t.color}>{t.label}</Badge>
+    </Tooltip>
+  );
 }

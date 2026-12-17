@@ -131,6 +131,7 @@ A plugin package registers with `github.com/doppelops/aegis/pkg/plugin`:
 | `RegisterVerifyCheck` | an `engine.VerifyCheck` | on every accepted challenge answer, after the built-in `challenge.automation` check; a check can seal a value into the challenge (`engine.VerifyCheckPageData`) and get it back at `/verify`; a check that steps up may ask for the code step (`StepTo: engine.StepToCode`) |
 | `RegisterRequestEnricher` | an `engine.RequestEnricher` | immediately after identity extraction, before signal providers, policy rules, and challenge verification run; populates derived metadata such as `RequestMeta.HeaderFP` |
 | `RegisterDecisionObserver` | an `engine.DecisionObserver` | once at the end of `Engine.Evaluate`, with the request metadata and final `Decision` (read-only) |
+| `RegisterEntityResolver` | an `engine.EntityResolver` | when an event is built, off the decision path: names the entity behind a request (for example `cluster:<fingerprint>` for a campaign of many addresses) after verified and User-Agent-named crawlers and before the built-in visitor-by-address rule; an answer whose ID does not start with its kind is ignored, and it must never merge ordinary browsers by a shared fingerprint alone |
 | `RegisterPanel` | a `plugin.Panel` that is nothing else (a status card, say) | in the Console's Add-ons page (see below) |
 
 `engine.RegisterChallengeKind` adds a name `challenge.default_kind` accepts (the program must then serve

@@ -112,12 +112,15 @@ func (c *Challenger) serveStep(w http.ResponseWriter, r *http.Request, meta engi
 		writeStatusErr(w, http.StatusForbidden)
 		return engine.VerifyResult{Status: http.StatusForbidden, Reason: cmpReason(reason, "step"), At: now, SelfTest: p.selfTest()}
 	}
+	host := siteName(p.Next, r.Host)
+	pb := c.resolveBranding(meta.Route, host)
+	writeBrandHeader(w, pb)
 	w.Header().Set("Content-Security-Policy", cspForNext(pg.csp, p.Next))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
-	_ = pg.tmpl.Execute(w, c.pageData(meta.Route, siteName(p.Next, r.Host), c.VerifyPath(), tok, p))
+	_ = pg.tmpl.Execute(w, c.pageData(pb, host, c.VerifyPath(), tok, p))
 	return engine.VerifyResult{Status: http.StatusOK, Page: true, At: now}
 }
 

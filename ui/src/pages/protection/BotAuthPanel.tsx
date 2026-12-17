@@ -22,6 +22,7 @@ import { IconEdit, IconLock, IconPlus, IconTrash } from '@tabler/icons-react';
 import { AegisConfig, WebBotAuthConfig, WebBotAuthDirectoryConfig } from '../../api/configTypes';
 import { FieldLabel } from '../../components/FieldLabel';
 import { EmptyState, KeyValueList, SectionCard, SettingRow, StatusBadge } from '../../components/ui';
+import { PoppyCard } from './PoppyCard';
 
 interface Props {
   draft: AegisConfig;
@@ -444,6 +445,7 @@ export function BotAuthPanel({ draft, onChange }: Props) {
           </Stack>
         </form>
       </Modal>
+      <PoppyCard draft={draft} onChange={onChange} />
     </div>
   );
 }

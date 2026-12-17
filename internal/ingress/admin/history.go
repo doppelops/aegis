@@ -19,7 +19,7 @@ const (
 	maxCountsWindow     = 31 * 24 * time.Hour
 )
 
-// queryEvents serves GET /api/v1/events with since, until, kind, host, datacenter, outcome, tag, ip or header_fp (ADR-0011).
+// queryEvents serves GET /api/v1/events with since, until, kind, host, datacenter, outcome, tag, ip, header_fp, entity or path (ADR-0011).
 func (h *Handler) queryEvents(w http.ResponseWriter, r *http.Request) {
 	q, err := parseEventQuery(r)
 	if err != nil {
@@ -71,6 +71,12 @@ func parseEventQuery(r *http.Request) (engine.EventQuery, error) {
 	if q.HeaderFP, err = parseHeaderFP(v.Get("header_fp")); err != nil {
 		return q, err
 	}
+	if q.EntityID, err = parseEntity(v.Get("entity")); err != nil {
+		return q, err
+	}
+	if q.Path, err = parsePathFilter(v.Get("path")); err != nil {
+		return q, err
+	}
 	return q, nil
 }
 
@@ -110,6 +116,33 @@ func parseHeaderFP(raw string) (string, error) {
 		return "", errors.New("header_fp is too long")
 	}
 	return fp, nil
+}
+
+// parseEntity checks an ?entity= value: "<kind>:<name>" as Event.EntityID has it.
+func parseEntity(raw string) (string, error) {
+	id := strings.TrimSpace(raw)
+	if id == "" {
+		return "", nil
+	}
+	kind, name, ok := strings.Cut(id, ":")
+	if !ok || name == "" || !engine.EntityKind(kind).Valid() || len(id) > engine.MaxEventEntityIDLen {
+		return "", errors.New("entity must be <kind>:<name> with kind crawler, agent, cluster or visitor")
+	}
+	return id, nil
+}
+
+func parsePathFilter(raw string) (string, error) {
+	p := strings.TrimSpace(raw)
+	if p == "" {
+		return "", nil
+	}
+	if len(p) > engine.MaxEventPathLen {
+		return "", errors.New("path is too long")
+	}
+	if !strings.HasPrefix(p, "/") {
+		return "", errors.New("path must start with /")
+	}
+	return p, nil
 }
 
 func parseIPFilter(raw string) (netip.Prefix, error) {

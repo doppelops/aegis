@@ -29,6 +29,8 @@ Generated directly from `internal/telemetry.NewMetrics()`. All labels are bounde
 | `aegis_origin_errors_total` | `counter` | — | Total upstream origin transport errors. |
 | `aegis_origin_p95_latency_seconds` | `gauge` | — | Observed origin p95 response-header latency in seconds over the backpressure window. |
 | `aegis_policy_errors_total` | `counter` | — | Total fail-open policy rule (CEL runtime) errors. |
+| `aegis_poppy_key_read_errors_total` | `counter` | — | Total failed reads of an allowed Poppy agent's metadata or keys (the previous keys are kept). |
+| `aegis_poppy_sessions_total` | `counter` | `result` | Total Poppy-Session headers checked, by result (verified, invalid or unchecked). |
 | `aegis_provider_errors_total` | `counter` | `provider` | Total fail-open SignalProvider evaluation errors. |
 | `aegis_proxy_protocol_rejected_total` | `counter` | `reason` | Total rejected PROXY protocol v2 connections. |
 | `aegis_ready` | `gauge` | — | Readiness state (1 = ready, 0 = draining). |

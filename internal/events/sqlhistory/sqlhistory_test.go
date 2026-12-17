@@ -533,11 +533,11 @@ func TestUserAgentAndRefererRoundTrip(t *testing.T) {
 
 func TestClientIPAndCIDRFilter(t *testing.T) {
 	events := []engine.Event{
-		{Kind: engine.EventRequestDenied, Timestamp: t0, Reason: "v4a", ClientIP: netip.MustParseAddr("198.51.100.10")},
-		{Kind: engine.EventRequestDenied, Timestamp: t0.Add(time.Second), Reason: "v4b", ClientIP: netip.MustParseAddr("198.51.100.42")},
-		{Kind: engine.EventRequestDenied, Timestamp: t0.Add(2 * time.Second), Reason: "v6a", ClientIP: netip.MustParseAddr("2600:6c67:80:5:c218::1"), HeaderFP: "ge20nn12enus_abcdef012345"},
-		{Kind: engine.EventRequestDenied, Timestamp: t0.Add(3 * time.Second), Reason: "v6b", ClientIP: netip.MustParseAddr("2600:6c67:80:5:dc29::2"), HeaderFP: "ge20nn12enus_abcdef012345"},
-		{Kind: engine.EventRequestDenied, Timestamp: t0.Add(4 * time.Second), Reason: "v6c", ClientIP: netip.MustParseAddr("2600:6c67:80:9::3"), HeaderFP: "po11nn040000_112233445566"},
+		{Kind: engine.EventRequestDenied, Timestamp: t0, Reason: "v4a", ClientIP: netip.MustParseAddr("198.51.100.10"), EntityID: "visitor:198.51.100.10", EntityKind: engine.EntityVisitor, Path: "/"},
+		{Kind: engine.EventRequestDenied, Timestamp: t0.Add(time.Second), Reason: "v4b", ClientIP: netip.MustParseAddr("198.51.100.42"), EntityID: "crawler:applebot", EntityKind: engine.EntityCrawler, EntityLabel: "Applebot", Path: "/sign-in"},
+		{Kind: engine.EventRequestDenied, Timestamp: t0.Add(2 * time.Second), Reason: "v6a", ClientIP: netip.MustParseAddr("2600:6c67:80:5:c218::1"), HeaderFP: "ge20nn12enus_abcdef012345", Path: "/sign-in/callback"},
+		{Kind: engine.EventRequestDenied, Timestamp: t0.Add(3 * time.Second), Reason: "v6b", ClientIP: netip.MustParseAddr("2600:6c67:80:5:dc29::2"), HeaderFP: "ge20nn12enus_abcdef012345", Path: "/fare-trends/nyc-lax"},
+		{Kind: engine.EventRequestDenied, Timestamp: t0.Add(4 * time.Second), Reason: "v6c", ClientIP: netip.MustParseAddr("2600:6c67:80:9::3"), HeaderFP: "po11nn040000_112233445566", Path: "/sign-in-help"},
 	}
 	for name, o := range backends(t) {
 		t.Run(name, func(t *testing.T) {
@@ -554,6 +554,12 @@ func TestClientIPAndCIDRFilter(t *testing.T) {
 				{ClientIP: netip.MustParsePrefix("203.0.113.0/24")},
 				{HeaderFP: "ge20nn12enus_abcdef012345"},
 				{HeaderFP: "PO11NN"},
+				{EntityID: "visitor:198.51.100.10"},
+				{EntityID: "crawler:applebot"},
+				{EntityID: "visitor:198.51.100.42"},
+				{Path: "/"},
+				{Path: "/sign-in"},
+				{Path: "/fare-trends/*"},
 			} {
 				checkFilter(t, h, events, q)
 			}

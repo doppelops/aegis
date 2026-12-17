@@ -4,6 +4,30 @@ All notable changes to Aegis are documented in this file. Format follows [Keep a
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-16
+
+### Added
+
+- **Personal agents (Poppy 1.0):** Aegis can verify signed `Poppy-Session` + `poppy_dlg` JWT headers from Personal Agent Protocol 1.0 agents alongside RFC 9421 Web Bot Auth. List trusted agents by `client_id` in `poppy.allowed_clients` (or on **Protection → Bot signatures**); Aegis reads their metadata and JWKS in the background (public HTTPS only, no redirects). Valid sessions resolve as verified AI assistants (`agent:<host>`) and skip challenges when `poppy.allow_verified` is on (bans still apply); forged or invalid sessions are tagged `poppy:invalid` and scored (`poppy.invalid_score`, 45). Off by default (`poppy.enabled`); requests without the header are untouched. Metrics: `aegis_poppy_sessions_total`, `aegis_poppy_key_read_errors_total`.
+- **Events entity identity & `?entity=` filter:** Every request event now carries `entity_id`, `entity_kind` (`crawler | agent | cluster | visitor`), and `entity_label`. Verified crawlers resolve as `crawler:<name>`, unverified UA claims as `crawler:<name>:unverified`, AI assistants as `agent:<name>`, and visitors as `visitor:<IPv4>` or `visitor:<IPv6 /56>` so IPv6 privacy rotation stays one visitor. Added `GET /api/v1/events?entity=` across all history backends and `plugin.RegisterEntityResolver` for plugin-named clusters (`cluster:<id>`).
+- **Expiring decision scopes & actions (`header_fp`, `ua`, `country` + `pow` / `allow`):** `/api/v1/decisions`, `aegisctl decisions add --action`, and **Bans & blocks** now support `action: deny | pow | allow` and scopes `header_fp` (exact), `ua` (case-insensitive substring, cap 256), and `country` with `1h`, `24h`, `7d`, or permanent durations and live countdowns. `pow` challenges even safelisted traffic while respecting explicit policy `allow` rules and denies; `allow` is refused on spoofable `ua`, `country`, and `ja4`. Precedence: Block > Challenge > Allow. Cloudflare exports continue to include only `ip` and `prefix` blocks.
+- **Server-side `?path=` Events search & Overview challenged/blocked paths:** Added `GET /api/v1/events?path=` across memory, bbolt, and SQL history backends, wired into the Events search bar (partial prefixes like `/sign` search history; clicked path badges stay segment-exact). `GET /api/v1/events/summary` now returns zero-config `top_paths` with adaptive 2-level path rollup and site-agnostic `human_risk_hits`, rendered on **Overview** as **Challenged & blocked paths** with 1-click drilldown to Events.
+- **Inline Add-ons Watch → Enforce blast-radius check:** Switching an add-on with `events_tag` from **Watch** to **Enforce** on its glance card or Configure drawer first checks the last 24 hours of matching events and shows how many requests and top pages would have been affected, with **Review events**, **Confirm Enforce**, and **Cancel**.
+- **Static `datacenter-deny` preset & Block (403) option:** Added the `datacenter-deny` starter preset and upgraded **Protection → IP lists → Cloud & datacenter IPs** to 3-way `Tag & Score (+15) | Challenge (PoW) | Block (403)` with a warning when `Block (403)` is enabled without verified crawler safelists.
+- **Parameterized challenge & block page branding:** Added `engine.ProductIdentity` (build-time `-ldflags` overridable), `plugin.RegisterBrandingResolver`, `challenge.branding.{attribution,block_page,response_header}`, styled browser HTML `403`/`429` block pages (plain text/JSON for non-browsers), and the version-free `X-Protected-By` header on challenge and block responses.
+
+### Changed
+
+- **Personal agent classification & discovery:** `Muse-PersonalAgent` is classified as an AI assistant (`agent:muse-personalagent:unverified`) and `HatchFeed` as a link previewer (`crawler:hatchfeed:unverified`). The `public-discovery` preset now lets `/.well-known/poppy.json` skip challenges alongside `mcp.json`.
+- **Events `Flat | By entity` nesting & `Hide allow-rule traffic`:** Added a **Who** column, **Flat | By entity** expandable nesting (request count, unique IPs, worst outcome, right-clickable parent rows), and a remembered **Hide allow-rule traffic** toggle to quiet routine `policy: allow` requests (such as analytics beacons). Newly added grid columns now appear beside their neighbors rather than at the far right.
+- **Entity-first Events & Agents right-click menu:** Leads with the entity and exposes IP, subnet, network (ASN), editable User-Agent, header fingerprint, country, and editable path under one remembered duration bar (`1h | 24h | 7d | Permanent`), plus filters by entity, ASN (`asn:<number>`), and header fingerprint.
+- **Allowed crawlers clarity & route-profile resolution:** **Protection → IP lists** explains that turning a crawler off only removes its always-allow pass, and adds **Block...** (and **Throttle...** when a throttling add-on is loaded) targeting the profile used by website routes rather than hardcoding `default`.
+
+### Fixed
+
+- **Explicit `policy: allow` routes no longer poison burst buckets:** Built-in signal providers implementing `engine.DecisionObserver` are wired in `aegiscmd`, and `behavior.Engine` refunds score-only request-rate steps when an explicit `policy: allow` rule admits a request (while preserving `ban_ttl` buckets, saturated buckets, and dry runs at `0 allocs/op`), preventing analytics/beacon endpoints from triggering burst challenges on real visitor pages.
+- **OpenAPI & Add-ons UI polish:** Synced OpenAPI decision scopes/actions and `?path=`/`?entity=` query parameters; fixed Add-on card multi-mode chip labels to name each setting.
+
 ## [0.12.0] - 2026-12-15
 
 ### Added
