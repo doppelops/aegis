@@ -10,12 +10,13 @@ import {
   Select,
   SimpleGrid,
   Stack,
+  Switch,
   Text,
   Textarea,
   TextInput,
 } from '@mantine/core';
 import { IconLock } from '@tabler/icons-react';
-import { AegisConfig, ForwardAuthConfig, IdentityConfig } from '../api/configTypes';
+import { AegisConfig, ForwardAuthConfig, IdentityConfig, ReputationConfig } from '../api/configTypes';
 import { FieldLabel } from '../components/FieldLabel';
 import { ConfigPageHeader } from '../components/PageHeader';
 import { GroupHeading, SectionCard, StatusBadge } from '../components/ui';
@@ -65,6 +66,16 @@ const defaultForwardAuth = (): ForwardAuthConfig => ({
   allowed_redirect_hosts: [],
 });
 
+const defaultReputation = (): ReputationConfig => ({
+  enabled: true,
+  share: true,
+  share_eu_ips: false,
+  window: '24h',
+  max_ips: 10000,
+  max_asns: 2048,
+  never_report: [],
+});
+
 export function ProxyIdentityPage({
   draft,
   dirty,
@@ -79,10 +90,12 @@ export function ProxyIdentityPage({
   const [trustedProxiesText, setTrustedProxiesText] = useState('');
   const [clientIPHeadersText, setClientIPHeadersText] = useState('');
   const [allowedRedirectHostsText, setAllowedRedirectHostsText] = useState('');
+  const [neverReportText, setNeverReportText] = useState('');
 
   const proxyKey = (draft?.identity?.trusted_proxies ?? []).join('\n');
   const ipHeadersKey = (draft?.identity?.client_ip_headers ?? []).join(', ');
   const redirectHostsKey = (draft?.server?.forward_auth?.allowed_redirect_hosts ?? []).join(', ');
+  const neverReportKey = (draft?.reputation?.never_report ?? []).join('\n');
 
   useEffect(() => {
     setTrustedProxiesText((prev) => (splitLinesOrCommas(prev).join('\n') === proxyKey ? prev : proxyKey));
@@ -97,6 +110,10 @@ export function ProxyIdentityPage({
       splitLinesOrCommas(prev).join(', ') === redirectHostsKey ? prev : redirectHostsKey,
     );
   }, [redirectHostsKey]);
+
+  useEffect(() => {
+    setNeverReportText((prev) => (splitLinesOrCommas(prev).join('\n') === neverReportKey ? prev : neverReportKey));
+  }, [neverReportKey]);
 
   if (!draft) return <Text c="dimmed">Loading proxy and identity settings...</Text>;
 
@@ -460,6 +477,92 @@ export function ProxyIdentityPage({
           </Stack>
         </Stack>
       </SectionCard>
+
+      {(() => {
+        const rep = draft.reputation ?? defaultReputation();
+        const updateRep = (fn: (r: ReputationConfig) => void) =>
+          onChange((c) => {
+            if (!c.reputation) c.reputation = defaultReputation();
+            fn(c.reputation);
+          });
+        const hubConfigured = Boolean(rep.hub_url?.trim());
+        const statusTone = !rep.enabled || !rep.share ? 'off' : hubConfigured ? 'active' : 'neutral';
+        const statusLabel = !rep.enabled
+          ? 'Disabled'
+          : !rep.share
+            ? 'Opted out'
+            : hubConfigured
+              ? 'Sharing'
+              : 'Idle — no hub set';
+        return (
+          <SectionCard
+            title="Community threat sharing"
+            description="Controls whether confirmed bad IP addresses and networks (ASNs) noted by this node may be shared with a central reputation hub. Only offending IPs/prefixes, ASNs, generic signal kinds, and counts are ever sent — never URLs, headers, user agents, cookies, or site domains."
+            rightSection={<StatusBadge tone={statusTone}>{statusLabel}</StatusBadge>}
+          >
+            <Stack gap="md">
+              <Switch
+                label="Share confirmed bad IPs and ASNs with the configured hub"
+                description={
+                  hubConfigured
+                    ? 'Applies live when saved. Turn off to opt out of all outbound sharing.'
+                    : 'Applies live when saved. Nothing leaves this server while hub_url is empty.'
+                }
+                checked={rep.share}
+                disabled={!rep.enabled}
+                onChange={(e) => {
+                  const checked = e.currentTarget.checked;
+                  updateRep((r) => {
+                    r.share = checked;
+                  });
+                }}
+              />
+
+              <Switch
+                label="Include EU/EEA, UK, and Switzerland residential IPs"
+                description="Off by default: non-EU IPs, worldwide hosting/datacenter IPs, and ASN totals still share automatically, while EU/EEA/UK/CH and unknown-country residential IPs stay local. Enable only if you confirm you are the Data Controller with a lawful basis under GDPR and accept compliance responsibility under the hub service terms."
+                checked={Boolean(rep.share_eu_ips)}
+                disabled={!rep.enabled || !rep.share}
+                onChange={(e) => {
+                  const checked = e.currentTarget.checked;
+                  updateRep((r) => {
+                    r.share_eu_ips = checked;
+                  });
+                }}
+              />
+
+              <Divider />
+
+              <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="md">
+                <Textarea
+                  label={<FieldLabel label="Never note or share (CIDRs)" tip="Addresses or subnets excluded from reputation collection (e.g. your offices). Private, trusted proxy, and Cloudflare ranges are always excluded. Takes effect on restart." />}
+                  placeholder="203.0.113.0/24"
+                  autosize
+                  minRows={2}
+                  maxRows={5}
+                  disabled={!rep.enabled}
+                  value={neverReportText}
+                  onChange={(e) => {
+                    const raw = e.currentTarget.value;
+                    setNeverReportText(raw);
+                    updateRep((r) => {
+                      r.never_report = splitLinesOrCommas(raw);
+                    });
+                  }}
+                />
+                <TextInput
+                  label={<FieldLabel label="Hub URL (server-only)" tip="Configured in aegis.yaml on the server so a Console login cannot redirect outbound sharing." />}
+                  description="Change in aegis.yaml on the server."
+                  placeholder="(not configured — nothing leaves this server)"
+                  value={rep.hub_url ?? ''}
+                  disabled
+                  rightSection={<IconLock size={14} />}
+                />
+              </SimpleGrid>
+            </Stack>
+          </SectionCard>
+        );
+      })()}
     </div>
   );
 }

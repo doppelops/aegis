@@ -100,6 +100,9 @@ func loadPagesFromDir(dir string) (pageSet, error) {
 	return next, nil
 }
 
+// slotSample is what the {{.CheckScripts}} slot renders while a page is compiled (hasCheckSlot).
+var slotSample = template.HTML(checkSlotSample) //nolint:gosec // G203: a fixed string
+
 func compilePage(kind engine.Action, name string, raw []byte) (page, error) {
 	norm, err := normalizeTemplateBytes(raw)
 	if err != nil {
@@ -116,12 +119,14 @@ func compilePage(kind engine.Action, name string, raw []byte) (page, error) {
 		"Name": "Site A", "Logo": template.URL("data:image/png;base64,c2FtcGxlLWE="), "Footer": true, "ShowBadge": true,
 		"ProductName": "Aegis", "ProductTagline": "open-source bot protection", "ProductURL": template.URL("https://github.com/doppelops/aegis"),
 		"AccentColor": template.CSS("#13917f"), "NoticeText": "Notice A", "NoticeURL": template.URL("https://example.com/status"),
-		"Alg": "pow-argon2id", "Argon2MemKiB": 4099, "Argon2Time": 3, "Argon2Parallelism": 2, "WasmFallback": "sha256", "FallbackDifficulty": 19, "WasmURL": "/aegis/pow.a.wasm", "HoldMS": 2000}
+		"Alg": "pow-argon2id", "Argon2MemKiB": 4099, "Argon2Time": 3, "Argon2Parallelism": 2, "WasmFallback": "sha256", "FallbackDifficulty": 19, "WasmURL": "/aegis/pow.a.wasm", "HoldMS": 2000,
+		"CheckScripts": slotSample}
 	sampleB := map[string]any{"VerifyURL": "/.well-known/aegis/verify-b", "Token": "tok-sample-b", "Nonce": "nonce-sample-b", "Difficulty": 20947, "Host": "b.example.com",
 		"Name": "b.example.com", "Logo": template.URL(""), "Footer": false, "ShowBadge": false,
 		"ProductName": "Brand B", "ProductTagline": "", "ProductURL": template.URL("https://example.org"),
 		"AccentColor": template.CSS(""), "NoticeText": "", "NoticeURL": template.URL(""),
-		"Alg": "pow-sha256", "Argon2MemKiB": 0, "Argon2Time": 0, "Argon2Parallelism": 0, "WasmFallback": "", "FallbackDifficulty": 0, "WasmURL": "/aegis/pow.b.wasm", "HoldMS": 0}
+		"Alg": "pow-sha256", "Argon2MemKiB": 0, "Argon2Time": 0, "Argon2Parallelism": 0, "WasmFallback": "", "FallbackDifficulty": 0, "WasmURL": "/aegis/pow.b.wasm", "HoldMS": 0,
+		"CheckScripts": slotSample}
 	outA, err := renderAndCheck(tmpl, kind, sampleA)
 	if err != nil {
 		return page{}, err
@@ -130,11 +135,20 @@ func compilePage(kind engine.Action, name string, raw []byte) (page, error) {
 	if err != nil {
 		return page{}, err
 	}
-	csp, err := buildScriptCSP(outA, outB)
+	csp, scripts, err := buildScriptCSP(outA, outB)
 	if err != nil {
 		return page{}, err
 	}
-	return page{tmpl: tmpl, csp: csp}, nil
+	return page{tmpl: tmpl, csp: csp, checkSlot: hasCheckSlot(kind, outA, outB, scripts)}, nil
+}
+
+// hasCheckSlot reports whether a proof-of-work page serves check scripts: its {{.CheckScripts}} slot
+// renders once as HTML whatever the request (not in an attribute or a branch), and its own script sends
+// the answers back. Without both a check's script would run but its answers never arrive.
+func hasCheckSlot(kind engine.Action, outA, outB []byte, scripts [][]byte) bool {
+	slot := []byte(checkSlotSample)
+	return kind == engine.ActionPoW && bytes.Count(outA, slot) == 1 && bytes.Count(outB, slot) == 1 &&
+		scriptsUse(scripts, "data-aegis-check")
 }
 
 // normalizeTemplateBytes enforces size, UTF-8, and NUL invariants and normalizes CRLF/CR to LF
@@ -234,24 +248,25 @@ func scanTextNodeScript(text []byte, inBranch bool, inScript *bool) error {
 	return nil
 }
 
-func buildScriptCSP(outA, outB []byte) (string, error) {
+// buildScriptCSP returns the page's CSP and its inline scripts.
+func buildScriptCSP(outA, outB []byte) (string, [][]byte, error) {
 	scriptsA, err := extractScripts(outA)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	scriptsB, err := extractScripts(outB)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if len(scriptsA) != len(scriptsB) {
-		return "", errors.New("inline <script> count must not depend on per-request template variables")
+		return "", nil, errors.New("inline <script> count must not depend on per-request template variables")
 	}
 	if len(scriptsA) == 0 {
-		return baseChallengeCSP, nil
+		return baseChallengeCSP, nil, nil
 	}
 	for i := range scriptsA {
 		if !bytes.Equal(scriptsA[i], scriptsB[i]) {
-			return "", errors.New("inline <script> content must be static (pass VerifyURL/Token/Nonce/Difficulty via HTML data attributes or form inputs)")
+			return "", nil, errors.New("inline <script> content must be static (pass VerifyURL/Token/Nonce/Difficulty via HTML data attributes or form inputs)")
 		}
 	}
 	var csp strings.Builder
@@ -269,7 +284,7 @@ func buildScriptCSP(outA, outB []byte) (string, error) {
 		// Same-origin only: the page posts its solution to the verify path it was served with.
 		csp.WriteString("; connect-src 'self'")
 	}
-	return csp.String(), nil
+	return csp.String(), scriptsA, nil
 }
 
 // scriptPins returns the distinct CSP SHA-256 sources for scripts, in order.

@@ -120,7 +120,7 @@ func TestChallengerVerifyRejectsWithoutMinting(t *testing.T) {
 		{"binding moved", http.MethodPost, form, movedMeta, http.StatusForbidden, string(engine.TokenBindingMismatch)},
 		{"wrong solution", http.MethodPost, url.Values{"token": form["token"], "solution": {"-1"}}, strongMeta, http.StatusForbidden, "invalid-solution"},
 		{"oversized solution", http.MethodPost, url.Values{"token": form["token"], "solution": {strings.Repeat("0", 17)}}, strongMeta, http.StatusForbidden, "invalid-solution"},
-		{"oversized body", http.MethodPost, url.Values{"token": {strings.Repeat("a", 5000)}}, strongMeta, http.StatusBadRequest, string(engine.TokenMalformed)},
+		{"oversized body", http.MethodPost, url.Values{"token": {strings.Repeat("a", 9000)}}, strongMeta, http.StatusBadRequest, string(engine.TokenMalformed)},
 	}
 	for _, tc := range cases {
 		rec, res := h.verify(tc.method, tc.form, tc.meta)

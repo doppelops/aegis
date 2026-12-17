@@ -447,7 +447,7 @@ func TestHandleReloadUpdatesEngineModeAndBaselineDiff(t *testing.T) {
 	var logBuf bytes.Buffer
 	logger := telemetry.NewLogger("json", &logBuf)
 	metrics := telemetry.NewMetrics()
-	rt, err := buildProxy(t.Context(), bootCfg, metrics, logger, nil)
+	rt, err := buildProxy(t.Context(), bootCfg, metrics, logger, nil, nil)
 	if err != nil {
 		t.Fatalf("buildProxy: %v", err)
 	}
@@ -502,7 +502,7 @@ func TestHandleReloadInlineFeedSwapAndFailure(t *testing.T) {
 		t.Fatalf("config.Load: %v", err)
 	}
 	metrics := telemetry.NewMetrics()
-	rt, err := buildProxy(t.Context(), bootCfg, metrics, telemetry.NewLogger("json", io.Discard), nil)
+	rt, err := buildProxy(t.Context(), bootCfg, metrics, telemetry.NewLogger("json", io.Discard), nil, nil)
 	if err != nil {
 		t.Fatalf("buildProxy: %v", err)
 	}
@@ -548,7 +548,7 @@ func TestHandleReloadFileFeedSwapAndFailure(t *testing.T) {
 		t.Fatalf("config.Load: %v", err)
 	}
 	metrics := telemetry.NewMetrics()
-	rt, err := buildProxy(t.Context(), bootCfg, metrics, telemetry.NewLogger("json", io.Discard), nil)
+	rt, err := buildProxy(t.Context(), bootCfg, metrics, telemetry.NewLogger("json", io.Discard), nil, nil)
 	if err != nil {
 		t.Fatalf("buildProxy: %v", err)
 	}
@@ -596,7 +596,7 @@ func TestPolicyStartupAndReload(t *testing.T) {
 		t.Fatalf("config.Load: %v", err)
 	}
 	metrics := telemetry.NewMetrics()
-	rt, err := buildProxy(t.Context(), bootCfg, metrics, telemetry.NewLogger("json", io.Discard), nil)
+	rt, err := buildProxy(t.Context(), bootCfg, metrics, telemetry.NewLogger("json", io.Discard), nil, nil)
 	if err != nil {
 		t.Fatalf("buildProxy: %v", err)
 	}
@@ -664,7 +664,7 @@ func TestHandleReloadSigningKeysAndWeakBinding(t *testing.T) {
 	var logBuf bytes.Buffer
 	logger := telemetry.NewLogger("json", &logBuf)
 	metrics := telemetry.NewMetrics()
-	rt, err := buildProxy(t.Context(), bootCfg, metrics, logger, nil)
+	rt, err := buildProxy(t.Context(), bootCfg, metrics, logger, nil, nil)
 	if err != nil {
 		t.Fatalf("buildProxy: %v", err)
 	}
@@ -786,7 +786,7 @@ feeds:
 	if err != nil {
 		t.Fatalf("config.Load: %v", err)
 	}
-	rt, err := buildProxy(t.Context(), bootCfg, telemetry.NewMetrics(), telemetry.NewLogger("json", io.Discard), nil)
+	rt, err := buildProxy(t.Context(), bootCfg, telemetry.NewMetrics(), telemetry.NewLogger("json", io.Discard), nil, nil)
 	if err != nil {
 		t.Fatalf("buildProxy: %v", err)
 	}
@@ -883,7 +883,7 @@ func TestBuildProxyForwardAuthAndReload(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decode forward-auth: %v", err)
 	}
-	rtFA, err := buildProxy(t.Context(), faCfg, telemetry.NewMetrics(), telemetry.NewLogger("json", io.Discard), nil)
+	rtFA, err := buildProxy(t.Context(), faCfg, telemetry.NewMetrics(), telemetry.NewLogger("json", io.Discard), nil, nil)
 	if err != nil {
 		t.Fatalf("buildProxy forward-auth: %v", err)
 	}
@@ -919,7 +919,7 @@ func TestBuildProxyBothMode(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decode both: %v", err)
 	}
-	rtBoth, err := buildProxy(t.Context(), bothCfg, telemetry.NewMetrics(), telemetry.NewLogger("json", io.Discard), nil)
+	rtBoth, err := buildProxy(t.Context(), bothCfg, telemetry.NewMetrics(), telemetry.NewLogger("json", io.Discard), nil, nil)
 	if err != nil {
 		t.Fatalf("buildProxy both: %v", err)
 	}
@@ -1057,7 +1057,7 @@ func TestHandleReloadBehaviorBuckets(t *testing.T) {
 		t.Fatalf("config.Load: %v", err)
 	}
 	metrics := telemetry.NewMetrics()
-	rt, err := buildProxy(t.Context(), bootCfg, metrics, telemetry.NewLogger("json", io.Discard), nil)
+	rt, err := buildProxy(t.Context(), bootCfg, metrics, telemetry.NewLogger("json", io.Discard), nil, nil)
 	if err != nil {
 		t.Fatalf("buildProxy: %v", err)
 	}

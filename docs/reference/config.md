@@ -247,6 +247,18 @@ Generated from `internal/config.Config` and `config.Default()`. Unknown keys are
 | `waf.exclude_rules` | `[]int` | `[]` | Rule IDs to turn off, for example 911100 to allow PUT, PATCH and DELETE. |
 | `waf.rules_file` | `string` | `""` | Optional file of your own SecLang rules (at most 1 MiB), loaded before the Core Rule Set. Changed only on the server. |
 | `waf.request_body_limit` | `int` | `32768` | Bytes of each request body to inspect [0,10485760] (default 32768). Larger bodies are passed on whole but only this much is checked; 0 checks no bodies. Checking costs about 3 ms of CPU per KiB. |
+| `reputation` | `object` | — | The addresses and networks (ASNs) that prove themselves bad here, noted in memory. |
+| `reputation.enabled` | `bool` | `true` | Note the addresses and networks (ASNs) that prove themselves bad: trap hits, bots a challenge proved, WAF and fake-crawler blocks, automated bans, router drops (default true). Kept in memory only, bounded. |
+| `reputation.share` | `bool` | `true` | Share confirmed bad IP and ASN sightings with the configured central hub (default true; nothing is sent while hub_url is empty). Set false to opt out of all outbound sharing. |
+| `reputation.share_eu_ips` | `bool` | `false` | Include non-hosting (residential/mobile) IPs located in the EU/EEA, UK, or Switzerland, or whose country is unknown (default false). Off by default so only non-EU IPs, worldwide hosting/datacenter IPs, and ASN totals are sent. Enabling confirms you are the Data Controller with a lawful basis and accept compliance responsibility under the hub service terms. |
+| `reputation.hub_url` | `string` | `""` | Base URL of the central reputation hub (https:// required unless allow_insecure_http is true; empty disables outbound sends; server-only). |
+| `reputation.allow_insecure_http` | `bool` | `false` | Allow plaintext http:// and loopback addresses for hub_url (local tests/mirrors only; server-only). |
+| `reputation.hub_interval` | `duration` | `"5m0s"` | How often to push new sightings to the hub [1m,1h] (default 5m). |
+| `reputation.install_id_file` | `string` | `""` | Optional 0600 file storing the random anonymous install ID sent with hub batches; empty uses a fresh per-run ID (server-only). |
+| `reputation.window` | `duration` | `"24h0m0s"` | How long a finding is kept after it was last seen [1h,168h] (default 24h). |
+| `reputation.max_ips` | `int` | `10000` | Most addresses kept [100,100000] (default 10000); the one seen longest ago goes first. |
+| `reputation.max_asns` | `int` | `2048` | Most networks (ASNs) kept [16,10000] (default 2048). |
+| `reputation.never_report` | `[]string` | `[]` | Addresses or CIDRs never noted, such as your own offices. Private, special-purpose, trusted proxy and Cloudflare addresses never are. |
 | `events` | `object` | — | Event history (memory or on disk) and optional JSON-lines copies for log shippers. |
 | `events.history` | `object` | — | Where the console's event history is kept. |
 | `events.history.backend` | `string` | `"memory"` | memory (default: the last server.admin.max_recent_events, lost on restart), file (the built-in database file), sqlite, postgres, mysql (also MariaDB) or clickhouse (ADR-0014). |

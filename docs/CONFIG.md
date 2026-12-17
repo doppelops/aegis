@@ -300,7 +300,7 @@ With `server.admin.writable: true`, admins can set up Cloudflare and alert webho
 - `block_page`: serve a styled HTML page for browser (`Accept: text/html`) 403/429 denials while non-browsers keep plain text or JSON (default `true`);
 - `response_header`: include the version-free `X-Protected-By` header on challenge and block responses (default `true`).
 
-Custom templates (`challenge.templates_dir`) receive `{{.Name}}`, `{{.Logo}}`, `{{.Footer}}`, `{{.ShowBadge}}`, `{{.ProductName}}`, `{{.ProductTagline}}`, `{{.ProductURL}}`, `{{.AccentColor}}`, `{{.NoticeText}}`, `{{.NoticeURL}}`, and `{{.Host}}`. Product defaults can also be overridden at build time via `-ldflags` (`pkg/engine.DefaultBrand*`) or at runtime via `plugin.RegisterBrandingResolver`.
+Custom templates (`challenge.templates_dir`) receive `{{.Name}}`, `{{.Logo}}`, `{{.Footer}}`, `{{.ShowBadge}}`, `{{.ProductName}}`, `{{.ProductTagline}}`, `{{.ProductURL}}`, `{{.AccentColor}}`, `{{.NoticeText}}`, `{{.NoticeURL}}`, and `{{.Host}}`. A proof-of-work template runs plugin check scripts (`engine.VerifyCheckScript`) only if it places `{{.CheckScripts}}` once in the page body, outside any `{{if}}`, before its own script, and its own script sends the `data-aegis-check` inputs those scripts add to the form (copy `submit` and `addCheckAnswers` from the built-in `pow.html`); otherwise the checks see no answer and skip. Product defaults can also be overridden at build time via `-ldflags` (`pkg/engine.DefaultBrand*`) or at runtime via `plugin.RegisterBrandingResolver`.
 
 **Load-time warnings.** Startup, every reload, and config validate/apply report settings that load but are probably wrong:
 - a hosted-platform upstream without `rewrite_host`;

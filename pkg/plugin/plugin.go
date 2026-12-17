@@ -36,6 +36,8 @@ type Env struct {
 	// Store holds Aegis's decisions: bans written here (Automated: true, with an expiry) are enforced,
 	// listed and lifted like any other. Write off the request path, from a goroutine of the plugin's own.
 	Store engine.StateStore
+	// Reputation reads the addresses and networks Aegis noted as bad (config reputation); nil when off.
+	Reputation engine.ReputationReader
 }
 
 type entry struct {

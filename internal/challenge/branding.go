@@ -204,12 +204,13 @@ func brandingFields(pb engine.PageBranding) map[string]any {
 
 // pageData is the template data for a challenge page. Host stays for custom templates written before Name.
 // The Alg, Argon2* and *Fallback* values mirror the signed claims; they are zero for pow-sha256.
-func (c *Challenger) pageData(pb engine.PageBranding, host, verifyURL, tok string, p challengePayload) map[string]any {
+func (c *Challenger) pageData(pb engine.PageBranding, host, verifyURL, tok string, p challengePayload, cs *checkScripts) map[string]any {
 	data := brandingFields(pb)
 	data["VerifyURL"], data["Token"], data["Nonce"], data["Difficulty"], data["Host"] = verifyURL, tok, p.Nonce, p.Difficulty, host
 	data["Alg"], data["Argon2MemKiB"], data["Argon2Time"], data["Argon2Parallelism"] = cmp.Or(p.Alg, algSHA256), p.MemKiB, p.Time, p.Parallelism
 	data["WasmFallback"], data["FallbackDifficulty"], data["WasmURL"] = p.Fallback, p.FallbackDiff, c.WasmPath()
 	data["CheckData"] = p.CheckData // each VerifyCheck's value for the page, by check name
-	data["HoldMS"] = p.HoldMS       // > 0 only on the press-and-hold step of the challenge ladder
+	data["CheckScripts"] = cs.page(p.CheckData)
+	data["HoldMS"] = p.HoldMS // > 0 only on the press-and-hold step of the challenge ladder
 	return data
 }

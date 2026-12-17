@@ -57,8 +57,8 @@ func (c *Challenger) RedirectChallenge(w http.ResponseWriter, r *http.Request, m
 		w.WriteHeader(http.StatusUnauthorized)
 		return http.StatusUnauthorized, false
 	}
-	_, pageOK := (*c.pages.Load())[dec.Action]
-	tok, _, err := c.sealChallenge(cfg, meta, dec, safeTarget)
+	pg, pageOK := (*c.pages.Load())[dec.Action]
+	tok, _, err := c.sealChallenge(cfg, meta, dec, safeTarget, c.pageScripts(pg, dec.Action).names)
 	if !pageOK || err != nil {
 		return writeStatusErr(w, http.StatusServiceUnavailable), false
 	}
@@ -87,12 +87,13 @@ func (c *Challenger) ServeChallengePage(w http.ResponseWriter, r *http.Request, 
 	host := siteName(p.Next, r.Host)
 	pb := c.resolveBranding("", host)
 	writeBrandHeader(w, pb)
-	w.Header().Set("Content-Security-Policy", cspForNext(pg.csp, p.Next))
+	cs := c.pageScripts(pg, p.Kind)
+	w.Header().Set("Content-Security-Policy", cspForNext(cs.csp(pg.csp), p.Next))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	if r.Method == http.MethodGet {
-		_ = pg.tmpl.Execute(w, c.pageData(pb, host, c.VerifyPath(), tok, p))
+		_ = pg.tmpl.Execute(w, c.pageData(pb, host, c.VerifyPath(), tok, p, cs))
 	}
 	return http.StatusOK
 }

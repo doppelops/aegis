@@ -29,6 +29,34 @@ type VerifyCheckPageData interface {
 // MaxVerifyCheckDataBytes bounds one check's PageData value, so challenge tokens stay small.
 const MaxVerifyCheckDataBytes = 256
 
+// VerifyCheckScript is implemented by a VerifyCheck that runs its own script on the proof-of-work page.
+// The script runs before the page starts its proof of work. It finds this challenge's PageData values in
+// the data-checks attribute of the element with id "aegis-checks" (a JSON object keyed by check name),
+// and sends answers back by adding <input type="hidden" data-aegis-check name="..." value="..."> to the
+// form with id "aegis-pow"; the check reads them from r.Form. The page sends at most
+// MaxVerifyCheckInputs such inputs of at most MaxVerifyCheckInputBytes each, and never one named like a
+// field of its own.
+//
+// A check's PageData is sealed into a challenge only when its script is served with it, so an empty
+// VerifySubmission.Data means the page ran no script for this check (a custom template without the
+// slot, the press-and-hold step, or the script was off): the check must not count a missing answer then.
+type VerifyCheckScript interface {
+	// PageScript returns the script's body (no <script> tags) and an epoch that must change whenever the
+	// body does; "" serves no script. The page pins each body by its SHA-256 in its CSP, cached per epoch,
+	// so return the same string for as long as the epoch lasts. A body longer than
+	// MaxVerifyCheckScriptBytes, or containing "<script", "</script", "<!--", a NUL byte or invalid
+	// UTF-8, is not served.
+	PageScript() (epoch uint64, js string)
+}
+
+// Bounds for VerifyCheckScript: one script's body, all scripts on a page, and the answers a page sends.
+const (
+	MaxVerifyCheckScriptBytes = 8 << 10
+	MaxVerifyCheckScriptTotal = 16 << 10
+	MaxVerifyCheckInputs      = 4
+	MaxVerifyCheckInputBytes  = 1 << 10
+)
+
 // VerifySubmission is what a VerifyCheck learns about the answer it scores.
 type VerifySubmission struct {
 	Kind     Action // the challenge kind (pow, metarefresh)

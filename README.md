@@ -171,6 +171,7 @@ Remote admin mTLS requires a direct TCP path to `admin_listen` (such as a privat
 - [Configuration and Policy Guide](docs/CONFIG.md) — evaluation precedence, CEL variables, integrations, and live reload
 - [Architecture](docs/ARCHITECTURE.md) — package layout, request lifecycle, plugin seams, and concurrency invariants
 - [Threat Model and Failure-Mode Matrix](docs/THREAT_MODEL.md) — adversary mitigations and fail-open/fail-closed behavior
+- [Reputation Hub Wire & MMDB Contract](docs/reputation-hub-v1.md) — privacy-minimized IP/ASN sighting sharing (`reputation.share: false` to opt out; EU/EEA/UK/CH residential IPs excluded by default unless `reputation.share_eu_ips: true`; idle while `reputation.hub_url` is empty) and `.mmdb` reputation feed format
 
 ### Auto-generated references (`go generate ./...`)
 - [Configuration Reference](docs/reference/config.md) and [JSON Schema](docs/reference/config.schema.json)

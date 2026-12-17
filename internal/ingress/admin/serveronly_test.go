@@ -98,3 +98,25 @@ func TestServerOnlyWebhookSwapRefused(t *testing.T) {
 		t.Errorf("swapped webhook url_file changes = %v, want alerts.webhooks[].url_file", got)
 	}
 }
+
+func TestServerOnlyReputation(t *testing.T) {
+	live := config.Default()
+	allowed := live
+	allowed.Reputation.Share = false
+	allowed.Reputation.ShareEUIPs = true
+	allowed.Reputation.NeverReport = config.StringList{"203.0.113.0/24"}
+	if got := serverOnlyChanges(live, allowed); len(got) != 0 {
+		t.Errorf("reputation sharing switches refused as %v, want allowed", got)
+	}
+	for name, mut := range map[string]func(*config.Config){
+		"reputation.hub_url":             func(c *config.Config) { c.Reputation.HubURL = "https://evil.example" },
+		"reputation.allow_insecure_http": func(c *config.Config) { c.Reputation.AllowInsecureHTTP = true },
+		"reputation.install_id_file":     func(c *config.Config) { c.Reputation.InstallIDFile = "/etc/shadow" },
+	} {
+		next := live
+		mut(&next)
+		if got := serverOnlyChanges(live, next); !slices.Contains(got, name) {
+			t.Errorf("%s: changes = %v, want it refused", name, got)
+		}
+	}
+}

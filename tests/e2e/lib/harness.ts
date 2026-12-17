@@ -115,6 +115,7 @@ function panelConfig(s: State, proxyPort: number): string {
       mode: 'proxy',
       listen: `127.0.0.1:${proxyPort}`,
       admin_listen: `127.0.0.1:${s.panelAdminPort}`,
+      enforcement: 'enforce',
       admin: { writable: true, token_file: path.join(s.dir, 'admin.token') },
       proxy: { routes: [{ name: 'panels', hosts: ['panels.test'], paths: ['/*'], upstream: `http://127.0.0.1:${s.originPort}` }] },
     },

@@ -3,6 +3,7 @@ package challenge
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/doppelops/aegis/internal/config"
@@ -75,11 +76,20 @@ func (a automationCheck) Check(r *http.Request, _ engine.RequestMeta, sub engine
 	return engine.VerifyCheckResult{Score: score, Tags: tags, Reject: cfg.Mode == "enforce", StepUp: cfg.Mode == "step_up"}
 }
 
-// runChecks runs every VerifyCheck on an accepted answer. reject is the first refusing check's reason
-// ("<name>:<tags>"); stepUp the first step-up verdict ("<name>-stepup:<tags>"); observed lists what the
-// others saw ("<name>-observed:<tags>", joined by "; "). toCode reports that a check stepping up asked
-// for the code step.
-func (c *Challenger) runChecks(r *http.Request, meta engine.RequestMeta, p challengePayload) (observed, stepUp, reject string, toCode bool) {
+// checkVerdict is what the checks made of an accepted answer. reject is the first refusing check's
+// reason ("<name>:<tags>"); stepUp the first step-up verdict ("<name>-stepup:<tags>"); observed lists
+// what the others saw ("<name>-observed:<tags>", joined by "; "). toCode reports that a check stepping
+// up asked for the code step. tags is every tag the checks that ran reported, as "<name>:<tag>", so
+// the answer's event can be found by tag.
+type checkVerdict struct {
+	observed, stepUp, reject string
+	toCode                   bool
+	tags                     []string
+}
+
+// runChecks runs every VerifyCheck on an accepted answer, until one refuses it.
+func (c *Challenger) runChecks(r *http.Request, meta engine.RequestMeta, p challengePayload) checkVerdict {
+	var v checkVerdict
 	var seen []string
 	for _, chk := range *c.checks.Load() {
 		name := chk.Name()
@@ -93,13 +103,17 @@ func (c *Challenger) runChecks(r *http.Request, meta engine.RequestMeta, p chall
 		if len(res.Tags) > 0 {
 			label += ":" + strings.Join(res.Tags, ",")
 		}
+		for _, t := range res.Tags {
+			v.tags = append(v.tags, name+":"+t)
+		}
 		switch {
 		case res.Reject:
-			return "", "", label, false
+			v.reject = label
+			return v
 		case res.StepUp:
-			toCode = toCode || res.StepTo == engine.StepToCode
-			if stepUp == "" {
-				stepUp = strings.Replace(label, name, name+"-stepup", 1)
+			v.toCode = v.toCode || res.StepTo == engine.StepToCode
+			if v.stepUp == "" {
+				v.stepUp = strings.Replace(label, name, name+"-stepup", 1)
 			} else {
 				seen = append(seen, strings.Replace(label, name, name+"-observed", 1))
 			}
@@ -107,7 +121,8 @@ func (c *Challenger) runChecks(r *http.Request, meta engine.RequestMeta, p chall
 			seen = append(seen, strings.Replace(label, name, name+"-observed", 1))
 		}
 	}
-	return strings.Join(seen, "; "), stepUp, "", toCode
+	v.observed = strings.Join(seen, "; ")
+	return v
 }
 
 // AddVerifyCheck adds a check that every accepted challenge answer must pass, after the built-in
@@ -127,12 +142,16 @@ const maxCheckDataTotal = 2 * engine.MaxVerifyCheckDataBytes
 
 // checkData asks each check that sends the page a value for this challenge's value. A value that is
 // too long, or would take the total past maxCheckDataTotal, is left out (that check then gets "").
-func (c *Challenger) checkData(meta engine.RequestMeta, dec engine.Decision) map[string]string {
+// A check with a page script gets its value only when the page serves its script (scripted).
+func (c *Challenger) checkData(meta engine.RequestMeta, dec engine.Decision, scripted []string) map[string]string {
 	var out map[string]string
 	total := 0
 	for _, chk := range *c.checks.Load() {
 		pd, ok := chk.(engine.VerifyCheckPageData)
 		if !ok {
+			continue
+		}
+		if _, sc := chk.(engine.VerifyCheckScript); sc && !slices.Contains(scripted, chk.Name()) {
 			continue
 		}
 		v := pd.PageData(meta, dec)

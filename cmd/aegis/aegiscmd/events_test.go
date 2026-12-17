@@ -17,6 +17,7 @@ import (
 
 func TestEventStoresKeepHistoryAcrossRestart(t *testing.T) {
 	cfg := config.Default()
+	cfg.Reputation.Enabled = false // counted on its own in TestReputationEndToEnd
 	cfg.Server.Admin.MaxRecentEvents = 10
 	cfg.Events.History.Backend = config.EventHistoryFile
 	cfg.Events.History.Path = filepath.Join(t.TempDir(), "events.db")
@@ -58,6 +59,7 @@ func TestEventStoresKeepHistoryAcrossRestart(t *testing.T) {
 
 func TestEventStoresMemoryDefaultAndBadOutput(t *testing.T) {
 	cfg := config.Default()
+	cfg.Reputation.Enabled = false // counted on its own in TestReputationEndToEnd
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	es, err := newEventStores(cfg, io.Discard, nil, logger)
 	if err != nil || len(es.busSinks()) != 0 || es.historyOr(nil) != nil {

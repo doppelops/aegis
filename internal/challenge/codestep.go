@@ -115,7 +115,7 @@ func (c *Challenger) serveCode(w http.ResponseWriter, r *http.Request, meta engi
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
-	data := c.pageData(pb, host, c.VerifyPath(), tok, p)
+	data := c.pageData(pb, host, c.VerifyPath(), tok, p, noCheckScripts)
 	pg := inst.Page
 	data["Prompt"], data["ImageAlt"], data["Numeric"] = pg.Prompt, pg.ImageAlt, pg.Numeric
 	data["MaxLen"] = min(max(pg.MaxLen, 1), engine.MaxStepAnswerLen)

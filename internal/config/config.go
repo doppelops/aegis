@@ -99,6 +99,7 @@ type Config struct {
 	Behavior   BehaviorConfig   `yaml:"behavior" json:"behavior" doc:"Sharded, memory-bounded behavioral leaky buckets (v0.2)."`
 	Traps      TrapsConfig      `yaml:"traps" json:"traps" doc:"Trap paths that no real visitor asks for (proxy mode, off by default)."`
 	WAF        WAFConfig        `yaml:"waf" json:"waf" doc:"Optional web application firewall (proxy mode, off by default)."`
+	Reputation ReputationConfig `yaml:"reputation" json:"reputation" doc:"The addresses and networks (ASNs) that prove themselves bad here, noted in memory."`
 	Events     EventsConfig     `yaml:"events" json:"events" doc:"Event history (memory or on disk) and optional JSON-lines copies for log shippers."`
 	Alerts     AlertsConfig     `yaml:"alerts" json:"alerts" doc:"Optional webhook alerts for denial, token-replay, or firewall-drop spikes."`
 }
@@ -503,6 +504,7 @@ func Default() Config {
 	c.Store.Redis.SyncInterval = Duration(30 * time.Second)
 	c.Traps = defaultTraps()
 	c.WAF = defaultWAF()
+	c.Reputation = defaultReputation()
 	c.Behavior.MaxEntries = 250_000
 	c.Behavior.ReplayThreshold = 3
 	c.Behavior.ReplayWindow = Duration(5 * time.Minute)
@@ -808,6 +810,7 @@ func DiffRestartRequired(prev, next Config) []string {
 		{"store.redis", prev.Store.Redis != next.Store.Redis},
 		{"events.history", !prev.Events.History.Equal(next.Events.History)},
 		{"events.outputs", !slices.Equal(prev.Events.Outputs, next.Events.Outputs)},
+		{"reputation", !reputationEqual(prev.Reputation, next.Reputation)},
 	}
 	for _, c := range checks {
 		if c.diff {

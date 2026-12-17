@@ -28,7 +28,7 @@ func TestIngestedSettingsReload(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = stores.close() }()
-	rt, err := buildProxy(t.Context(), cfg, metrics, logger, nil)
+	rt, err := buildProxy(t.Context(), cfg, metrics, logger, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -4,6 +4,14 @@ All notable changes to Aegis are documented in this file. Format follows [Keep a
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-17
+
+### Added
+
+- **Reputation findings & optional hub sharing:** Aegis notes, in memory, the addresses (IPv4, or the IPv6 /56) and networks (ASNs) that prove themselves bad (trap hits, `:proven` challenge refusals, WAF and fake-crawler blocks, automated bans, and router drops) with zero URLs, headers, user agents, cookies, or site domains stored, and exposes them to plugins via `plugin.Env.Reputation`. Added the Schema-1 hub sighting sender (`reputation.share` default `true`, `reputation.hub_url` empty by default so nothing leaves the server until configured, `reputation.share_eu_ips` default `false` so EU/EEA/UK/CH and unknown-country residential IPs are withheld unless the operator explicitly opts in with controller acknowledgment, live-reloadable via **Proxy & identity → Community threat sharing**). See [docs/reputation-hub-v1.md](docs/reputation-hub-v1.md).
+- **Plugin check scripts on the challenge page:** a plugin `VerifyCheck` can now run its own script on the proof-of-work page (`engine.VerifyCheckScript`). Aegis pins each script by SHA-256 in the page's CSP (cached per script epoch, never `'unsafe-inline'`), gives it the check's sealed page data, and sends back up to 4 answers of up to 1 KiB that the script adds to the form. Plain Aegis serves no script and its page is unchanged. Custom `pow.html` templates opt in with `{{.CheckScripts}}`; without it the checks skip. The `/verify` body limit rises from 4 KiB to 8 KiB.
+- **Challenge check tags on events:** what a challenge check reports for an answer (built-in `automation` and `interaction`, and plugin checks) is now on the answer's `challenge.solved`, `challenge.failed` or step-up `challenge.issued` event as `<check>:<tag>` tags (for example `automation:webdriver`), so `GET /api/v1/events?tag=` and an add-on's **View events** link find it.
+
 ## [0.13.0] - 2026-12-16
 
 ### Added

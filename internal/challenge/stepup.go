@@ -41,12 +41,12 @@ func nextStep(from challengePayload, first string) string {
 
 // issueStep answers an accepted answer that the ladder sends on: no pass yet, but a signed ticket to
 // the next step, served by GET /verify?step=. The answer's nonce is already spent.
-// toCode (a check asked for StepToCode) starts the ladder at the code step when there is one.
-func (c *Challenger) issueStep(w http.ResponseWriter, r *http.Request, cfg *config.ChallengeConfig, from challengePayload, bind, reason string,
-	toCode bool, now time.Time,
+// v.toCode (a check asked for StepToCode) starts the ladder at the code step when there is one.
+func (c *Challenger) issueStep(w http.ResponseWriter, r *http.Request, cfg *config.ChallengeConfig, from challengePayload, bind string,
+	v checkVerdict, now time.Time,
 ) engine.VerifyResult {
-	first := cfg.StepUp.First
-	if _, ok := engine.ChallengeStepByName(cfg.StepUp.Code); toCode && ok {
+	reason, first := v.stepUp, cfg.StepUp.First
+	if _, ok := engine.ChallengeStepByName(cfg.StepUp.Code); v.toCode && ok {
 		first = stepCode
 	}
 	p := challengePayload{
@@ -89,7 +89,7 @@ func (c *Challenger) issueStep(w http.ResponseWriter, r *http.Request, cfg *conf
 		w.Header().Set("Location", next)
 		w.WriteHeader(status)
 	}
-	return engine.VerifyResult{Status: status, StepUp: true, Reason: reason, At: now, SelfTest: from.Test}
+	return engine.VerifyResult{Status: status, StepUp: true, Reason: reason, Tags: v.tags, At: now, SelfTest: from.Test}
 }
 
 // serveStep renders a step's page: the proof-of-work page in hold mode with the step's own token, or
@@ -120,34 +120,35 @@ func (c *Challenger) serveStep(w http.ResponseWriter, r *http.Request, meta engi
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
-	_ = pg.tmpl.Execute(w, c.pageData(pb, host, c.VerifyPath(), tok, p))
+	_ = pg.tmpl.Execute(w, c.pageData(pb, host, c.VerifyPath(), tok, p, noCheckScripts)) // a step carries no check data
 	return engine.VerifyResult{Status: http.StatusOK, Page: true, At: now}
 }
 
 // judge applies the checks and the ladder to an answer whose proof of work was accepted. A non-zero
-// status refuses it; a non-empty stepUp sends it on to the press-and-hold step. On the step itself the
+// status refuses it; a non-empty v.stepUp sends it on to the press-and-hold step. On the step itself the
 // hold decides: what the checks still see is only noted (some signals, like navigator.webdriver, never
-// change), and only a refusing check refuses.
-func (c *Challenger) judge(r *http.Request, meta engine.RequestMeta, p challengePayload, now time.Time) (status int, reason, observed, stepUp string, toCode bool) {
+// change), and only a refusing check refuses. v.tags holds the checks' tags whatever the outcome.
+func (c *Challenger) judge(r *http.Request, meta engine.RequestMeta, p challengePayload, now time.Time) (status int, reason string, v checkVerdict) {
 	switch {
 	case p.Step == stepCode: // the code page runs no script, so the checks have nothing to look at
-		status, reason, stepUp = c.judgeCode(r, p)
-		return status, reason, "", stepUp, false
+		status, reason, v.stepUp = c.judgeCode(r, p)
+		return status, reason, v
 	case p.Step == stepHold && !holdOK(r, p, now):
-		status, reason, stepUp = c.afterFailedHold()
-		return status, reason, "", stepUp, false
+		status, reason, v.stepUp = c.afterFailedHold()
+		return status, reason, v
 	}
-	observed, stepUp, reject, toCode := c.runChecks(r, meta, p)
-	if p.TestStep != "" && p.Step == "" && reject == "" {
-		stepUp = cmpReason(stepUp, "self-test-stepup")
+	v = c.runChecks(r, meta, p)
+	if p.TestStep != "" && p.Step == "" && v.reject == "" {
+		v.stepUp = cmpReason(v.stepUp, "self-test-stepup")
 	}
 	switch {
-	case reject != "":
-		return http.StatusForbidden, reject, "", "", false
-	case p.Step != "" && stepUp != "":
-		return 0, "", strings.Trim(observed+"; "+strings.Replace(stepUp, "-stepup", "-observed", 1), "; "), "", false
+	case v.reject != "":
+		return http.StatusForbidden, v.reject, checkVerdict{tags: v.tags}
+	case p.Step != "" && v.stepUp != "":
+		v.observed = strings.Trim(v.observed+"; "+strings.Replace(v.stepUp, "-stepup", "-observed", 1), "; ")
+		v.stepUp, v.toCode = "", false
 	}
-	return 0, "", observed, stepUp, toCode
+	return 0, "", v
 }
 
 // testStep keeps a self-test's requested step.

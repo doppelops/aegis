@@ -66,6 +66,14 @@ export async function adminJSON<T>(p: string): Promise<T> {
   return (await r.json()) as T;
 }
 
+/** Admin API read from the Aegis that has a demo plugin panel. */
+export async function panelAdminJSON<T>(p: string): Promise<T> {
+  const token = fs.readFileSync(path.join(state().dir, 'admin.token'), 'utf8').trim();
+  const r = await fetch(`http://127.0.0.1:${state().panelAdminPort}${p}`, { headers: { authorization: `Bearer ${token}` } });
+  if (!r.ok) throw new Error(`GET ${p}: HTTP ${r.status}`);
+  return (await r.json()) as T;
+}
+
 /** Admin API write to the Aegis that has a demo plugin panel. */
 export async function panelAdminPUT(p: string, body: unknown): Promise<void> {
   const token = fs.readFileSync(path.join(state().dir, 'admin.token'), 'utf8').trim();

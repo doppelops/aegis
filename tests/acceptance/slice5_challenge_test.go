@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -91,13 +92,18 @@ func newTestChallenger(t *testing.T, cfg config.Config, metrics *telemetry.Metri
 
 func newChallengeStack(t *testing.T) challengeStack {
 	t.Helper()
+	return newChallengeStackFrom(t, slice5bYAMLTemplate)
+}
+
+func newChallengeStackFrom(t *testing.T, tmpl string) challengeStack {
+	t.Helper()
 	var hits atomic.Int32
 	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		hits.Add(1)
 		_, _ = io.WriteString(w, "origin-ok")
 	}))
 	t.Cleanup(origin.Close)
-	yml := strings.NewReplacer("ORIGIN", origin.URL, "KEYS", strconv.Quote(writeTestKeys(t))).Replace(slice5bYAMLTemplate)
+	yml := strings.NewReplacer("ORIGIN", origin.URL, "KEYS", strconv.Quote(writeTestKeys(t))).Replace(tmpl)
 	cfg, err := config.Decode(strings.NewReader(yml))
 	if err != nil {
 		t.Fatalf("config.Decode: %v", err)
@@ -374,5 +380,23 @@ func TestSlice5b_MetaRefreshShadowAndTierEscalation(t *testing.T) {
 	big := url.Values{"token": {strings.Repeat("a", 8<<10)}}
 	if r := s.do(t, http.MethodPost, verifyPath, browser, big); r.status < 400 || len(r.hdr.Values("Set-Cookie")) != 0 {
 		t.Fatalf("oversized verify = %d, want 4xx without cookie", r.status)
+	}
+}
+
+// What a challenge check sees in an answer is on the answer's event as "<check>:<tag>", so the
+// Events tag filter (and an add-on's View events link) finds it, whether the answer passed or not.
+func TestSlice5b_ChallengeCheckTagsReachTheAnswersEvent(t *testing.T) {
+	s := newChallengeStackFrom(t, strings.Replace(slice5bYAMLTemplate, "challenge:\n", "challenge:\n  automation: {mode: observe, threshold: 80}\n", 1))
+	solved := s.assertPoWChallenge(t, "/account", browser)
+	solved.Set("signals", `{"wd":true}`)
+	if r := s.do(t, http.MethodPost, verifyPath, browser, solved); r.status != http.StatusSeeOther {
+		t.Fatalf("verify = %d, want 303: observe never refuses", r.status)
+	}
+	ev := s.waitKind(t, engine.EventChallengeSolved)
+	if ev.Reason != "automation-observed:webdriver" || !slices.Equal(ev.Tags, []string{"automation:webdriver"}) {
+		t.Fatalf("challenge.solved reason %q tags %v, want the check's tag", ev.Reason, ev.Tags)
+	}
+	if !(engine.EventQuery{Tag: "automation:"}).Matches(ev) {
+		t.Fatal("GET /api/v1/events?tag=automation: would not find the answer")
 	}
 }

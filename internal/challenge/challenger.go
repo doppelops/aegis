@@ -25,7 +25,7 @@ import (
 )
 
 const (
-	maxVerifyBody     = 4 << 10
+	maxVerifyBody     = 8 << 10 // the token, the page's own fields, and up to engine.MaxVerifyCheckInputs answers
 	verifyReadTimeout = 10 * time.Second
 	maxSolutionBytes  = 16
 	// Bounds the signed next path so challenge tokens stay under maxTokenBytes (next is never JSON-escaped).
@@ -44,6 +44,8 @@ var assets embed.FS
 type page struct {
 	tmpl *template.Template
 	csp  string
+	// checkSlot: the page has a {{.CheckScripts}} slot and sends check answers back (checkscript.go).
+	checkSlot bool
 }
 
 // challengePayload is the signed, stateless challenge: nothing is stored server-side until a solution verifies.
@@ -144,10 +146,10 @@ type Challenger struct {
 	nonces *NonceCache // solved challenges
 	// unproven holds nonces spent without proof of work: metarefresh answers, and heavy answers
 	// before they are checked.
-	unproven *NonceCache
-	metrics  *telemetry.Metrics
-	cfg      atomic.Pointer[config.ChallengeConfig]
-	redirect atomic.Pointer[redirectConfig]
+	unproven       *NonceCache
+	metrics        *telemetry.Metrics
+	cfg            atomic.Pointer[config.ChallengeConfig]
+	redirect       atomic.Pointer[redirectConfig]
 	pages          atomic.Pointer[pageSet]
 	brand          atomic.Pointer[branding]
 	brandResolvers atomic.Pointer[[]engine.BrandingResolver]
@@ -156,6 +158,9 @@ type Challenger struct {
 	limiter verifyLimiter
 	// checks run on every accepted answer, in order; the built-in automation check is first.
 	checks atomic.Pointer[[]engine.VerifyCheck]
+	// scripts caches the checks' page scripts for the current epochs (checkscript.go).
+	scripts    atomic.Pointer[checkScripts]
+	warnedSlot atomic.Bool
 }
 
 // NewChallenger wires a Challenger around codec's keys (and clock) and the /verify spent-nonce cache.
@@ -218,26 +223,28 @@ func (c *Challenger) Challenge(w http.ResponseWriter, r *http.Request, meta engi
 		return writeNonBrowser(w, cfg.NonBrowserAction), false
 	}
 	w.Header().Set("Cache-Control", noStore)
-	tok, p, err := c.sealChallenge(cfg, meta, dec, safeNext(r.URL.RequestURI()))
+	cs := c.pageScripts(pg, dec.Action)
+	tok, p, err := c.sealChallenge(cfg, meta, dec, safeNext(r.URL.RequestURI()), cs.names)
 	if err != nil || !ok {
 		http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
 		return http.StatusServiceUnavailable, false
 	}
 	writeBrandHeader(w, pb)
-	w.Header().Set("Content-Security-Policy", pg.csp)
+	w.Header().Set("Content-Security-Policy", cs.csp(pg.csp))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusForbidden)
-	_ = pg.tmpl.Execute(w, c.pageData(pb, host, c.VerifyPath(), tok, p))
+	_ = pg.tmpl.Execute(w, c.pageData(pb, host, c.VerifyPath(), tok, p, cs))
 	return http.StatusForbidden, true
 }
 
-// sealChallenge mints a signed challenge and returns it with the claims it carries.
-func (c *Challenger) sealChallenge(cfg *config.ChallengeConfig, meta engine.RequestMeta, dec engine.Decision, next string) (string, challengePayload, error) {
+// sealChallenge mints a signed challenge and returns it with the claims it carries. scripted names the
+// checks whose page scripts the page will serve.
+func (c *Challenger) sealChallenge(cfg *config.ChallengeConfig, meta engine.RequestMeta, dec engine.Decision, next string, scripted []string) (string, challengePayload, error) {
 	bind, _ := BindingKey(meta, cfg.Token.BindFields)
 	p := challengePayload{
 		Nonce: rand.Text(), EXP: c.codec.clock.Now().Add(cfg.ChallengeTTL.Duration()).Unix(), Kind: dec.Action,
-		Difficulty: difficultyFor(cfg, dec), Next: next, Test: dec.SelfTest, CheckData: c.checkData(meta, dec), TestStep: testStep(dec),
+		Difficulty: difficultyFor(cfg, dec), Next: next, Test: dec.SelfTest, CheckData: c.checkData(meta, dec, scripted), TestStep: testStep(dec),
 	}
 	if usesArgon2id(cfg, dec) {
 		p.Alg, p.Fallback = algArgon2id, cfg.PoW.WasmFallback
@@ -274,12 +281,10 @@ func (c *Challenger) Verify(w http.ResponseWriter, r *http.Request, meta engine.
 	now, cfg := c.codec.clock.Now(), c.cfg.Load()
 	bind, strong := BindingKey(meta, cfg.Token.BindFields)
 	p, status, reason := c.redeem(w, r, meta.ClientIP, bind, now)
-	var observed string
+	var v checkVerdict
 	if status == 0 {
-		var stepUp string
-		var toCode bool
-		if status, reason, observed, stepUp, toCode = c.judge(r, meta, p, now); stepUp != "" {
-			return c.issueStep(w, r, cfg, p, bind, stepUp, toCode, now)
+		if status, reason, v = c.judge(r, meta, p, now); v.stepUp != "" {
+			return c.issueStep(w, r, cfg, p, bind, v, now)
 		}
 	}
 	claims := engine.TokenClaims{TokenID: rand.Text(), IssuedAt: now, ExpiresAt: now.Add(cfg.Token.TTL.Duration()), ClearedTier: p.clearedTier(), Difficulty: p.clearedBits(wantsFallback(r))}
@@ -292,7 +297,7 @@ func (c *Challenger) Verify(w http.ResponseWriter, r *http.Request, meta engine.
 	}
 	if status != 0 {
 		http.Error(w, http.StatusText(status), status)
-		return engine.VerifyResult{Status: status, Reason: reason, At: now, SelfTest: p.selfTest()}
+		return engine.VerifyResult{Status: status, Reason: reason, Tags: v.tags, At: now, SelfTest: p.selfTest()}
 	}
 	if !strong {
 		c.metrics.IncTokenWeakBinding()
@@ -318,7 +323,7 @@ func (c *Challenger) Verify(w http.ResponseWriter, r *http.Request, meta engine.
 		w.Header().Set("Location", p.Next)
 		w.WriteHeader(status)
 	}
-	return engine.VerifyResult{Status: status, Solved: true, Reason: solvedReason(p, fallback, observed), TokenID: claims.TokenID, At: now, SelfTest: p.Test}
+	return engine.VerifyResult{Status: status, Solved: true, Reason: solvedReason(p, fallback, v.observed), Tags: v.tags, TokenID: claims.TokenID, At: now, SelfTest: p.Test}
 }
 
 // solvedReason is what event history shows for a pass. A check's sighting outranks a fallback note.

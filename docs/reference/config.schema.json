@@ -827,6 +827,60 @@
       },
       "type": "object"
     },
+    "reputation": {
+      "additionalProperties": false,
+      "description": "The addresses and networks (ASNs) that prove themselves bad here, noted in memory.",
+      "properties": {
+        "allow_insecure_http": {
+          "description": "Allow plaintext http:// and loopback addresses for hub_url (local tests/mirrors only; server-only).",
+          "type": "boolean"
+        },
+        "enabled": {
+          "description": "Note the addresses and networks (ASNs) that prove themselves bad: trap hits, bots a challenge proved, WAF and fake-crawler blocks, automated bans, router drops (default true). Kept in memory only, bounded.",
+          "type": "boolean"
+        },
+        "hub_interval": {
+          "description": "How often to push new sightings to the hub [1m,1h] (default 5m).",
+          "type": "string"
+        },
+        "hub_url": {
+          "description": "Base URL of the central reputation hub (https:// required unless allow_insecure_http is true; empty disables outbound sends; server-only).",
+          "type": "string"
+        },
+        "install_id_file": {
+          "description": "Optional 0600 file storing the random anonymous install ID sent with hub batches; empty uses a fresh per-run ID (server-only).",
+          "type": "string"
+        },
+        "max_asns": {
+          "description": "Most networks (ASNs) kept [16,10000] (default 2048).",
+          "type": "integer"
+        },
+        "max_ips": {
+          "description": "Most addresses kept [100,100000] (default 10000); the one seen longest ago goes first.",
+          "type": "integer"
+        },
+        "never_report": {
+          "description": "Addresses or CIDRs never noted, such as your own offices. Private, special-purpose, trusted proxy and Cloudflare addresses never are.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "share": {
+          "description": "Share confirmed bad IP and ASN sightings with the configured central hub (default true; nothing is sent while hub_url is empty). Set false to opt out of all outbound sharing.",
+          "type": "boolean"
+        },
+        "share_eu_ips": {
+          "description": "Include non-hosting (residential/mobile) IPs located in the EU/EEA, UK, or Switzerland, or whose country is unknown (default false). Off by default so only non-EU IPs, worldwide hosting/datacenter IPs, and ASN totals are sent. Enabling confirms you are the Data Controller with a lawful basis and accept compliance responsibility under the hub service terms.",
+          "type": "boolean"
+        },
+        "window": {
+          "description": "How long a finding is kept after it was last seen [1h,168h] (default 24h).",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
     "scoring": {
       "additionalProperties": false,
       "description": "Risk action thresholds and PoW difficulty bounds.",

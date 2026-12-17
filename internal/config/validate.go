@@ -25,7 +25,7 @@ func (c Config) Validate() error {
 	}
 	return firstErr(
 		c.validateServer(), c.validateRoutes(), c.validateIdentity(),
-		c.validateScoring(), c.validateChallenge(), c.validateStoreAndFeeds(), ValidateWebBotAuth(c.WebBotAuth), ValidatePoppy(c.Poppy), ValidateCloudflare(c.Cloudflare), ValidateEvents(c.Events), c.validateEventPaths(), ValidateAlerts(c.Alerts), c.validatePolicies(), c.Behavior.Validate(), c.validateBehaviorMode(), c.validateChallengeKeys(), c.Traps.Validate(), c.WAF.Validate(),
+		c.validateScoring(), c.validateChallenge(), c.validateStoreAndFeeds(), ValidateWebBotAuth(c.WebBotAuth), ValidatePoppy(c.Poppy), ValidateCloudflare(c.Cloudflare), ValidateEvents(c.Events), c.validateEventPaths(), ValidateAlerts(c.Alerts), c.validatePolicies(), c.Behavior.Validate(), c.validateBehaviorMode(), c.validateChallengeKeys(), c.Traps.Validate(), c.WAF.Validate(), c.Reputation.Validate(),
 	)
 }
 

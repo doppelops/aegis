@@ -1,11 +1,12 @@
-// Command panelplugin is Aegis with one demo plugin panel, one demo code step and one demo tagger, for the end-to-end
-// tests of the Console's Add-ons page and code step picker (make test-e2e builds it as
-// bin/aegis-e2e-panels). It is not shipped.
+// Command panelplugin is Aegis with one demo plugin panel, one demo code step, one demo tagger and one demo
+// check with a page script, for the end-to-end tests of the Console's Add-ons page, the code step picker
+// and engine.VerifyCheckScript (make test-e2e builds it as bin/aegis-e2e-panels). It is not shipped.
 package main
 
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"os"
 	"slices"
 	"strings"
@@ -97,19 +98,54 @@ func (d *demo) Invoke(ctx context.Context, action string) (plugin.PanelActionRes
 }
 
 // hits tags requests under /demo-hit/ with demo:hit (score 0), so the Add-ons page's Watch → Enforce
-// check has real events to count.
+// check has real events to count. Requests under /demo-check/ get a proof-of-work challenge.
 type hits struct{}
 
-var hitTags = []string{"demo:hit"}
+var hitTags, challengeTags = []string{"demo:hit"}, []string{"demo:challenge"}
 
 var _ engine.SignalProvider = hits{}
 
 func (hits) Name() string { return "e2e-hits" }
 func (hits) Evaluate(_ context.Context, snap *engine.EvalSnapshot) (engine.SignalResult, error) {
-	if strings.HasPrefix(snap.Meta.Path, "/demo-hit/") {
+	switch {
+	case strings.HasPrefix(snap.Meta.Path, "/demo-hit/"):
 		return engine.SignalResult{Tags: hitTags}, nil
+	case strings.HasPrefix(snap.Meta.Path, "/demo-check/"):
+		return engine.SignalResult{ShortCircuit: engine.ActionPoW, Tags: challengeTags}, nil
 	}
 	return engine.SignalResult{}, nil
+}
+
+// probe is a demo check with a page script: the script echoes the challenge's data back in a field of
+// its own, and the check notes whether the answer came back (probe_ok) or not (probe_missing).
+type probe struct{}
+
+const probeData, probeField = "e2e-data", "e2e_probe"
+
+// probeScript runs on the challenge page under its CSP: it reads its data and adds its answer to the form.
+const probeScript = `(function () {
+  var data = JSON.parse(document.getElementById("aegis-checks").dataset.checks)["e2e-probe"];
+  var el = document.createElement("input");
+  el.type = "hidden";
+  el.name = "` + probeField + `";
+  el.setAttribute("data-aegis-check", "");
+  el.value = "seen:" + data;
+  document.getElementById("aegis-pow").appendChild(el);
+})();`
+
+var _ engine.VerifyCheckScript = probe{}
+
+func (probe) Name() string                                        { return "e2e-probe" }
+func (probe) PageData(engine.RequestMeta, engine.Decision) string { return probeData }
+func (probe) PageScript() (uint64, string)                        { return 1, probeScript }
+func (probe) Check(r *http.Request, _ engine.RequestMeta, sub engine.VerifySubmission) engine.VerifyCheckResult {
+	switch {
+	case sub.Data == "": // no script was served with this challenge
+		return engine.VerifyCheckResult{}
+	case r.Form.Get(probeField) == "seen:"+sub.Data:
+		return engine.VerifyCheckResult{Tags: []string{"probe_ok"}}
+	}
+	return engine.VerifyCheckResult{Tags: []string{"probe_missing"}}
 }
 
 // word is a demo code step: the visitor types a word.
@@ -142,6 +178,7 @@ func cloneRows(in []map[string]any) []map[string]any {
 func main() {
 	engine.RegisterChallengeStep(word{})
 	plugin.RegisterSignalProvider("e2e-hits", func(plugin.Env) (hits, error) { return hits{}, nil })
+	plugin.RegisterVerifyCheck("e2e-probe", func(plugin.Env) (probe, error) { return probe{}, nil })
 	plugin.RegisterPanel("e2e-demo", func(plugin.Env) (*demo, error) { return &demo{mode: "observe", limit: 10}, nil })
 	os.Exit(aegiscmd.Main(os.Args[1:], aegiscmd.Build{}))
 }

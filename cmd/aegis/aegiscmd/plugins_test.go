@@ -44,24 +44,20 @@ var (
 	registerTestDetector sync.Once
 	theTestDetector      = &testDetector{}
 	testDetectorStore    atomic.Pointer[engine.StateStore] // what the factory was handed
+	testDetectorRep      atomic.Pointer[plugin.Env]        // the whole Env, for its Reputation
 )
 
 // A registered plugin is wired in by buildProxy: it scores requests, records their outcomes, and is
 // closed at shutdown, without any change to Aegis's own code.
 func TestRegisteredPluginIsWiredIn(t *testing.T) {
-	registerTestDetector.Do(func() {
-		plugin.RegisterSignalProvider("test_detector", func(env plugin.Env) (*testDetector, error) {
-			testDetectorStore.Store(&env.Store)
-			return theTestDetector, nil
-		})
-	})
+	registerDetector()
 	origin := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	defer origin.Close()
 	cfg, err := config.Decode(strings.NewReader(fmt.Sprintf("version: 1\nserver:\n  proxy:\n    routes:\n      - name: default\n        upstream: %q\n", origin.URL)))
 	if err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	rt, err := buildProxy(t.Context(), cfg, telemetry.NewMetrics(), telemetry.NewLogger("json", io.Discard), nil)
+	rt, err := buildProxy(t.Context(), cfg, telemetry.NewMetrics(), telemetry.NewLogger("json", io.Discard), nil, nil)
 	if err != nil {
 		t.Fatalf("buildProxy: %v", err)
 	}
@@ -190,7 +186,7 @@ policies:
 	if err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	rt, err := buildProxy(t.Context(), cfg, telemetry.NewMetrics(), telemetry.NewLogger("json", io.Discard), nil)
+	rt, err := buildProxy(t.Context(), cfg, telemetry.NewMetrics(), telemetry.NewLogger("json", io.Discard), nil, nil)
 	if err != nil {
 		t.Fatalf("buildProxy: %v", err)
 	}
@@ -226,4 +222,15 @@ policies:
 	if code, body := get("/"); code == http.StatusOK || !strings.Contains(body, "/.well-known/aegis/verify") {
 		t.Fatalf("4th GET / = %d %q, want PoW challenge from request_burst", code, body)
 	}
+}
+
+// registerDetector registers the test detector once; its factory keeps what it was handed.
+func registerDetector() {
+	registerTestDetector.Do(func() {
+		plugin.RegisterSignalProvider("test_detector", func(env plugin.Env) (*testDetector, error) {
+			testDetectorStore.Store(&env.Store)
+			testDetectorRep.Store(&env)
+			return theTestDetector, nil
+		})
+	})
 }

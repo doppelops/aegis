@@ -34,7 +34,8 @@ func TestAddedVerifyCheckCanRefuse(t *testing.T) {
 	h := automationHarness(t, "off")
 	h.chal.AddVerifyCheck(fakeCheck{name: "probe", result: engine.VerifyCheckResult{Score: 90, Tags: []string{"no_pointer", "fast"}, Reject: true}})
 	rec, res := answer(t, h, powDec, cleanSignals, true)
-	if res.Solved || res.Status != http.StatusForbidden || res.Reason != "probe:no_pointer,fast" || len(rec.Result().Cookies()) != 0 {
+	if res.Solved || res.Status != http.StatusForbidden || res.Reason != "probe:no_pointer,fast" || len(rec.Result().Cookies()) != 0 ||
+		!slices.Equal(res.Tags, []string{"probe:no_pointer", "probe:fast"}) {
 		t.Fatalf("result = %+v, want 403 probe:no_pointer,fast and no cookie", res)
 	}
 }
@@ -45,7 +46,7 @@ func TestAddedVerifyChecksReportWhatTheySaw(t *testing.T) {
 	h.chal.AddVerifyCheck(fakeCheck{name: "probe", result: engine.VerifyCheckResult{Score: 10, Tags: []string{"odd_timing"}}})
 	_, res := answer(t, h, powDec, `{"wd":true}`, true)
 	want := "automation-observed:webdriver; probe-observed:odd_timing"
-	if !res.Solved || res.Reason != want {
+	if !res.Solved || res.Reason != want || !slices.Equal(res.Tags, []string{"automation:webdriver", "probe:odd_timing"}) {
 		t.Fatalf("result = %+v, want a pass with reason %q", res, want)
 	}
 }

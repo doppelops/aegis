@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 
 	"github.com/doppelops/aegis/internal/alerts"
 	"github.com/doppelops/aegis/internal/config"
@@ -13,6 +14,7 @@ import (
 	"github.com/doppelops/aegis/internal/events/bolthistory"
 	"github.com/doppelops/aegis/internal/events/sqlhistory"
 	_ "github.com/doppelops/aegis/internal/events/sqlhistory/drivers" // SQLite and Postgres drivers (ADR-0014)
+	"github.com/doppelops/aegis/internal/reputation"
 	"github.com/doppelops/aegis/internal/telemetry"
 	"github.com/doppelops/aegis/pkg/engine"
 	"github.com/doppelops/aegis/pkg/plugin"
@@ -24,7 +26,17 @@ type eventStores struct {
 	seed    []engine.Event      // newest stored events, used to refill the ring at startup
 	sinks   []*events.Sink
 	alerts  *alerts.Dispatcher
-	plugins []plugin.NamedEventWriter // the plugins' writers, for their Console panels
+	plugins   []plugin.NamedEventWriter // the plugins' writers, for their Console panels
+	rep       *reputation.Ledger        // nil when reputation is off
+	repSender *reputation.Sender        // nil when reputation is off or hub_url is empty
+}
+
+// reputationReader is the reputation ledger for plugins, or nil (not a nil *Ledger) when it is off.
+func (es *eventStores) reputationReader() engine.ReputationReader {
+	if es.rep == nil {
+		return nil
+	}
+	return es.rep
 }
 
 // newEventStores opens events.history (backend file) and events.outputs. stdout receives stdout outputs.
@@ -64,7 +76,12 @@ func newEventStores(cfg config.Config, stdout io.Writer, metrics *telemetry.Metr
 		}
 		es.add(events.Scoped(w, o.Scope), fmt.Sprintf("output-%d-%s", i, o.Type), metrics, logger)
 	}
-	writers, err := plugin.BuildEventWriters(plugin.Env{Logger: logger, Clock: engine.SystemClock{}})
+	if cfg.Reputation.Enabled { // its own queue too: what it notes never slows a request
+		es.rep = reputation.New(cfg.Reputation, slices.Concat(config.ExpandTrustedProxies(cfg.Identity.TrustedProxies), config.CloudflareRanges()), nil)
+		es.add(es.rep, "reputation", metrics, logger)
+		es.repSender = reputation.NewSender(cfg.Reputation, es.rep, version, nil, logger)
+	}
+	writers, err := plugin.BuildEventWriters(plugin.Env{Logger: logger, Clock: engine.SystemClock{}, Reputation: es.reputationReader()})
 	if err != nil {
 		return nil, errors.Join(err, es.close())
 	}

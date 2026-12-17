@@ -1,6 +1,7 @@
 import { expect, Page, request, test } from '@playwright/test';
 import { nav, openConsole, saveAndApply, watchForErrors } from '../lib/console';
-import { adminJSON, panelAdminPUT, panelConsoleUrl, panelProxyUrl } from '../lib/env';
+import crypto from 'node:crypto';
+import { adminJSON, panelAdminJSON, panelAdminPUT, panelConsoleUrl, panelProxyUrl, state } from '../lib/env';
 
 // The Add-ons page shows plugins' panels. Plain Aegis has none, so its Console must look as it always has.
 
@@ -199,4 +200,58 @@ test('a plugin action asks first, then shows its answer', async ({ page }) => {
   await expect(card.getByText('Demo check passed.')).toBeVisible();
   await expect(card.getByText('Checks run').locator('xpath=..')).toContainText('1');
   expect(problems).toEqual([]);
+});
+
+test("an add-on check's page script runs under the challenge CSP and its answer reaches the check", async ({ browser }) => {
+  type Solved = { kind: string; reason?: string; user_agent?: string };
+  const reasonFor = async (ua: string): Promise<string> => {
+    let reason = '';
+    await expect
+      .poll(async () => {
+        const { events } = await panelAdminJSON<{ events: Solved[] }>('/api/v1/events?limit=500');
+        reason = events.find((e) => e.kind === 'challenge.solved' && (e.user_agent ?? '').includes(ua))?.reason ?? '';
+        return reason !== '';
+      }, { timeout: 15_000 })
+      .toBe(true);
+    return reason;
+  };
+
+  // A real browser: the demo check's script reads its data, adds its answer to the form, and the page sends it.
+  const ua = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36 e2e-probe-browser';
+  const ctx = await browser.newContext({ userAgent: ua });
+  const visitor = await ctx.newPage();
+  const blocked: string[] = [];
+  visitor.on('console', (m) => {
+    if (/Content.Security.Policy/i.test(m.text())) blocked.push(m.text());
+  });
+  const answered = visitor.waitForResponse((r) => r.url().includes('/verify') && r.request().method() === 'POST', { timeout: 45_000 });
+  await visitor.goto(`http://panels.test:${state().panelProxyPort}/demo-check/browser`);
+  const res = await answered;
+  expect(res.status(), 'the answer to /verify').toBeLessThan(400);
+  expect(res.request().postData(), 'the page sent the check answer').toContain('e2e_probe=seen%3Ae2e-data');
+  await expect(visitor.getByRole('heading', { name: 'origin ok' })).toBeVisible();
+  expect(blocked, 'nothing on the challenge page was blocked by its CSP').toEqual([]);
+  await ctx.close();
+  expect(await reasonFor('e2e-probe-browser')).toContain('e2e-probe-observed:probe_ok');
+  // The check's tag is on the answer's event, so the add-on's View events link (?tag=) finds it.
+  const tagged = await panelAdminJSON<{ events: Solved[] }>('/api/v1/events?tag=e2e-probe:&limit=500');
+  expect(tagged.events.some((e) => e.kind === 'challenge.solved' && (e.user_agent ?? '').includes('e2e-probe-browser')), '?tag=e2e-probe: finds the answer').toBe(true);
+
+  // A solver that does the proof of work without running the page's scripts sends no answer: the check sees that.
+  const bot = await request.newContext({
+    baseURL: panelProxyUrl(),
+    extraHTTPHeaders: { host: 'panels.test', 'user-agent': 'e2e-script-free-solver' },
+    maxRedirects: 0,
+  });
+  const page = await (await bot.get('/demo-check/script-free', { headers: { accept: 'text/html' } })).text();
+  expect(page, 'the page carries the check data').toContain('data-checks="{&#34;e2e-probe&#34;:&#34;e2e-data&#34;}"');
+  const token = /name="token" value="([^"]+)"/.exec(page)![1].replaceAll('&#43;', '+').replaceAll('&amp;', '&');
+  const [, nonce, bitsText] = /data-nonce="([^"]+)" data-difficulty="(\d+)"/.exec(page)!;
+  const bits = Number(bitsText);
+  let solution = 0;
+  while (crypto.createHash('sha256').update(`${nonce}:${solution}`).digest().readUInt32BE(0) >>> (32 - bits) !== 0) solution++;
+  const verify = await bot.post('/.well-known/aegis/verify', { form: { token, solution: String(solution) }, headers: { accept: 'application/json' } });
+  expect(verify.status(), 'the proof of work itself is right').toBeLessThan(400);
+  await bot.dispose();
+  expect(await reasonFor('e2e-script-free-solver')).toContain('e2e-probe-observed:probe_missing');
 });

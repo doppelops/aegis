@@ -20,7 +20,7 @@ func TestTrapsEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	rt, err := buildProxy(t.Context(), cfg, telemetry.NewMetrics(), telemetry.NewLogger("json", io.Discard), nil)
+	rt, err := buildProxy(t.Context(), cfg, telemetry.NewMetrics(), telemetry.NewLogger("json", io.Discard), nil, nil)
 	if err != nil {
 		t.Fatalf("buildProxy: %v", err)
 	}

@@ -74,6 +74,9 @@ func serverOnlyFields(c *config.Config) []serverOnlyField {
 		{"alerts.webhooks[].url_env", sortedSet(alertTargets(c.Alerts.Webhooks, func(w config.WebhookAlertConfig) string { return w.URLEnv }))},
 		{"alerts.webhooks[].url_file", sortedSet(alertTargets(c.Alerts.Webhooks, func(w config.WebhookAlertConfig) string { return w.URLFile }))},
 		{"alerts.webhooks[].allow_insecure_http", sortedWebhookAllowHTTP(c.Alerts.Webhooks)},
+		{"reputation.hub_url", c.Reputation.HubURL},
+		{"reputation.allow_insecure_http", c.Reputation.AllowInsecureHTTP},
+		{"reputation.install_id_file", c.Reputation.InstallIDFile},
 	}
 }
 

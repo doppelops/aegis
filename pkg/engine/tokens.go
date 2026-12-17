@@ -39,9 +39,12 @@ const SelfTestTierPrefix = "self-test:"
 
 // VerifyResult reports a challenge-solution submission outcome to the ingress adapter.
 type VerifyResult struct {
-	Status  int
-	Solved  bool
-	Reason  string
+	Status int
+	Solved bool
+	Reason string
+	// Tags is what the challenge checks reported for this answer, "<check>:<tag>" (for example
+	// "automation:webdriver"), whatever the outcome; the ingress records them as the event's tags.
+	Tags    []string
 	TokenID string // minted pass-token jti when Solved
 	At      time.Time
 	// SelfTest reports an answer to the self-test challenge, which says nothing about the visitor:

@@ -285,6 +285,20 @@ export interface StepUpConfig {
   code_attempts: number;
 }
 
+export interface ReputationConfig {
+  enabled: boolean;
+  share: boolean;
+  share_eu_ips?: boolean;
+  hub_url?: string;
+  allow_insecure_http?: boolean;
+  hub_interval?: string;
+  install_id_file?: string;
+  window?: string;
+  max_ips?: number;
+  max_asns?: number;
+  never_report?: string[];
+}
+
 export interface AegisConfig {
   version: number;
   server: {
@@ -350,6 +364,7 @@ export interface AegisConfig {
   alerts?: AlertsConfig;
   traps?: TrapsConfig;
   waf?: WAFConfig;
+  reputation?: ReputationConfig;
   feeds: FeedConfig[];
   web_bot_auth: WebBotAuthConfig;
   poppy?: PoppyConfig;

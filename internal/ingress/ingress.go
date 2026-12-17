@@ -244,7 +244,7 @@ func HandleVerify(w http.ResponseWriter, r *http.Request, meta engine.RequestMet
 		metrics.ObserveRequest("verify", res.Status)
 		return
 	case res.StepUp: // the answer was accepted, and a check sent the visitor on to the next step
-		EmitChallenge(bus, rec, engine.EventChallengeIssued, meta, engine.Decision{Mode: mode, Reason: res.Reason, EvaluatedAt: res.At}, "", !res.SelfTest)
+		EmitChallenge(bus, rec, engine.EventChallengeIssued, meta, engine.Decision{Mode: mode, Reason: res.Reason, Audit: checkAudit(res.Tags), EvaluatedAt: res.At}, "", !res.SelfTest)
 		metrics.ObserveChallenge("stepup", "issued")
 		metrics.ObserveRequest("verify", res.Status)
 		return
@@ -266,10 +266,19 @@ func HandleVerify(w http.ResponseWriter, r *http.Request, meta engine.RequestMet
 	// Never penalize client buckets or emit abuse events for server-side 5xx verify faults (e.g. nonce-cache-full).
 	if res.Solved || res.Status < http.StatusInternalServerError {
 		// A self-test solve is not recorded, like its issuance: it must not offset real challenges left unsolved.
-		EmitChallenge(bus, rec, kind, meta, engine.Decision{Mode: mode, Reason: res.Reason, EvaluatedAt: res.At}, res.TokenID, !res.SelfTest)
+		EmitChallenge(bus, rec, kind, meta, engine.Decision{Mode: mode, Reason: res.Reason, Audit: checkAudit(res.Tags), EvaluatedAt: res.At}, res.TokenID, !res.SelfTest)
 	}
 	metrics.ObserveChallenge("verify", outcome)
 	metrics.ObserveRequest("verify", res.Status)
+}
+
+// checkAudit carries the tags the challenge checks reported into the answer's event, so
+// GET /api/v1/events?tag= finds it like any request a provider tagged.
+func checkAudit(tags []string) []engine.AuditEntry {
+	if len(tags) == 0 {
+		return nil
+	}
+	return []engine.AuditEntry{{Provider: "challenge", Tags: tags}}
 }
 
 // IsTrustedHTTPS reports whether a trusted proxy explicitly forwarded X-Forwarded-Proto: https.

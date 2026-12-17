@@ -39,6 +39,7 @@ import (
 	"github.com/doppelops/aegis/internal/ingress/proxy"
 	"github.com/doppelops/aegis/internal/integrations/cloudflare"
 	"github.com/doppelops/aegis/internal/policy"
+	"github.com/doppelops/aegis/internal/reputation"
 	"github.com/doppelops/aegis/internal/store"
 	"github.com/doppelops/aegis/internal/store/bbolt"
 	redisstore "github.com/doppelops/aegis/internal/store/redis"
@@ -212,6 +213,7 @@ type runtimeState struct {
 	reloadMu      sync.Mutex
 	setIngested   func(engine.IngestedPolicy) // applies events.history.ingested on reload
 	setSiteHosts  func([]string)              // tells the history the operator's hosts on reload
+	repSender     *reputation.Sender          // nil when reputation is off or hub_url is empty
 }
 
 func run(ctx context.Context, stop context.CancelFunc, cfg cliConfig, hooks runHooks) error {
@@ -235,7 +237,7 @@ func run(ctx context.Context, stop context.CancelFunc, cfg cliConfig, hooks runH
 	// Detached from ctx so events published while draining in-flight requests are still delivered;
 	// the deferred stop runs after all servers have shut down, then flushes history and outputs.
 	defer evStores.startBus(context.WithoutCancel(ctx), bus, logger)()
-	rt, err := buildProxy(ctx, bootCfg, metrics, logger, bus)
+	rt, err := buildProxy(ctx, bootCfg, metrics, logger, bus, evStores.reputationReader())
 	if err != nil {
 		return err
 	}
@@ -527,8 +529,21 @@ func (rt *runtimeState) applyConfigLocked(raw []byte, nextCfg config.Config) ([]
 // logStarted logs the config warnings for the boot config, then the started line.
 func logStarted(logger *slog.Logger, cfg config.Config, proxyAddr, adminAddr net.Addr) {
 	logConfigWarnings(logger, cfg.Lint())
+	logReputationSharing(logger, cfg.Reputation)
 	logger.Info("aegis started", "version", version, "listen", proxyAddr.String(), "admin_listen", adminAddr.String(),
 		"admin_unix_socket", cfg.Server.Admin.UnixSocket, "tls", cfg.Server.TLS.Enabled)
+}
+
+func logReputationSharing(logger *slog.Logger, r config.ReputationConfig) {
+	switch {
+	case !r.Enabled:
+	case !r.Share:
+		logger.Info("reputation hub sharing disabled", "share", false)
+	case r.HubURL == "":
+		logger.Info("reputation hub sharing idle (no hub_url configured)", "share", true, "share_eu_ips", r.ShareEUIPs, "opt_out", "reputation.share: false")
+	default:
+		logger.Info("reputation hub sharing active", "hub_url", r.HubURL, "share_eu_ips", r.ShareEUIPs, "opt_out", "reputation.share: false")
+	}
 }
 
 // logConfigWarnings logs each config.Lint warning: settings that load but are probably wrong.
@@ -963,13 +978,13 @@ func newBusSinks(cfg config.Config, metrics *telemetry.Metrics, logger *slog.Log
 // event writers are built before the other plugins).
 func (rt *runtimeState) attachRuntime(configPath string, watcher *fileWatcher, stores *eventStores, cfClient *cloudflare.Client) error {
 	rt.configPath, rt.watcher, rt.watchSyncCh, rt.alerts, rt.cloudflare = configPath, watcher, make(chan struct{}, 1), stores.alerts, cfClient
-	rt.setIngested, rt.setSiteHosts = stores.setIngested, stores.setSiteHosts
+	rt.setIngested, rt.setSiteHosts, rt.repSender = stores.setIngested, stores.setSiteHosts, stores.repSender
 	var err error
 	rt.panels, err = plugin.CollectPanels(rt.plugins, stores.plugins)
 	return err
 }
 
-// applyHistory hands the reloaded event settings (history, request recording) to what is running.
+// applyHistory hands the reloaded event settings (history, request recording, reputation sharing) to what is running.
 func (rt *runtimeState) applyHistory(cfg config.Config) {
 	rt.bus.RecordRequests(cfg.Events.RecordRequests)
 	if rt.setIngested != nil {
@@ -978,6 +993,7 @@ func (rt *runtimeState) applyHistory(cfg config.Config) {
 	if rt.setSiteHosts != nil {
 		rt.setSiteHosts(cfg.SiteHosts())
 	}
+	rt.repSender.SetSharing(cfg.Reputation.Share, cfg.Reputation.ShareEUIPs)
 }
 
 func (rt *runtimeState) startBackground(ctx context.Context) func() {
@@ -986,7 +1002,9 @@ func (rt *runtimeState) startBackground(ctx context.Context) func() {
 	stopFeeds := rt.feedStore.Start(ctx)
 	stopWBA := rt.webBotAuth.Start(ctx)
 	stopPoppy := rt.poppy.Start(ctx)
+	stopRep := rt.repSender.Start(ctx)
 	return func() {
+		stopRep()
 		stopPoppy()
 		stopWBA()
 		stopFeeds()
@@ -1073,7 +1091,8 @@ func newIdentity(cfg config.IdentityConfig, metrics *telemetry.Metrics, logger *
 	return idExt, nil
 }
 
-func buildProxy(ctx context.Context, cfg config.Config, metrics *telemetry.Metrics, logger *slog.Logger, bus *engine.EventBus) (*runtimeState, error) {
+// buildProxy builds the request path. rep, when not nil, is what plugins read as Env.Reputation.
+func buildProxy(ctx context.Context, cfg config.Config, metrics *telemetry.Metrics, logger *slog.Logger, bus *engine.EventBus, rep engine.ReputationReader) (*runtimeState, error) {
 	feedStore, wba, err := newFeedProviders(cfg, metrics, logger)
 	if err != nil {
 		return nil, err
@@ -1124,7 +1143,7 @@ func buildProxy(ctx context.Context, cfg config.Config, metrics *telemetry.Metri
 	if err != nil {
 		return fail(err)
 	}
-	plugins, err = plugin.Build(plugin.Env{Logger: logger, Clock: engine.SystemClock{}, Store: st})
+	plugins, err = plugin.Build(plugin.Env{Logger: logger, Clock: engine.SystemClock{}, Store: st, Reputation: rep})
 	if err != nil {
 		return fail(err)
 	}
