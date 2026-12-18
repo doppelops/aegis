@@ -31,7 +31,38 @@ const (
 	eventQueueSize = 512
 	// banRetryDelay is how long to wait before trying again after Aegis did not accept a ban.
 	banRetryDelay = time.Minute
+	// ephemeralPortStart is the start of the standard Linux ephemeral client port range (32768-65535).
+	// Unmatched inbound packets to ephemeral ports are almost always late return traffic from
+	// outbound connections after conntrack expiry or a brief WAN blip, not inbound port scans.
+	ephemeralPortStart = 32768
 )
+
+const (
+	tcpFlagSYN uint8 = 1 << iota
+	tcpFlagACK
+	tcpFlagFIN
+	tcpFlagRST
+)
+
+// defaultNeverBan protects well-known anycast public DNS resolvers from ever being auto-banned on
+// stray late return packets.
+var defaultNeverBan = []netip.Prefix{
+	netip.MustParsePrefix("1.1.1.1/32"),
+	netip.MustParsePrefix("1.0.0.1/32"),
+	netip.MustParsePrefix("1.1.1.2/32"),
+	netip.MustParsePrefix("1.0.0.2/32"),
+	netip.MustParsePrefix("8.8.8.8/32"),
+	netip.MustParsePrefix("8.8.4.4/32"),
+	netip.MustParsePrefix("9.9.9.9/32"),
+	netip.MustParsePrefix("9.9.9.10/32"),
+	netip.MustParsePrefix("149.112.112.112/32"),
+	netip.MustParsePrefix("94.140.14.14/32"),
+	netip.MustParsePrefix("94.140.15.15/32"),
+	netip.MustParsePrefix("2606:4700:4700::/48"),
+	netip.MustParsePrefix("2001:4860:4860::/48"),
+	netip.MustParsePrefix("2620:fe::/48"),
+	netip.MustParsePrefix("2a10:50c0::/48"),
+}
 
 type config struct {
 	listen         string
@@ -178,14 +209,17 @@ func isFirewallProgram(tag string) bool {
 
 // dropEvent holds the parsed fields from a netfilter/iptables/nftables/OpenWrt drop line.
 type dropEvent struct {
-	Src   netip.Addr
-	InIf  string
-	Proto string
-	Dpt   string
+	Src         netip.Addr
+	InIf        string
+	Proto       string
+	Spt         string
+	Dpt         string
+	TCPFlags    uint8
+	HasTCPFlags bool
 }
 
-// parseNetfilterDrop extracts SRC, IN, PROTO, and DPT from a Linux netfilter/OpenWrt syslog line.
-// Non-firewall lines and non-public/private source IPs return ok=false.
+// parseNetfilterDrop extracts SRC, IN, PROTO, SPT, DPT, and TCP flags from a Linux netfilter/OpenWrt
+// syslog line. Non-firewall lines and non-public/private source IPs return ok=false.
 //
 // Other programs log text a stranger chose, such as the user name of a failed SSH login, which could
 // spell out a fake drop line naming someone else. So only lines the firewall itself wrote count, and
@@ -198,9 +232,16 @@ func parseNetfilterDrop(line string) (dropEvent, bool) {
 	var out, dst bool
 	for _, tok := range strings.Fields(line) {
 		k, v, ok := strings.Cut(tok, "=")
-		out = out || (ok && k == "OUT") // empty for incoming packets
-		dst = dst || (ok && k == "DST" && v != "")
-		if !ok || v == "" {
+		if !ok {
+			if flag := parseTCPFlag(tok); flag != 0 {
+				d.TCPFlags |= flag
+				d.HasTCPFlags = true
+			}
+			continue
+		}
+		out = out || k == "OUT" // empty for incoming packets
+		dst = dst || (k == "DST" && v != "")
+		if v == "" {
 			continue
 		}
 		switch k {
@@ -212,6 +253,8 @@ func parseNetfilterDrop(line string) (dropEvent, bool) {
 			}
 		case "PROTO":
 			d.Proto = strings.ToLower(v)
+		case "SPT":
+			d.Spt = v
 		case "DPT":
 			d.Dpt = v
 		}
@@ -223,6 +266,42 @@ func parseNetfilterDrop(line string) (dropEvent, bool) {
 		return dropEvent{}, false
 	}
 	return d, true
+}
+
+func parseTCPFlag(tok string) uint8 {
+	switch tok {
+	case "SYN":
+		return tcpFlagSYN
+	case "ACK":
+		return tcpFlagACK
+	case "FIN":
+		return tcpFlagFIN
+	case "RST":
+		return tcpFlagRST
+	default:
+		return 0
+	}
+}
+
+// bannable reports whether d looks like an unsolicited inbound scan/probe rather than late return
+// traffic from an outbound connection or ICMP chatter:
+//   - ICMP / ICMPv6 are never auto-banned.
+//   - Destination ports in the Linux ephemeral range (>= 32768) are never auto-banned (late replies
+//     from outbound HTTPS, QUIC, DNS, or Tailscale/WireGuard sessions after conntrack expiry).
+//   - TCP lines with parsed flags must be a bare SYN (SYN set, no ACK/FIN/RST).
+func (d dropEvent) bannable() bool {
+	if d.Proto == "icmp" || d.Proto == "icmpv6" {
+		return false
+	}
+	if d.Dpt != "" {
+		if port, err := strconv.Atoi(d.Dpt); err == nil && port >= ephemeralPortStart {
+			return false
+		}
+	}
+	if d.Proto == "tcp" && d.HasTCPFlags {
+		return d.TCPFlags&tcpFlagSYN != 0 && d.TCPFlags&(tcpFlagACK|tcpFlagFIN|tcpFlagRST) == 0
+	}
+	return true
 }
 
 func (d dropEvent) reason() string {
@@ -285,6 +364,11 @@ func (t *tracker) banTarget(addr netip.Addr) (scope, key string, covered netip.P
 
 // isNeverBan reports whether banning covered would also ban an address that must never be banned.
 func (t *tracker) isNeverBan(covered netip.Prefix) bool {
+	for _, p := range defaultNeverBan {
+		if p.Overlaps(covered) {
+			return true
+		}
+	}
 	for _, p := range t.cfg.neverBan {
 		if p.Overlaps(covered) {
 			return true
@@ -313,7 +397,7 @@ func (t *tracker) makeRoom(cutoff time.Time) {
 func (t *tracker) record(ev dropEvent, now time.Time) workItem {
 	scope, key, covered := t.banTarget(ev.Src)
 	item := workItem{ip: ev.Src.String(), reason: ev.reason(), score: 50, at: now.UTC(), banScope: scope, banKey: key}
-	if t.cfg.banThreshold <= 0 || t.cfg.banTTLDuration <= 0 || t.isNeverBan(covered) {
+	if t.cfg.banThreshold <= 0 || t.cfg.banTTLDuration <= 0 || !ev.bannable() || t.isNeverBan(covered) {
 		return item
 	}
 	cutoff := now.Add(-t.cfg.window)

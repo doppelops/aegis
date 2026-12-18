@@ -18,8 +18,9 @@ import (
 const maxAdminBodyBytes = 8 << 10
 
 type apiState struct {
-	cfg     config.Config
-	digests [][32]byte
+	cfg         config.Config
+	digests     [][32]byte
+	readDigests [][32]byte
 }
 
 func (h *Handler) registerAPI() {
@@ -75,10 +76,15 @@ func (h *Handler) wrapAPI(writeOp bool, fn func(http.ResponseWriter, *http.Reque
 			writeJSONError(w, http.StatusForbidden, "admin writes are disabled")
 			return
 		}
-		if !isAuthorized(r.Header.Get("Authorization"), st.digests, writeOp, unix) {
+		switch authorizeRequest(r.Header.Get("Authorization"), st.digests, st.readDigests, writeOp, unix) {
+		case authDenied:
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			writeJSONError(w, http.StatusUnauthorized, "unauthorized")
 			return
+		case authReadOnlyForbidden:
+			writeJSONError(w, http.StatusForbidden, "read-only token cannot perform write operations")
+			return
+		case authAllowedReadOnly, authAllowedFull:
 		}
 		fn(w, r, st)
 	}
@@ -90,7 +96,9 @@ func (h *Handler) stillAllowed(r *http.Request) bool {
 	if h.mtls != nil && r.TLS != nil && !h.mtls.VerifyPeer(r.TLS, h.clock.Now()) {
 		return false
 	}
-	return isAuthorized(r.Header.Get("Authorization"), h.loadState().digests, false, isUnixConn(r.Context()))
+	st := h.loadState()
+	res := authorizeRequest(r.Header.Get("Authorization"), st.digests, st.readDigests, false, isUnixConn(r.Context()))
+	return res == authAllowedFull || res == authAllowedReadOnly
 }
 
 // allowedAfterReload is stillAllowed, checked only when the settings changed since *checked.
@@ -103,12 +111,14 @@ func (h *Handler) allowedAfterReload(r *http.Request, checked **apiState) bool {
 	return h.stillAllowed(r)
 }
 
-func (h *Handler) handleCapabilities(w http.ResponseWriter, _ *http.Request, st apiState) {
+func (h *Handler) handleCapabilities(w http.ResponseWriter, r *http.Request, st apiState) {
+	readOnly := authorizeRequest(r.Header.Get("Authorization"), st.digests, st.readDigests, false, isUnixConn(r.Context())) == authAllowedReadOnly
+	canWrite := st.cfg.Server.Admin.Writable && !readOnly
 	writeJSON(w, http.StatusOK, map[string]any{
 		"api_version":     "v1",
-		"writable":        st.cfg.Server.Admin.Writable,
-		"config_writable": st.cfg.Server.Admin.Writable && h.applyConfig != nil,
-		"managed_secrets": st.cfg.Server.Admin.Writable && h.manageConfig != nil,
+		"writable":        canWrite,
+		"config_writable": canWrite && h.applyConfig != nil,
+		"managed_secrets": canWrite && h.manageConfig != nil,
 		"scopes":          engine.Scopes(),
 		"code_steps":      engine.CodeSteps(), // for challenge.step_up.code
 		"endpoints":       []string{"/api/v1/capabilities", "/api/v1/status", "/api/v1/decisions", "/api/v1/config", "/api/v1/config/validate", "/api/v1/events", "/api/v1/events/counts", "/api/v1/events/summary", "/api/v1/events/stats", "/api/v1/events/prune", "/api/v1/explain", "/api/v1/check", "/api/v1/integrations/test", "/api/v1/integrations/cloudflare/connection", "/api/v1/integrations/alerts/webhook", "/api/v1/export/cloudflare", "/api/v1/domains", "/api/v1/agents/summary", "/api/v1/plugins"},
@@ -227,7 +237,8 @@ const redactedSentinel = "[REDACTED]"
 
 func secretPointers(cfg *config.Config) []*string {
 	return []*string{
-		&cfg.Server.Admin.TokenEnv, &cfg.Server.Admin.TokenFile, &cfg.Server.Admin.TLSKeyFile, &cfg.Server.Admin.TLSKeyEnv, &cfg.Server.TLS.KeyFile,
+		&cfg.Server.Admin.TokenEnv, &cfg.Server.Admin.TokenFile, &cfg.Server.Admin.ReadTokensEnv, &cfg.Server.Admin.ReadTokensFile,
+		&cfg.Server.Admin.TLSKeyFile, &cfg.Server.Admin.TLSKeyEnv, &cfg.Server.TLS.KeyFile,
 		&cfg.Identity.TrustedSecretEnv, &cfg.Identity.TrustedSecretFile, &cfg.Challenge.Token.SigningKeysFile,
 		&cfg.Cloudflare.APITokenEnv, &cfg.Cloudflare.APITokenFile,
 		&cfg.Store.Redis.PasswordEnv, &cfg.Store.Redis.PasswordFile, &cfg.Store.Redis.TLSKeyFile,

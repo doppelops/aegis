@@ -980,6 +980,14 @@
               "description": "Path to PEM client CA bundle enabling TLS 1.3 mTLS on admin_listen (allows non-loopback bind).",
               "type": "string"
             },
+            "read_tokens_env": {
+              "description": "Environment variable name holding read-only Control API bearer token(s) (reads, dry-run explain/validate, and SSE streams only; writes return 403).",
+              "type": "string"
+            },
+            "read_tokens_file": {
+              "description": "Path to 0600 file holding read-only Control API bearer token(s) (reads, dry-run explain/validate, and SSE streams only; writes return 403).",
+              "type": "string"
+            },
             "tls_cert_env": {
               "description": "Env var holding PEM (or base64 PEM) server certificate chain for admin_listen mTLS.",
               "type": "string"

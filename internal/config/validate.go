@@ -77,6 +77,9 @@ func (c Config) validateAdminAndTLS() error {
 	if a.TokenEnv != "" && a.TokenFile != "" {
 		return errors.New("config: server.admin cannot set both token_env and token_file")
 	}
+	if a.ReadTokensEnv != "" && a.ReadTokensFile != "" {
+		return errors.New("config: server.admin cannot set both read_tokens_env and read_tokens_file")
+	}
 	if a.Writable && a.TokenEnv == "" && a.TokenFile == "" {
 		return errors.New("config: server.admin.writable requires token_env or token_file while TCP admin_listen is active")
 	}

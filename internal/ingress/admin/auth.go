@@ -56,13 +56,37 @@ func isAllowedAdminHost(rawHost string) bool {
 	return err == nil && ip.Unmap().IsLoopback()
 }
 
-// isAuthorized: over the 0660 Unix socket the OS authenticates the peer, but a presented bearer is
-// still verified; over TCP a bearer is mandatory for writes and whenever tokens are configured.
-func isAuthorized(authHeader string, digests [][32]byte, writeOp, unix bool) bool {
-	if (unix && authHeader == "") || (!unix && !writeOp && len(digests) == 0) {
-		return true
+// authResult classifies a Control API request's authorization outcome.
+type authResult int
+
+const (
+	authDenied authResult = iota
+	authReadOnlyForbidden
+	authAllowedReadOnly
+	authAllowedFull
+)
+
+// authorizeRequest evaluates bearer auth against full-access and read-only token digests.
+// Over the 0660 Unix socket the OS authenticates the peer when no bearer header is sent, while a
+// presented bearer is still verified (so read-only clients over Unix socket remain read-only).
+// Over TCP a bearer is mandatory for writes and whenever any full or read-only token is configured.
+func authorizeRequest(authHeader string, writeDigests, readDigests [][32]byte, writeOp, unix bool) authResult {
+	if unix && authHeader == "" {
+		return authAllowedFull
 	}
-	return verifyBearerHeader(authHeader, digests)
+	if !unix && !writeOp && len(writeDigests) == 0 && len(readDigests) == 0 {
+		return authAllowedFull
+	}
+	if verifyBearerHeader(authHeader, writeDigests) {
+		return authAllowedFull
+	}
+	if verifyBearerHeader(authHeader, readDigests) {
+		if writeOp {
+			return authReadOnlyForbidden
+		}
+		return authAllowedReadOnly
+	}
+	return authDenied
 }
 
 func verifyBearerHeader(authHeader string, digests [][32]byte) bool {

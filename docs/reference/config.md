@@ -25,6 +25,8 @@ Generated from `internal/config.Config` and `config.Default()`. Unknown keys are
 | `server.admin.writable` | `bool` | `false` | Enable Control API writes: POST/DELETE /api/v1/decisions and PUT /api/v1/config (requires a bearer token over TCP). |
 | `server.admin.token_env` | `string` | `""` | Environment variable name holding admin bearer token. |
 | `server.admin.token_file` | `string` | `""` | Path to 0600 file holding admin bearer token(s). |
+| `server.admin.read_tokens_env` | `string` | `""` | Environment variable name holding read-only Control API bearer token(s) (reads, dry-run explain/validate, and SSE streams only; writes return 403). |
+| `server.admin.read_tokens_file` | `string` | `""` | Path to 0600 file holding read-only Control API bearer token(s) (reads, dry-run explain/validate, and SSE streams only; writes return 403). |
 | `server.admin.mtls_client_ca_file` | `string` | `""` | Path to PEM client CA bundle enabling TLS 1.3 mTLS on admin_listen (allows non-loopback bind). |
 | `server.admin.mtls_client_ca_env` | `string` | `""` | Env var holding PEM (or base64 PEM) client CA bundle for admin_listen mTLS. |
 | `server.admin.tls_cert_file` | `string` | `""` | Path to PEM server certificate chain for admin_listen mTLS. |

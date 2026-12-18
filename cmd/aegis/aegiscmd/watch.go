@@ -107,6 +107,7 @@ func watchedPaths(configPath string, cfg config.Config) []string {
 		cfg.Challenge.Token.SigningKeysFile,
 		cfg.Challenge.Branding.LogoFile,
 		cfg.Server.Admin.TokenFile,
+		cfg.Server.Admin.ReadTokensFile,
 		cfg.Server.Admin.MTLSClientCAFile,
 		cfg.Server.Admin.TLSCertFile,
 		cfg.Server.Admin.TLSKeyFile,

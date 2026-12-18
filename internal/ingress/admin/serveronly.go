@@ -25,6 +25,8 @@ func serverOnlyFields(c *config.Config) []serverOnlyField {
 		// Where secrets are read from.
 		{"server.admin.token_env", c.Server.Admin.TokenEnv},
 		{"server.admin.token_file", c.Server.Admin.TokenFile},
+		{"server.admin.read_tokens_env", c.Server.Admin.ReadTokensEnv},
+		{"server.admin.read_tokens_file", c.Server.Admin.ReadTokensFile},
 		{"server.admin.tls_key_file", c.Server.Admin.TLSKeyFile},
 		{"server.admin.tls_key_env", c.Server.Admin.TLSKeyEnv},
 		{"server.tls.key_file", c.Server.TLS.KeyFile},

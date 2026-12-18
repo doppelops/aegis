@@ -4,6 +4,16 @@ All notable changes to Aegis are documented in this file. Format follows [Keep a
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-18
+
+### Added
+
+- **Read-only Control API bearer tokens:** Added `server.admin.read_tokens_env` and `server.admin.read_tokens_file` for least-privilege read-only Control API access (reads, dry-run `POST /api/v1/explain` and `POST /api/v1/config/validate`, and SSE event streams). Mutations return HTTP `403`, `/api/v1/capabilities` reports `writable: false`, both fields are server-only and redacted in `GET /api/v1/config`, and tokens hot-reload on SIGHUP / `server.watch_reload` (disconnecting revoked SSE streams).
+
+### Fixed
+
+- **Router syslog sidecar (`deploy/syslog`):** Never auto-ban late TCP/UDP return packets, ephemeral destination ports, ICMP/ICMPv6, or well-known public DNS resolvers.
+
 ## [0.15.0] - 2026-12-17
 
 ### Added

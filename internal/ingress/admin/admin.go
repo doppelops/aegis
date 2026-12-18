@@ -27,7 +27,8 @@ type Options struct {
 	Clock             engine.Clock
 	Config            config.Config
 	BearerDigests     [][32]byte
-	Engine            *engine.Engine                                            // backs POST /api/v1/explain (dry-run only)
+	ReadBearerDigests [][32]byte
+	Engine            *engine.Engine // backs POST /api/v1/explain (dry-run only)
 	Events            *EventRing                                                // must also be registered as an EventBus sink to receive events
 	History           engine.EventHistory                                       // answers time-range queries (events.history); defaults to Events
 	PublishEvent      func(engine.Event) bool                                   // optional EventBus.Publish for POST /api/v1/events; falls back to Events.Handle
@@ -118,7 +119,7 @@ func New(metrics *telemetry.Metrics, opts ...Options) *Handler {
 		monitor: o.Monitor, agents: cmp.Or(o.Agents, o.Monitor.Agents()), checkClient: o.CheckClient, checkURL: o.CheckURL, checkSem: make(chan struct{}, maxConcurrentChecks),
 		integrations: o.Integrations, testIntegration: o.TestIntegration, integrationSem: make(chan struct{}, 1), panels: o.Panels, enrichers: o.Enrichers, version: o.Version, commit: o.Commit, bootCfg: o.Config, clock: o.Clock, startedAt: o.Clock.Now(),
 	}
-	h.UpdateState(o.Config, o.BearerDigests)
+	h.UpdateState(o.Config, o.BearerDigests, o.ReadBearerDigests)
 	h.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { writeStatus(w, http.StatusOK, "ok") })
 	h.mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
 		if !h.ready.Load() {
@@ -136,10 +137,16 @@ func New(metrics *telemetry.Metrics, opts ...Options) *Handler {
 }
 
 // UpdateState atomically swaps live config and admin bearer token digests (used on SIGHUP reload).
-func (h *Handler) UpdateState(cfg config.Config, digests [][32]byte) {
+// An optional second digest slice supplies read-only Control API tokens.
+func (h *Handler) UpdateState(cfg config.Config, digests [][32]byte, readDigests ...[][32]byte) {
 	cloned := make([][32]byte, len(digests))
 	copy(cloned, digests)
-	h.state.Store(&apiState{cfg: cfg, digests: cloned})
+	var clonedRead [][32]byte
+	if len(readDigests) > 0 && len(readDigests[0]) > 0 {
+		clonedRead = make([][32]byte, len(readDigests[0]))
+		copy(clonedRead, readDigests[0])
+	}
+	h.state.Store(&apiState{cfg: cfg, digests: cloned, readDigests: clonedRead})
 }
 
 func (h *Handler) loadState() apiState {

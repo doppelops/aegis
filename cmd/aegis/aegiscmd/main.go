@@ -226,7 +226,7 @@ func run(ctx context.Context, stop context.CancelFunc, cfg cliConfig, hooks runH
 	watcher := newFileWatcher(cfg.configPath, bootCfg, preCfgSnaps)
 	logger := telemetry.NewLogger(bootCfg.Server.LogFormat, hooks.logOut)
 	metrics := telemetry.NewMetrics()
-	adminDigests, cfClient, err := loadCredentials(bootCfg)
+	adminDigests, readDigests, cfClient, err := loadCredentials(bootCfg)
 	if err != nil {
 		return err
 	}
@@ -262,7 +262,7 @@ func run(ctx context.Context, stop context.CancelFunc, cfg cliConfig, hooks runH
 	// Registered after rt.close so LIFO stops remote feeds and drains queued auto-bans before bbolt closes.
 	defer rt.startBackground(ctx)()
 	rt.adminHandler = admin.New(metrics, admin.Options{
-		Store: rt.stateStore, Config: bootCfg, BearerDigests: adminDigests, Engine: rt.eng, Events: ring, History: evStores.historyOr(ring), PublishEvent: bus.Publish, LookupIP: rt.idExt.LookupIPInfo, IsDatacenter: rt.feedStore.IsDatacenter,
+		Store: rt.stateStore, Config: bootCfg, BearerDigests: adminDigests, ReadBearerDigests: readDigests, Engine: rt.eng, Events: ring, History: evStores.historyOr(ring), PublishEvent: bus.Publish, LookupIP: rt.idExt.LookupIPInfo, IsDatacenter: rt.feedStore.IsDatacenter,
 		ValidateConfig:    func(c config.Config) error { return dryRunValidateConfig(bootCfg, c) },
 		ApplyConfig:       rt.applyConfigHook(),
 		ManageConfig:      rt.manageConfigHook(),
@@ -302,17 +302,30 @@ func run(ctx context.Context, stop context.CancelFunc, cfg cliConfig, hooks runH
 	return errors.Join(serveErr, proxySrv.Shutdown(shutCtx), adminSrv.Shutdown(shutCtx), unixSrv.Shutdown(shutCtx))
 }
 
-// loadCredentials reads the admin bearer tokens and builds the read-only Cloudflare client.
-func loadCredentials(cfg config.Config) ([][32]byte, *cloudflare.Client, error) {
+// loadAdminTokens reads full-access and read-only Control API bearer tokens.
+func loadAdminTokens(cfg config.Config) ([][32]byte, [][32]byte, error) {
 	digests, err := admin.LoadBearerTokens(cfg.Server.Admin.TokenEnv, cfg.Server.Admin.TokenFile)
 	if err != nil {
 		return nil, nil, err
 	}
-	cf, err := cloudflare.New(cfg.Cloudflare, nil)
+	readDigests, err := admin.LoadBearerTokens(cfg.Server.Admin.ReadTokensEnv, cfg.Server.Admin.ReadTokensFile)
 	if err != nil {
 		return nil, nil, err
 	}
-	return digests, cf, nil
+	return digests, readDigests, nil
+}
+
+// loadCredentials reads full and read-only admin bearer tokens and builds the read-only Cloudflare client.
+func loadCredentials(cfg config.Config) ([][32]byte, [][32]byte, *cloudflare.Client, error) {
+	digests, readDigests, err := loadAdminTokens(cfg)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	cf, err := cloudflare.New(cfg.Cloudflare, nil)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return digests, readDigests, cf, nil
 }
 
 func wrapProxyListener(cfg config.Config, proxyLn net.Listener, proxySrv *http.Server, metrics *telemetry.Metrics, logger *slog.Logger) (net.Listener, *listener.ProxyProtoListener, *listener.TLSListener, error) {
@@ -648,7 +661,7 @@ func (rt *runtimeState) prepareReload(nextCfg config.Config) (commit func(), abo
 	if err != nil {
 		return nil, nil, err
 	}
-	adminDigests, err := admin.LoadBearerTokens(nextCfg.Server.Admin.TokenEnv, nextCfg.Server.Admin.TokenFile)
+	adminDigests, readDigests, err := loadAdminTokens(nextCfg)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -676,7 +689,7 @@ func (rt *runtimeState) prepareReload(nextCfg config.Config) (commit func(), abo
 		commitFirewall()
 		rt.applyHistory(nextCfg)
 		if rt.adminHandler != nil {
-			rt.adminHandler.UpdateState(nextCfg, adminDigests)
+			rt.adminHandler.UpdateState(nextCfg, adminDigests, readDigests)
 		}
 		rt.metrics.SetConfigReloadSuccess(time.Now())
 	}, abortFn, nil

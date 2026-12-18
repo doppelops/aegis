@@ -124,6 +124,8 @@ type ServerConfig struct {
 		Writable           bool       `yaml:"writable" json:"writable" doc:"Enable Control API writes: POST/DELETE /api/v1/decisions and PUT /api/v1/config (requires a bearer token over TCP)."`
 		TokenEnv           string     `yaml:"token_env" json:"token_env" doc:"Environment variable name holding admin bearer token."`
 		TokenFile          string     `yaml:"token_file" json:"token_file" doc:"Path to 0600 file holding admin bearer token(s)."`
+		ReadTokensEnv      string     `yaml:"read_tokens_env" json:"read_tokens_env" doc:"Environment variable name holding read-only Control API bearer token(s) (reads, dry-run explain/validate, and SSE streams only; writes return 403)."`
+		ReadTokensFile     string     `yaml:"read_tokens_file" json:"read_tokens_file" doc:"Path to 0600 file holding read-only Control API bearer token(s) (reads, dry-run explain/validate, and SSE streams only; writes return 403)."`
 		MTLSClientCAFile   string     `yaml:"mtls_client_ca_file" json:"mtls_client_ca_file" doc:"Path to PEM client CA bundle enabling TLS 1.3 mTLS on admin_listen (allows non-loopback bind)."`
 		MTLSClientCAEnv    string     `yaml:"mtls_client_ca_env" json:"mtls_client_ca_env" doc:"Env var holding PEM (or base64 PEM) client CA bundle for admin_listen mTLS."`
 		TLSCertFile        string     `yaml:"tls_cert_file" json:"tls_cert_file" doc:"Path to PEM server certificate chain for admin_listen mTLS."`

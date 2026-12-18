@@ -285,3 +285,55 @@ func TestQueueFullClearsBanForRetry(t *testing.T) {
 		t.Fatalf("expected ban retry after queue drained, got %+v", items)
 	}
 }
+
+func TestReturnPacketsICMPAndPublicDNSNeverBan(t *testing.T) {
+	trk, _, _ := testReceiver(t, map[string]string{"SYSLOG_BAN_THRESHOLD": "2"})
+	now := time.Date(2026, 12, 17, 20, 0, 0, 0, time.UTC)
+
+	nonBannable := []string{
+		// Late TCP ACK/FIN/RST/SYN-ACK return packets (even to a low port, or ephemeral port)
+		`<4>Dec 17 19:30:01 OpenWrt kernel: drop wan in: IN=eth0.2 OUT= SRC=198.51.100.10 DST=192.0.2.10 PROTO=TCP SPT=443 DPT=49770 ACK FIN`,
+		`<4>Dec 17 19:30:01 OpenWrt kernel: drop wan in: IN=eth0.2 OUT= SRC=198.51.100.11 DST=192.0.2.10 PROTO=TCP SPT=443 DPT=443 ACK RST`,
+		`<4>Dec 17 19:30:01 OpenWrt kernel: drop wan in: IN=eth0.2 OUT= SRC=198.51.100.12 DST=192.0.2.10 PROTO=TCP SPT=80 DPT=80 SYN ACK`,
+		// Ephemeral UDP return traffic (Tailscale / QUIC / DNS)
+		`<4>Dec 17 19:30:01 OpenWrt kernel: drop wan in: IN=eth0.2 OUT= SRC=147.224.151.22 DST=192.0.2.10 PROTO=UDP SPT=41641 DPT=35874`,
+		// ICMP / ICMPv6 chatter
+		`<4>Dec 17 19:30:01 OpenWrt kernel: drop wan in: IN=eth0.2 OUT= SRC=2604:a880:4:100::1 DST=2001:db8::1 PROTO=ICMPv6 TYPE=128`,
+		// Well-known public DNS resolvers (even if sending TCP SYN to a low port)
+		`<4>Dec 17 19:30:01 OpenWrt kernel: drop wan in: IN=eth0.2 OUT= SRC=94.140.14.14 DST=192.0.2.10 PROTO=TCP SPT=54321 DPT=53 SYN`,
+		`<4>Dec 17 19:30:01 OpenWrt kernel: drop wan in: IN=eth0.2 OUT= SRC=9.9.9.10 DST=192.0.2.10 PROTO=TCP SPT=54321 DPT=53 SYN`,
+		`<4>Dec 17 19:30:01 OpenWrt kernel: drop wan in: IN=eth0.2 OUT= SRC=2606:4700:4700::1111 DST=2001:db8::1 PROTO=TCP SPT=54321 DPT=53 SYN`,
+	}
+	for _, line := range nonBannable {
+		ev, ok := parseNetfilterDrop(line)
+		if !ok {
+			t.Fatalf("expected line to parse for event logging: %s", line)
+		}
+		for i := range 5 {
+			if it := trk.record(ev, now.Add(time.Duration(i)*time.Second)); it.ban {
+				t.Fatalf("line must never trigger auto-ban: %s -> %+v", line, it)
+			}
+		}
+	}
+
+	// Real inbound scanners (bare TCP SYN to low port, UDP to low port) still ban at threshold.
+	bannable := []string{
+		`<4>Dec 17 19:30:01 OpenWrt kernel: drop wan in: IN=eth0.2 OUT= SRC=198.51.100.77 DST=192.0.2.10 PROTO=TCP SPT=54321 DPT=22 SYN`,
+		`<4>Dec 17 19:30:01 OpenWrt kernel: drop wan in: IN=eth0.2 OUT= SRC=198.51.100.78 DST=192.0.2.10 PROTO=UDP SPT=50000 DPT=5060`,
+	}
+	for _, line := range bannable {
+		ev, ok := parseNetfilterDrop(line)
+		if !ok {
+			t.Fatalf("expected scanner line to parse: %s", line)
+		}
+		var banned bool
+		for i := range 2 {
+			if it := trk.record(ev, now.Add(time.Duration(i)*time.Second)); it.ban {
+				banned = true
+			}
+		}
+		if !banned {
+			t.Fatalf("real scanner line should have banned: %s", line)
+		}
+	}
+}
