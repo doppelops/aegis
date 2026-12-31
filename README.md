@@ -5,8 +5,8 @@
 <h1 align="center">Aegis</h1>
 
 <p align="center">
-  <strong>Self-hosted, pure-Go HTTP reverse proxy and forward-auth bot defense.</strong><br>
-  Stops scrapers, headless browsers, and web attacks while letting real visitors and verified crawlers pass straight to your origin.
+  <strong>Self-hosted bot and AI-scraper shield for websites, APIs, and MCP servers.</strong><br>
+  Stops scrapers, headless browsers, and web attacks without third-party CAPTCHAs — while real visitors and verified search engines pass straight through.
 </p>
 
 <p align="center">
@@ -17,10 +17,11 @@
 </p>
 
 <p align="center">
-  <a href="#what-aegis-does">Features</a> ·
+  <a href="#what-aegis-does">What it does</a> ·
+  <a href="#how-it-fits-into-your-stack">How it fits</a> ·
   <a href="#web-console">Web Console</a> ·
   <a href="#quickstart">Quickstart</a> ·
-  <a href="#example-configurations">Examples</a> ·
+  <a href="#capabilities-at-a-glance">Capabilities</a> ·
   <a href="#documentation">Docs</a>
 </p>
 
@@ -28,29 +29,32 @@
 
 ---
 
-## Why Aegis?
+## What Aegis does
 
-IP blocklists alone miss cloud and residential scrapers, and plain JavaScript puzzles are easily solved by headless browsers. Aegis runs inline in a single static Go binary (`CGO_ENABLED=0`) with no required companion services: ordinary browser requests go straight to your origin, while suspicious traffic climbs a configurable ladder from **Argon2id Proof-of-Work** and **headless/faked-input checks** through **press-and-hold** and **visual/audio code step-up**, backed by an embedded **OWASP Coraza WAF**, **trap paths**, and **behavioral rate buckets**.
+Aegis sits in front of your web app, API, or AI/MCP server and filters out abusive automation on your own infrastructure — no Cloudflare lock-in and no third-party CAPTCHA widgets.
+
+- **Stops scrapers and headless browsers without punishing humans:** Ordinary visitors browse straight through. Only suspicious traffic is challenged — starting with a brief automatic browser check and escalating to press-and-hold or a self-hosted 6-digit visual/audio code when a bot tries to fake it.
+- **Separates good crawlers from unwanted AI scrapers:** Built-in auto-synced allowlists let verified search engines and chosen AI assistants through (by published IP ranges or cryptographic signatures), while blocking or challenging bulk training scrapers and fake crawler User-Agents.
+- **Protects API, MCP, and AI agent routes cleanly:** Routes marked `mcp`, `a2a`, or `agent` respond to challenges and blocks with structured JSON / JSON-RPC errors (never HTML challenge pages), inspect JSON-RPC method and tool names without storing arguments, and support per-session rate limits.
+- **Catches scanners and web attacks automatically:** Includes an optional built-in OWASP firewall (Coraza + CRS v4), decoy trap URLs (`/.env`, `/wp-login.php`, custom paths) that auto-ban probes on contact, and burst/404 rate limiting.
+- **Gives you live visibility and one-click control:** The optional Web Console shows live traffic, highlights paths where real users might be getting challenged, and lets you right-click any row to allow, challenge, block, or ban by IP, subnet, network (ASN), User-Agent, country, or path.
 
 ---
 
-## What Aegis does
+## How it fits into your stack
 
-| Area | Capabilities |
-| :--- | :--- |
-| **Risk-scored challenge ladder** | Scores every request from IP feeds, rate buckets, origin latency backpressure, and policy rules. Escalates from `metarefresh` → **Argon2id (WebAssembly)** or SHA-256 Proof-of-Work → **headless browser & faked-input checks** → **press-and-hold & 6-digit visual/audio code step-up** → HTTP `403` block. |
-| **Embedded WAF & Trap Paths** | Built-in **Coraza WAF** with **OWASP Core Rule Set v4** (Enforce or Watch only, per-route overrides) plus decoy **trap paths** (`/.env`, `/wp-login.php`, custom prefixes) that automatically ban scanners on contact. |
-| **Verified crawlers, threat lists & Agent Auth** | **14 built-in auto-synced starter feeds** (Googlebot, Bingbot, Applebot, OpenAI SearchBot/GPTBot/ChatGPT-User, PerplexityBot/Perplexity-User, Spamhaus DROP v4/v6, Emerging Threats, CINS Army, and datacenter ranges), **RFC 9421 Ed25519 Web Bot Auth** & **Poppy 1.0 (Personal Agent Protocol)** cryptographic verification, and zero-signup auto-fetched **ASN & Country MMDB** presets (or your own MaxMind MMDB). |
-| **AI Agent, MCP & A2A ready** | First-class `mcp`, `a2a`, and `agent` route types answer blocks and challenges with clean JSON / JSON-RPC errors (never HTML challenge pages), track JSON-RPC methods and tools without storing arguments, and support per-MCP-session rate buckets. |
-| **Behavioral buckets & replay defense** | Sharded, memory-capped GCRA leaky buckets catch request bursts, 404/401 storms, challenge abandonment, invalid `/verify` attempts, and pass-cookie replay across client bindings (TLS **JA4**, IP prefix, ASN, User-Agent). |
-| **Web Console & CLI** | Optional `aegis-ui` Console with dark/light themes, real-time **Events** stream (**Flat** & **By entity** grouping, server-side `?path=`/`?ip=`/`?entity=`/`?tag=` search, CSV export, right-click Allow/Challenge/Block/Ban with `1h`/`24h`/`7d`/permanent expiry across IP, Subnet, ASN, UA, Header FP, Country, or Path), Overview **Challenged & blocked paths** false-positive visibility, plain-English **visual rule builder**, interactive **Test request** simulator, persistent event history (`memory`, embedded `file`, SQLite, PostgreSQL, MySQL, ClickHouse), Passkeys (WebAuthn), OIDC SSO, read-only Control API tokens (`server.admin.read_tokens_*`), and `aegisctl` (CLI + `top` TUI). |
-| **Single binary & modular** | Runs inline as an HTTP/TLS 1.3 reverse proxy (with native Go stdlib JA4 fingerprinting and PROXY protocol v2) or as a `forward-auth` verifier for Traefik, Nginx, and Caddy. Stores bans in memory, embedded `bbolt`, or zero-dep Redis/Valkey. Includes optional read-only Cloudflare integration + CSV/Terraform ban export, Prometheus + Grafana metrics, and public `pkg/plugin` / `pkg/engine` / `pkg/codestep` extension points. |
+- **Drop-in reverse proxy:** Run Aegis as a single Go binary or Docker container in front of your origin server — standalone with TLS 1.3 or behind any CDN, load balancer, or tunnel.
+- **Plug into your existing proxy:** Run in `forward-auth` mode alongside **Traefik, Nginx, or Caddy** without replacing your ingress layer.
+- **Zero required companion services:** Starts with a single binary and an in-memory store. Add `bbolt` or Redis/Valkey for shared ban state, SQLite/PostgreSQL/MySQL/ClickHouse for long-term event history, or Prometheus/Grafana for metrics whenever you need them.
+
+> [!NOTE]
+> Every integration is optional. With no external database, cache, or CDN connected, Aegis still scores traffic, runs challenges, blocks attacks, and serves the Web Console out of the box.
 
 ---
 
 ## Web Console
 
-Inspect live traffic, pause the stream, export filtered rows to CSV, or **right-click any row** to allow, challenge, block, or ban by IP, ASN, User-Agent, or path — opening the visual rule builder on that route's actual policy profile.
+Inspect live traffic, pause the stream, group requests by visitor or crawler, export filtered rows to CSV, or **right-click any row** to allow, challenge, block, or ban (for `1h`, `24h`, `7d`, or permanently) — opening the plain-English rule builder on that route's actual policy profile.
 
 ![Aegis Console: Events stream and right-click actions](docs/assets/console-events.png)
 
@@ -63,12 +67,12 @@ Manage threat blocklists, cloud/datacenter actions per profile, and verified sea
 ![Aegis Console: IP lists and crawlers](docs/assets/console-protection.png)
 
 #### Protection — Scoring & challenges
-Tune enforcement mode, score thresholds, Argon2id WebAssembly Proof-of-Work difficulty, pass cookie bindings, and step-up verification.
+Tune enforcement mode, score thresholds, Proof-of-Work difficulty, pass cookie bindings, and step-up verification.
 
 ![Aegis Console: Scoring and challenges](docs/assets/console-challenges.png)
 
 #### Profiles & rules
-Toggle starter rule presets per profile and author custom rules in plain English (with full CEL support under Advanced).
+Toggle starter rule presets per profile and write custom rules in plain English (with full CEL expressions available under Advanced).
 
 ![Aegis Console: Profiles and rules](docs/assets/console-rules.png)
 
@@ -78,7 +82,7 @@ Toggle starter rule presets per profile and author custom rules in plain English
 
 ## Quickstart
 
-### 1. Full stack with Web Console (Docker Compose)
+### 1. Try the full stack with Web Console (Docker Compose)
 
 ```bash
 git clone https://github.com/doppelops/aegis.git
@@ -89,41 +93,41 @@ docker compose -f examples/docker-compose.yml up --build
 
 | Service | URL | Notes |
 | :--- | :--- | :--- |
-| Aegis Edge Proxy | `http://127.0.0.1:8080` | Proxies to bundled `traefik/whoami` origin with starter policy presets active |
-| Demo PoW Challenge | `http://127.0.0.1:8080/challenge-me` | Triggers the Proof-of-Work challenge out of the box (keys auto-generated on first start) |
-| Aegis Web Console | `http://127.0.0.1:9095` | Live events, bans, visual rule builder, request simulator, and live settings |
+| Aegis Proxy | `http://127.0.0.1:8080` | Proxies to a bundled test origin with starter presets active |
+| Demo Challenge | `http://127.0.0.1:8080/challenge-me` | Triggers the Proof-of-Work challenge immediately (keys auto-generated on first start) |
+| Web Console | `http://127.0.0.1:9095` | Live events, bans, visual rule builder, request simulator, and live settings |
 | Prometheus | `http://127.0.0.1:9091` | Scrapes loopback `/metrics` |
-| Grafana (optional) | `http://127.0.0.1:3000` | Only with `--profile grafana`: pre-provisioned *Aegis Edge Overview* dashboard |
+| Grafana (optional) | `http://127.0.0.1:3000` | Starts only with `--profile grafana` (pre-provisioned overview dashboard) |
 
-### 2. Prebuilt containers (`ghcr.io/doppelops/aegis`)
+### 2. Run prebuilt containers (`ghcr.io/doppelops/aegis`)
 
-Multi-arch (`linux/amd64`, `linux/arm64`) Cosign-signed images are published to GitHub Container Registry:
+Multi-arch (`linux/amd64`, `linux/arm64`) Cosign-signed images are published on GitHub Container Registry:
 
 ```bash
-# Proxy to a service on host port 3000
+# Put Aegis in front of an app listening on host port 3000
 docker run --rm --stop-timeout 20 -p 8080:8080 \
   --add-host=host.docker.internal:host-gateway \
   ghcr.io/doppelops/aegis:latest --upstream http://host.docker.internal:3000
 
-# Or mount a custom aegis.yaml
+# Or mount your own aegis.yaml
 docker run --rm --stop-timeout 20 -p 8080:8080 \
   -v "$PWD/aegis.yaml:/etc/aegis/aegis.yaml:ro" \
   ghcr.io/doppelops/aegis:latest --config /etc/aegis/aegis.yaml
 ```
 
-The standalone Web Console container is published at `ghcr.io/doppelops/aegis-ui:latest`. By default `aegis-ui` binds loopback and rejects off-loopback `Host` headers to prevent DNS rebinding. Key environment variables when exposing the Console on a LAN, VPN, or domain:
+The standalone Web Console image is `ghcr.io/doppelops/aegis-ui:latest`. By default it binds loopback only and rejects unexpected `Host` headers to prevent DNS rebinding:
 
 | Variable | Purpose |
 | :--- | :--- |
 | `AEGIS_UI_LISTEN` | Listen address (e.g. `0.0.0.0:9095`) |
 | `AEGIS_UI_ALLOWED_HOSTS` | Comma-separated allowed `Host` headers (e.g. `10.0.0.50,console.example.com`) |
 | `AEGIS_UI_PASSWORD` / `AEGIS_UI_PASSWORD_FILE` | Console login password (or `AEGIS_UI_ALLOW_ANONYMOUS=true` behind an authenticating proxy) |
-| `AEGIS_UI_TRUSTED_PROXIES` | Proxy/tunnel CIDRs so login and passkey rate limits isolate real client IPs via `X-Forwarded-For` |
-| `AEGIS_UI_INSTANCE_NAME` / `AEGIS_UI_INSTANCE_ENV` | Label and environment badge (`prod`, `staging`, `dev`, `test`) shown in the header, login page, and browser tab |
+| `AEGIS_UI_TRUSTED_PROXIES` | Proxy/tunnel CIDRs so login rate limits track real client IPs via `X-Forwarded-For` |
+| `AEGIS_UI_INSTANCE_NAME` / `AEGIS_UI_INSTANCE_ENV` | Name and environment badge (`prod`, `staging`, `dev`, `test`) shown in the Console |
 
 ### 3. Static binaries or build from source
 
-Download signed tarballs from [GitHub Releases](https://github.com/doppelops/aegis/releases/latest) (`linux/amd64`, `linux/arm64`, `darwin/arm64`, `freebsd/amd64`), or build with Go 1.26+:
+Download signed archives from [GitHub Releases](https://github.com/doppelops/aegis/releases/latest) (`linux/amd64`, `linux/arm64`, `darwin/arm64`, `freebsd/amd64`), or build with Go 1.26+:
 
 ```bash
 CGO_ENABLED=0 go build -o bin/aegis ./cmd/aegis
@@ -134,7 +138,7 @@ CGO_ENABLED=0 go build -o bin/aegisctl ./cmd/aegisctl
 ./bin/aegis keygen --admin-token --out admin.tokens
 ./bin/aegis keygen --mtls --hosts aegis,localhost,127.0.0.1 --out-dir ./certs
 
-# Run Aegis and inspect live state with aegisctl
+# Start Aegis and inspect traffic from the terminal
 ./bin/aegis --config examples/basic.yaml
 ./bin/aegisctl top
 ./bin/aegisctl explain --ip 203.0.113.10 --path / --ua "Mozilla/5.0"
@@ -151,14 +155,27 @@ Remote admin mTLS requires a direct TCP path to `admin_listen` (such as a privat
 
 ---
 
+## Capabilities at a glance
+
+| Area | Details |
+| :--- | :--- |
+| **Risk-scored challenge ladder** | Scores requests from IP feeds, rate buckets, origin backpressure, and policy rules. Escalates from lightweight `metarefresh` → **Argon2id (WebAssembly)** or SHA-256 Proof-of-Work → **headless browser & faked-input checks** → **press-and-hold & 6-digit visual/audio code step-up** → HTTP `403` block. |
+| **Verified crawlers & Agent Auth** | **14 built-in auto-synced feeds** (Googlebot, Bingbot, Applebot, OpenAI SearchBot/GPTBot/ChatGPT-User, PerplexityBot/Perplexity-User, Spamhaus DROP v4/v6, Emerging Threats, CINS Army, and datacenter ranges), **RFC 9421 Ed25519 Web Bot Auth** & **Poppy 1.0** signature verification, plus zero-signup **ASN & Country MMDB** presets (or your own MaxMind MMDB). |
+| **AI Agent, MCP & A2A routes** | Native `mcp`, `a2a`, and `agent` route types return JSON / JSON-RPC errors (`429` / `403`), track JSON-RPC methods and tools without storing arguments, and support per-MCP-session rate limits. |
+| **Embedded WAF & Trap Paths** | Optional **Coraza WAF** with **OWASP Core Rule Set v4** (Enforce or Watch only, per-route overrides) plus decoy **trap paths** that automatically ban scanners on contact. |
+| **Rate buckets & replay defense** | Memory-capped GCRA leaky buckets detect request bursts, 404/401 storms, challenge abandonment, and pass-cookie replay across client bindings (TLS **JA4**, IP prefix, ASN, User-Agent). |
+| **Console, CLI & Integrations** | Web Console (`aegis-ui`) with dark/light themes, Passkeys (WebAuthn), OIDC SSO, live **Events** (**Flat** & **By entity**), Overview **Challenged & blocked paths**, plain-English rule builder, interactive **Test request** simulator, `aegisctl` CLI + `top` TUI, Prometheus metrics, read-only Cloudflare status + CSV/Terraform ban export, and Go extension seams (`pkg/plugin`, `pkg/engine`, `pkg/codestep`). |
+
+---
+
 ## Example configurations
 
 - [examples/basic.yaml](examples/basic.yaml) — minimal reverse proxy starter
-- [examples/production.yaml](examples/production.yaml) — production stack (verified crawlers, policy presets, behavioral buckets, backpressure, external threat feeds, and read-only Cloudflare)
+- [examples/production.yaml](examples/production.yaml) — production stack (verified crawlers, policy presets, rate buckets, backpressure, threat feeds, and read-only Cloudflare)
 - [examples/verified-crawlers.yaml](examples/verified-crawlers.yaml) — verified crawler presets and RFC 9421 Web Bot Auth
 - [examples/presets.yaml](examples/presets.yaml) — built-in AI-scraper, AI-training, probe, agent-endpoint, and link-preview presets
 - [examples/forward-auth.yaml](examples/forward-auth.yaml) — Traefik, Nginx, and Caddy `forward-auth` with redirect challenges
-- [examples/remote-mtls.yaml](examples/remote-mtls.yaml) — separate-host deployment with TLS 1.3 mTLS Control API loaded from env vars
+- [examples/remote-mtls.yaml](examples/remote-mtls.yaml) — separate-host deployment with TLS 1.3 mTLS Control API via env vars
 - [deploy/systemd/aegis.service](deploy/systemd/aegis.service) — hardened `DynamicUser=yes` systemd unit (`LoadCredential=` ready)
 
 ---
@@ -166,12 +183,12 @@ Remote admin mTLS requires a direct TCP path to `admin_listen` (such as a privat
 ## Documentation
 
 ### Guides
-- [Behind a Cloudflare Tunnel](deploy/tunnel/README.md) — public deployment fronting multiple sites with no inbound ports and the Console on your LAN
-- [Putting a site behind Aegis](docs/ADDING_A_SITE.md) — adding a route, detaching Pages/Workers, watch-only start, and `aegisctl check`
+- [Behind a Cloudflare Tunnel](deploy/tunnel/README.md) — fronting multiple sites with no inbound ports and the Console on your LAN
+- [Putting a site behind Aegis](docs/ADDING_A_SITE.md) — adding a route, watch-only start, and `aegisctl check`
 - [Configuration and Policy Guide](docs/CONFIG.md) — evaluation precedence, CEL variables, integrations, and live reload
 - [Architecture](docs/ARCHITECTURE.md) — package layout, request lifecycle, plugin seams, and concurrency invariants
 - [Threat Model and Failure-Mode Matrix](docs/THREAT_MODEL.md) — adversary mitigations and fail-open/fail-closed behavior
-- [Reputation Hub Wire & MMDB Contract](docs/reputation-hub-v1.md) — privacy-minimized IP/ASN sighting sharing (`reputation.share: false` to opt out; EU/EEA/UK/CH residential IPs excluded by default unless `reputation.share_eu_ips: true`; idle while `reputation.hub_url` is empty) and `.mmdb` reputation feed format
+- [Reputation Hub Wire & MMDB Contract](docs/reputation-hub-v1.md) — optional privacy-minimized IP/ASN sighting sharing and `.mmdb` reputation feed format (idle unless `reputation.hub_url` is set)
 
 ### Auto-generated references (`go generate ./...`)
 - [Configuration Reference](docs/reference/config.md) and [JSON Schema](docs/reference/config.schema.json)
@@ -183,9 +200,3 @@ Remote admin mTLS requires a direct TCP path to `admin_listen` (such as a privat
 - [Architecture Decision Records (ADRs)](docs/adr/)
 - [Engineering and Testing Standards](docs/ENGINEERING.md)
 - [Contributing](CONTRIBUTING.md), [Security Policy](SECURITY.md), and [Changelog](CHANGELOG.md)
-
----
-
-## License
-
-Licensed under the [Apache License, Version 2.0](LICENSE) (see [NOTICE](NOTICE)).
